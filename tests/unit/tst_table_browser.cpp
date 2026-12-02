@@ -76,7 +76,7 @@ private slots:
         QVERIFY(m_drivers.add(std::make_shared<sqlite::SqliteDriver>()));
         m_dbFile = m_dir.filePath(u"shop.db"_s);
         QStringList sql{u"CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT, price REAL, "
-                        "note TEXT)"_s};
+                        u"note TEXT)"_s};
         // Inserted out of order: pages follow the primary key.
         for (int i = 25; i >= 1; --i)
             sql << u"INSERT INTO item VALUES (%1, 'item %1', %2, %3)"_s.arg(i).arg(i * 1.5).arg(

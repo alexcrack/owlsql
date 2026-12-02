@@ -252,20 +252,20 @@ private slots:
                       u"CREATE INDEX orders_customer ON orders (customer_id)"_s,
                       u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s,
                       u"CREATE TABLE product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
-                      "price NUMERIC, weight REAL, in_stock BOOLEAN, added DATE, note TEXT, "
-                      "image BLOB)"_s})
+                      u"price NUMERIC, weight REAL, in_stock BOOLEAN, added DATE, note TEXT, "
+                      u"image BLOB)"_s})
                     QVERIFY2(q.exec(sql), qPrintable(sql));
                 for (int i = 1; i <= 40; ++i) {
-                    QVERIFY(
-                        q.exec(u"INSERT INTO product VALUES (%1, 'Product %1', %2, %3, %4, "
-                               "'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011')"_s.arg(i)
-                                   .arg(i * 3.25)
-                                   .arg(i * 0.1)
-                                   .arg(i % 2)
-                                   .arg(1 + i % 9)
-                                   .arg(i % 10)
-                                   .arg(i % 3 == 0 ? u"NULL"_s
-                                                   : u"'line one\nline two of note %1'"_s.arg(i))));
+                    QVERIFY(q.exec(
+                        u"INSERT INTO product VALUES (%1, 'Product %1', %2, %3, %4, "
+                        u"'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011')"_s.arg(i)
+                            .arg(i * 3.25)
+                            .arg(i * 0.1)
+                            .arg(i % 2)
+                            .arg(1 + i % 9)
+                            .arg(i % 10)
+                            .arg(i % 3 == 0 ? u"NULL"_s
+                                            : u"'line one\nline two of note %1'"_s.arg(i))));
                 }
             }
             QSqlDatabase::removeDatabase(u"shop"_s);
