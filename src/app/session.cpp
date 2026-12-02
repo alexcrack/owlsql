@@ -118,6 +118,7 @@ void Session::openMeta()
 void Session::disconnectFromServer()
 {
     ++m_attempt;
+    m_tabs.clear();
     for (auto &[name, db] : m_databases)
         db.catalog.reset();
     m_databases.clear();
@@ -150,6 +151,26 @@ ConnectionWorker *Session::workerFor(const QString &database)
         db.worker->open(paramsFor(database), startupStatements());
     }
     return db.worker.get();
+}
+
+ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &database)
+{
+    if (m_state != State::Connected)
+        return nullptr;
+    if (m_info.options.singleConnection || tabId.isEmpty())
+        return workerFor(database);
+    std::unique_ptr<ConnectionWorker> &worker = m_tabs[tabId];
+    if (!worker) {
+        worker = std::make_unique<ConnectionWorker>(m_driver);
+        worker->open(paramsFor(database.isEmpty() ? m_info.params.database : database),
+                     startupStatements());
+    }
+    return worker.get();
+}
+
+void Session::releaseTab(const QString &tabId)
+{
+    m_tabs.erase(tabId);
 }
 
 CatalogCache *Session::catalogFor(const QString &database)

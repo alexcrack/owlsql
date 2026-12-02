@@ -38,6 +38,11 @@ QList<Settings::Key> Settings::schema()
          .allowed = {},
          .description = QStringLiteral("Colour grid values by type (numbers, dates, booleans, "
                                        "JSON, binary).")},
+        {.name = QStringLiteral("editor.stopOnError"),
+         .type = QMetaType::Bool,
+         .defaultValue = true,
+         .allowed = {},
+         .description = QStringLiteral("Stop running a script at the first failed statement.")},
     };
 }
 

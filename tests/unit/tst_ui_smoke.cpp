@@ -363,6 +363,44 @@ private slots:
         browser->setWhere({});
         QTRY_COMPARE(grid->property("rows").toInt(), 40);
 
+        // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
+        QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+        QTRY_VERIFY(findItem(window->contentItem(), u"queryTab"_s));
+        QQuickItem *queryTab = findItem(window->contentItem(), u"queryTab"_s);
+        QQuickItem *area = findItem(queryTab, u"sqlEditorArea"_s);
+        QVERIFY(area);
+        area->setProperty(
+            "text",
+            u"-- products\nSELECT id, name, price\n  FROM product\n WHERE id <= 5;\n\n"
+            u"SELECT count(*) FROM product;\n"_s);
+        area->setProperty("cursorPosition", 20);
+        window->requestActivate();
+        area->forceActiveFocus();
+        QTest::qWait(300); // the statement index follows edits after 150 ms
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        const auto queryRows = [queryTab] {
+            QQuickItem *grid = findItem(queryTab, u"dataGridTable"_s);
+            return grid ? grid->property("rows").toInt() : -1;
+        };
+        QTRY_COMPARE(queryRows(), 5);
+        QQuickItem *summary = findItem(queryTab, u"runSummary"_s);
+        QVERIFY(summary);
+        QTRY_VERIFY2(summary->property("text").toString().startsWith(u"5 row"_s),
+                     qPrintable(summary->property("text").toString()));
+        QTest::qWait(250);
+        saveShot(window, u"query-tab-"_s + theme);
+        // A failing statement: the error in the status line.
+        area->setProperty("text", u"SELECT * FROM missing_table;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_VERIFY(summary->property("text").toString().contains(u"missing_table"_s));
+        QTest::qWait(150);
+        saveShot(window, u"query-tab-error-"_s + theme);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        QVERIFY(
+            QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 2), Q_ARG(QVariant, true)));
+        QCOMPARE(window->property("tabCount").toInt(), 2);
+
         tree->setFilter(u"cust"_s);
         QTest::qWait(250);
         saveShot(window, u"object-tree-filtered-"_s + theme);

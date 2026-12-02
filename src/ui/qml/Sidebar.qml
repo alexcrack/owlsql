@@ -14,6 +14,7 @@ Rectangle {
 
     // A table or view to open in a tab (double-click, Enter, "Open").
     signal objectOpened(string sessionId, var path, string title, string icon)
+    signal queryRequested(string sessionId)
 
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
@@ -223,6 +224,12 @@ Rectangle {
             height: visible ? implicitHeight : 0
             text: qsTr("Open")
             onTriggered: root.activate(contextMenu.index)
+        }
+        MenuItem {
+            visible: contextMenu.onSession || contextMenu.onObject
+            height: visible ? implicitHeight : 0
+            text: qsTr("New Query")
+            onTriggered: root.queryRequested(contextMenu.sessionId)
         }
         MenuItem {
             visible: contextMenu.onSession

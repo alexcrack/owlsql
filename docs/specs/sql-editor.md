@@ -1,6 +1,13 @@
 # Spec: SQL editor (draft v0.1)
 
 Status: **draft**, decisions 091–098 (see `../decisions.md`).
+
+> **Implemented (M1.12a, decisions 186–190):** `SqlEditor.qml` (TextArea, line-number gutter,
+> statement tint and ▶ marker, run keys), `EditorController` (statement index, current statement,
+> what a run sends), `EditorHighlighter` (§2, incremental with per-block state), `QueryRunner`
+> (sequential runs on the tab's connection) and `QueryTab.qml`. Not yet: folding, bracket matching,
+> auto-close, find / replace, completion, formatting, diagnostics squiggles (§4–§7), the large-script
+> banner and Run SQL file (§3.1).
 Covers: editor component architecture, highlighting, statement detection, execution keys,
 completion engine, formatter, diagnostics, modes, performance targets and technical risks.
 

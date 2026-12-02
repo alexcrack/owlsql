@@ -89,7 +89,53 @@ ApplicationWindow {
         case "help.about":
             aboutDialog.open();
             break;
+        case "query.new":
+            newQuery(Sessions.activeSession);
+            break;
+        case "query.runStatement":
+            currentQueryTab()?.run("current");
+            break;
+        case "query.runAll":
+            currentQueryTab()?.run("all");
+            break;
+        case "query.runSelection":
+            currentQueryTab()?.run("selection");
+            break;
+        case "query.cancel":
+            currentQueryTab()?.cancel();
+            break;
         }
+    }
+
+    function currentQueryTab(): var {
+        const tab = tabsModel.get(currentTab);
+        if (!tab || tab.kind !== "query")
+            return null;
+        const loader = tabRepeater.itemAt(currentTab) as Loader;
+        return loader ? loader.item : null;
+    }
+
+    // A query tab on a session (decisions 043, 087): its buffer is created now and autosaved.
+    function newQuery(sessionId: string) {
+        if (sessionId === "" || Sessions.info(sessionId).id === undefined) {
+            showWelcome();
+            return;
+        }
+        const title = Buffers.nextTitle(qsTr("Query"));
+        const bufferId = Buffers.create(sessionId, title);
+        if (bufferId === "")
+            return;
+        tabsModel.append({
+                             kind: "query",
+                             title: title,
+                             icon: "terminal-2",
+                             sessionId: sessionId,
+                             path: "",
+                             bufferId: bufferId
+                         });
+        currentTab = tabsModel.count - 1;
+        saveTabs();
+        Qt.callLater(() => currentQueryTab()?.focusEditor());
     }
 
     function showWelcome() {
@@ -104,7 +150,8 @@ ApplicationWindow {
                              title: qsTr("Welcome"),
                              icon: "home",
                              sessionId: "",
-                             path: ""
+                             path: "",
+                             bufferId: ""
                          });
         currentTab = 0;
         saveTabs();
@@ -125,7 +172,8 @@ ApplicationWindow {
                              title: title,
                              icon: icon,
                              sessionId: sessionId,
-                             path: key
+                             path: key,
+                             bufferId: ""
                          });
         currentTab = tabsModel.count - 1;
         saveTabs();
@@ -145,16 +193,32 @@ ApplicationWindow {
                               title: tab.title,
                               icon: tab.icon,
                               sessionId: tab.sessionId,
-                              path: tab.path
+                              path: tab.path,
+                              bufferId: tab.bufferId
                           });
         }
         UiState.setValue("workspace.tabs", tabs);
         UiState.setValue("workspace.currentTab", currentTab);
     }
 
-    function closeTab(index: int) {
+    // A query tab with text asks first: closing it discards the buffer.
+    function closeTab(index: int, confirmed = false) {
         if (index < 0 || index >= tabsModel.count)
             return;
+        const tab = tabsModel.get(index);
+        if (tab.kind === "query") {
+            const loader = tabRepeater.itemAt(index) as Loader;
+            const queryTab = loader ? loader.item : null;
+            queryTab?.save();
+            if (!confirmed && (Buffers.load(tab.bufferId).content ?? "").trim() !== "") {
+                closeQueryDialog.index = index;
+                closeQueryDialog.text = qsTr("Close “%1”? Its SQL is discarded.").arg(tab.title);
+                closeQueryDialog.open();
+                return;
+            }
+            queryTab?.release(); // closes its connection
+            Buffers.remove(tab.bufferId);
+        }
         tabsModel.remove(index);
         currentTab = Math.min(currentTab, tabsModel.count - 1);
         saveTabs();
@@ -177,14 +241,27 @@ ApplicationWindow {
         if (!tabs.includes("welcome"))
             tabsModel.clear();
         for (const tab of tabs) {
-            if (typeof tab === "object" && tab.kind === "object" && tab.sessionId && Sessions.info(
-                        tab.sessionId).id !== undefined)
+            if (typeof tab !== "object" || !tab.sessionId || Sessions.info(tab.sessionId).id
+                    === undefined)
+                continue;
+            if (tab.kind === "object")
                 tabsModel.append({
                                      kind: "object",
                                      title: tab.title ?? "",
                                      icon: tab.icon ?? "table",
                                      sessionId: tab.sessionId,
-                                     path: tab.path ?? "[]"
+                                     path: tab.path ?? "[]",
+                                     bufferId: ""
+                                 });
+            else if (tab.kind === "query" && tab.bufferId && Buffers.load(tab.bufferId).id
+                     !== undefined)
+                tabsModel.append({
+                                     kind: "query",
+                                     title: tab.title ?? "",
+                                     icon: tab.icon ?? "terminal-2",
+                                     sessionId: tab.sessionId,
+                                     path: "",
+                                     bufferId: tab.bufferId
                                  });
         }
         currentTab = Math.max(0, Math.min(UiState.value("workspace.currentTab", 0), tabsModel.count
@@ -210,6 +287,7 @@ ApplicationWindow {
             icon: "home"
             sessionId: ""
             path: ""
+            bufferId: ""
         }
     }
 
@@ -320,6 +398,36 @@ ApplicationWindow {
 
         command: "help.about"
     }
+    CommandAction {
+        id: newQueryAction
+
+        command: "query.new"
+        enabled: Sessions.activeSession !== ""
+    }
+    CommandAction {
+        id: runStatementAction
+
+        command: "query.runStatement"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
+    CommandAction {
+        id: runAllAction
+
+        command: "query.runAll"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
+    CommandAction {
+        id: runSelectionAction
+
+        command: "query.runSelection"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
+    CommandAction {
+        id: cancelQueryAction
+
+        command: "query.cancel"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
 
     menuBar: MenuBar {
         Menu {
@@ -327,6 +435,9 @@ ApplicationWindow {
 
             MenuItem {
                 action: newSessionAction
+            }
+            MenuItem {
+                action: newQueryAction
             }
             MenuItem {
                 action: importSessionsAction
@@ -388,6 +499,23 @@ ApplicationWindow {
         }
 
         Menu {
+            title: qsTr("&Query")
+
+            MenuItem {
+                action: runStatementAction
+            }
+            MenuItem {
+                action: runAllAction
+            }
+            MenuItem {
+                action: runSelectionAction
+            }
+            MenuItem {
+                action: cancelQueryAction
+            }
+        }
+
+        Menu {
             title: qsTr("&Help")
 
             MenuItem {
@@ -408,6 +536,7 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon)
+            onQueryRequested: sessionId => window.newQuery(sessionId)
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
             SplitView.minimumWidth: 180
@@ -446,6 +575,8 @@ ApplicationWindow {
                     }
 
                     Repeater {
+                        id: tabRepeater
+
                         model: tabsModel
 
                         delegate: Loader {
@@ -455,15 +586,31 @@ ApplicationWindow {
                             required property string kind
                             required property string sessionId
                             required property string path
+                            required property string bufferId
 
                             anchors.fill: parent
-                            active: kind === "object"
+                            active: kind === "object" || kind === "query"
                             visible: index === window.currentTab
+                            sourceComponent: kind === "query" ? queryTab : objectTab
 
-                            sourceComponent: ObjectTab {
-                                objectName: "objectTab"
-                                sessionId: tabLoader.sessionId
-                                path: JSON.parse(tabLoader.path)
+                            Component {
+                                id: objectTab
+
+                                ObjectTab {
+                                    objectName: "objectTab"
+                                    sessionId: tabLoader.sessionId
+                                    path: JSON.parse(tabLoader.path)
+                                }
+                            }
+
+                            Component {
+                                id: queryTab
+
+                                QueryTab {
+                                    objectName: "queryTab"
+                                    sessionId: tabLoader.sessionId
+                                    bufferId: tabLoader.bufferId
+                                }
                             }
                         }
                     }
@@ -528,5 +675,15 @@ ApplicationWindow {
         function onPasswordRequested(sessionId: string, name: string) {
             passwordDialog.ask(sessionId, name);
         }
+    }
+
+    ConfirmDialog {
+        id: closeQueryDialog
+
+        property int index: -1
+
+        title: qsTr("Close Query")
+        confirmText: qsTr("Close")
+        onConfirmed: window.closeTab(index, true)
     }
 }

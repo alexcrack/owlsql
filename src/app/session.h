@@ -56,6 +56,12 @@ public:
     // connection, opened on first use. Null while not connected.
     CatalogCache *catalogFor(const QString &database);
     ConnectionWorker *workerFor(const QString &database);
+    // The connection a query tab runs its statements on (decision 043): its own, opened on first
+    // use, on `database` (empty: the session's) — or the database's shared one with the
+    // "single connection" option. Null while not connected.
+    ConnectionWorker *workerForTab(const QString &tabId, const QString &database = {});
+    // Closes a query tab's connection (rolling back what it left open).
+    void releaseTab(const QString &tabId);
     // True when `database` gets its own connection (see class comment).
     bool usesDatabaseConnections() const;
 
@@ -94,6 +100,7 @@ private:
     std::unique_ptr<ConnectionWorker> m_meta;
     std::unique_ptr<CatalogCache> m_metaCatalog;
     std::map<QString, Database> m_databases;
+    std::map<QString, std::unique_ptr<ConnectionWorker>> m_tabs;
     quint64 m_attempt = 0; // ignores keychain answers for an earlier connect
 };
 
