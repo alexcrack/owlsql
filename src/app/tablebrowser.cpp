@@ -9,6 +9,13 @@
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+
 namespace owl::app {
 
 TableBrowser::TableBrowser(QObject *parent)
@@ -160,7 +167,8 @@ void TableBrowser::withTableDef()
     const auto apply = [this](const std::optional<TableDef> &def) {
         m_haveDef = true;
         m_primaryKey = def ? def->primaryKey : QStringList();
-        if (def && m_total < 0 && def->options.contains(QStringLiteral("rows"))) {
+        if (def && m_total < 0 && m_where.isEmpty()
+            && def->options.contains(QStringLiteral("rows"))) {
             m_total = def->options.value(QStringLiteral("rows")).toLongLong();
             m_totalExact = false;
         }
@@ -212,8 +220,13 @@ void TableBrowser::fetchPage()
 
     BrowseRequest request;
     request.object = m_path;
-    for (const QString &column : std::as_const(m_primaryKey))
-        request.orderBy.append({.column = column, .descending = false});
+    request.where = m_where;
+    request.orderBy = m_sort;
+    // The key breaks ties, so rows never move between pages.
+    for (const QString &column : std::as_const(m_primaryKey)) {
+        if (std::ranges::none_of(m_sort, [&](const SortKey &k) { return k.column == column; }))
+            request.orderBy.append({.column = column, .descending = false});
+    }
     request.limit = m_pageSize + 1; // one more tells whether a next page exists
     request.offset = m_offset;
     m_sql = s->driver()->dialect().browseQuery(request);
@@ -315,6 +328,7 @@ void TableBrowser::countRows()
         return;
     BrowseRequest request;
     request.object = m_path;
+    request.where = m_where;
     const QString sql = s->driver()->dialect().countQuery(request);
     QueryJob *job = worker->execute({.sql = sql, .params = {}, .origin = StatementOrigin::Browse},
                                     s->defaultExecOptions());
@@ -351,6 +365,221 @@ void TableBrowser::cancel()
         m_job->cancel();
     if (m_countJob)
         m_countJob->cancel();
+}
+
+const IDialect *TableBrowser::dialect() const
+{
+    const Session *s = session();
+    return s && s->driver() ? &s->driver()->dialect() : nullptr;
+}
+
+void TableBrowser::restart()
+{
+    m_offset = 0;
+    m_total = -1;
+    m_totalExact = false;
+    emit pageChanged();
+    if (m_complete && !m_sessionId.isEmpty() && !m_path.isRoot())
+        start();
+}
+
+void TableBrowser::setWhere(const QString &where)
+{
+    const QString w = where.trimmed();
+    if (w == m_where)
+        return;
+    m_where = w;
+    emit queryChanged();
+    restart();
+}
+
+QVariantList TableBrowser::sort() const
+{
+    QVariantList out;
+    for (const SortKey &k : m_sort)
+        out << QVariantMap{{u"column"_s, k.column}, {u"descending"_s, k.descending}};
+    return out;
+}
+
+void TableBrowser::setSort(const QVariantList &sort)
+{
+    QList<SortKey> keys;
+    for (const QVariant &v : sort) {
+        const QVariantMap m = v.toMap();
+        const QString column = m.value(u"column"_s).toString();
+        if (!column.isEmpty()
+            && std::ranges::none_of(keys, [&](const SortKey &k) { return k.column == column; }))
+            keys.append({.column = column, .descending = m.value(u"descending"_s).toBool()});
+    }
+    const auto same = [](const SortKey &a, const SortKey &b) {
+        return a.column == b.column && a.descending == b.descending;
+    };
+    if (std::ranges::equal(keys, m_sort, same))
+        return;
+    m_sort = keys;
+    emit queryChanged();
+    m_offset = 0; // the total stays: sorting doesn't change it
+    emit pageChanged();
+    if (m_complete && m_haveDef)
+        fetchPage();
+    else if (m_complete)
+        start();
+}
+
+void TableBrowser::toggleSort(const QString &column, bool add)
+{
+    QVariantList keys = add ? sort() : QVariantList();
+    const auto it
+        = std::ranges::find_if(m_sort, [&](const SortKey &k) { return k.column == column; });
+    const int state = it == m_sort.cend() ? 0 : (it->descending ? 2 : 1); // off, asc, desc
+    const int next = (state + 1) % 3;
+    if (add) {
+        for (qsizetype i = 0; i < keys.size(); ++i) {
+            if (keys.at(i).toMap().value(u"column"_s) != column)
+                continue;
+            if (next == 0)
+                keys.removeAt(i);
+            else
+                keys[i] = QVariantMap{{u"column"_s, column}, {u"descending"_s, next == 2}};
+            setSort(keys);
+            return;
+        }
+    }
+    if (next != 0)
+        keys << QVariantMap{{u"column"_s, column}, {u"descending"_s, next == 2}};
+    setSort(keys);
+}
+
+QString TableBrowser::category(const QString &column) const
+{
+    for (const ColumnInfo &c : m_model->columnInfos()) {
+        if (c.name == column)
+            return ResultModel::categoryOf(c.kind);
+    }
+    return u"text"_s;
+}
+
+QVariantList TableBrowser::operatorsFor(const QString &column) const
+{
+    const auto op = [](const QString &id, const QString &label, int operands) {
+        return QVariantMap{{u"id"_s, id}, {u"label"_s, label}, {u"operands"_s, operands}};
+    };
+    const QString type = category(column);
+    QVariantList out;
+    if (type == u"boolean") {
+        out << op(u"isTrue"_s, tr("is true"), 0) << op(u"isFalse"_s, tr("is false"), 0);
+    } else if (type == u"number" || type == u"date") {
+        out << op(u"eq"_s, u"="_s, 1) << op(u"ne"_s, u"≠"_s, 1) << op(u"lt"_s, u"<"_s, 1)
+            << op(u"le"_s, u"≤"_s, 1) << op(u"gt"_s, u">"_s, 1) << op(u"ge"_s, u"≥"_s, 1)
+            << op(u"between"_s, tr("between"), 2) << op(u"in"_s, tr("in list"), -1);
+    } else if (type == u"text") {
+        out << op(u"eq"_s, u"="_s, 1) << op(u"ne"_s, u"≠"_s, 1)
+            << op(u"contains"_s, tr("contains"), 1) << op(u"startsWith"_s, tr("starts with"), 1)
+            << op(u"endsWith"_s, tr("ends with"), 1) << op(u"in"_s, tr("in list"), -1);
+    }
+    out << op(u"isNull"_s, tr("is NULL"), 0) << op(u"notNull"_s, tr("is not NULL"), 0);
+    return out;
+}
+
+QString TableBrowser::condition(const QString &column, const QString &op, const QString &value,
+                                const QString &value2) const
+{
+    const IDialect *dia = dialect();
+    if (!dia || column.isEmpty())
+        return {};
+    const bool number = category(column) == u"number";
+    // Numbers stay bare when they parse; anything else is a quoted string literal.
+    const auto literal = [&](const QString &text) {
+        const QString t = text.trimmed();
+        bool ok = false;
+        t.toDouble(&ok);
+        return number && ok ? t : dia->quoteLiteral(Value::text(t));
+    };
+    const QString name = dia->quoteIdentifier(column);
+    if (op == u"isNull")
+        return name + u" IS NULL"_s;
+    if (op == u"notNull")
+        return name + u" IS NOT NULL"_s;
+    if (op == u"isTrue")
+        return name + u" = "_s + dia->quoteLiteral(Value::fromBool(true));
+    if (op == u"isFalse")
+        return name + u" = "_s + dia->quoteLiteral(Value::fromBool(false));
+    if (value.trimmed().isEmpty() && op != u"eq" && op != u"ne")
+        return {};
+    static const QHash<QString, QString> compare{{u"eq"_s, u" = "_s}, {u"ne"_s, u" <> "_s},
+                                                 {u"lt"_s, u" < "_s}, {u"le"_s, u" <= "_s},
+                                                 {u"gt"_s, u" > "_s}, {u"ge"_s, u" >= "_s}};
+    if (compare.contains(op))
+        return name + compare.value(op) + literal(value);
+    if (op == u"contains" || op == u"startsWith" || op == u"endsWith") {
+        const QString pattern = (op == u"startsWith" ? QString() : u"%"_s) + value
+            + (op == u"endsWith" ? QString() : u"%"_s);
+        return name + u" LIKE "_s + dia->quoteLiteral(Value::text(pattern));
+    }
+    if (op == u"between") {
+        if (value2.trimmed().isEmpty())
+            return {};
+        return name + u" BETWEEN "_s + literal(value) + u" AND "_s + literal(value2);
+    }
+    if (op == u"in") {
+        QStringList items;
+        for (const QString &item : value.split(u',')) {
+            if (!item.trimmed().isEmpty())
+                items << literal(item);
+        }
+        return items.isEmpty() ? QString() : name + u" IN ("_s + items.join(u", ") + u')';
+    }
+    return {};
+}
+
+QString TableBrowser::cellCondition(int row, int column, const QString &op) const
+{
+    const IDialect *dia = dialect();
+    if (!dia || row < 0 || row >= m_model->rowCount() || column < 0
+        || column >= m_model->columnCount())
+        return {};
+    const Value &v = m_model->value(row, column);
+    const QString name = dia->quoteIdentifier(m_model->columnName(column));
+    if (op == u"isNull")
+        return name + u" IS NULL"_s;
+    if (op == u"notNull")
+        return name + u" IS NOT NULL"_s;
+    if (op != u"eq" && op != u"ne")
+        return {};
+    if (v.isNull())
+        return name + (op == u"eq" ? u" IS NULL"_s : u" IS NOT NULL"_s);
+    if (v.isTruncated())
+        return {};
+    return name + (op == u"eq" ? u" = "_s : u" <> "_s) + dia->quoteLiteral(v);
+}
+
+void TableBrowser::addCondition(const QString &condition)
+{
+    const QString c = condition.trimmed();
+    if (c.isEmpty())
+        return;
+    if (m_where.isEmpty()) {
+        setWhere(c);
+        return;
+    }
+    const bool hasOr = m_where.contains(u" or "_s, Qt::CaseInsensitive);
+    setWhere((hasOr ? u'(' + m_where + u')' : m_where) + u" AND "_s + c);
+}
+
+QString TableBrowser::formatAs(const QModelIndexList &indexes, const QString &format) const
+{
+    const IDialect *dia = dialect();
+    return m_model->formatAs(indexes, format, dia, dia ? dia->qualifiedName(m_path) : QString());
+}
+
+bool TableBrowser::copyAs(const QModelIndexList &indexes, const QString &format) const
+{
+    const QString text = formatAs(indexes, format);
+    if (text.isEmpty())
+        return false;
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+    return true;
 }
 
 } // namespace owl::app

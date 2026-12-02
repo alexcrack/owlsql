@@ -6,6 +6,11 @@
 #include <QAbstractTableModel>
 #include <QModelIndexList>
 #include <QQmlEngine>
+#include <QSet>
+
+namespace owl {
+class IDialect;
+}
 
 namespace owl::app {
 
@@ -18,6 +23,10 @@ class ResultModel : public QAbstractTableModel
     QML_UNCREATABLE("Owned by a TableBrowser or a query tab")
     Q_PROPERTY(int columnCount READ columns NOTIFY layoutReset FINAL)
     Q_PROPERTY(int rowCount READ rows NOTIFY rowsChanged FINAL)
+    // Column order and visibility, by name: { order: [all names], hidden: [names] }. Kept across
+    // resets (pages, reloads) and applied to whichever of the names a result has.
+    Q_PROPERTY(QVariantMap columnState READ columnState WRITE setColumnState NOTIFY
+                   columnStateChanged FINAL)
 
 public:
     enum Role : quint16 {
@@ -50,8 +59,32 @@ public:
     void truncateRows(int rows);
     void clear();
 
+    // The result's columns (all of them, in result order); `column` arguments elsewhere are the
+    // shown columns, in shown order.
     const QList<ColumnInfo> &columnInfos() const { return m_columns; }
+    const ColumnInfo &columnInfo(int column) const;
+    // "text", "number", "boolean", "date", "json" or "binary" (CategoryRole).
+    static QString categoryOf(ValueKind kind);
     const Value &value(int row, int column) const;
+    Q_INVOKABLE QString columnName(int column) const;
+    Q_INVOKABLE void copyColumnName(int column) const; // to the clipboard
+    Q_INVOKABLE int columnOf(const QString &name) const; // -1 when hidden or absent
+
+    QVariantMap columnState() const;
+    void setColumnState(const QVariantMap &state);
+    // For the column chooser: [{ name, type, visible }] in display order, hidden ones included.
+    Q_INVOKABLE QVariantList allColumns() const;
+    Q_INVOKABLE void setColumnVisible(const QString &name, bool visible);
+    Q_INVOKABLE void moveColumn(const QString &name, int delta); // in the full order
+    // A header drag: the shown column `from` takes the place of the shown column `to`.
+    Q_INVOKABLE void moveShownColumn(int from, int to);
+    Q_INVOKABLE void resetColumns(); // result order, all shown
+
+    // The cells' bounding rectangle in another format (§8 "Copy as…"): "tsvHeader", "csv",
+    // "json", "markdown", "insert" (needs `dialect` and the quoted `table`), "inList" (the first
+    // column's distinct values: <col> IN (…)). NULL: empty (TSV/CSV), null (JSON), NULL (SQL).
+    QString formatAs(const QModelIndexList &indexes, const QString &format,
+                     const IDialect *dialect = nullptr, const QString &table = {}) const;
 
     // TSV of the cells' bounding rectangle, rows and columns in order; NULL as empty (§8).
     Q_INVOKABLE QString copyText(const QModelIndexList &indexes) const;
@@ -66,9 +99,19 @@ public:
 signals:
     void layoutReset();
     void rowsChanged();
+    void columnStateChanged();
 
 private:
+    int source(int column) const { return m_view.value(column, -1); }
+    // Rows and shown columns of the cells' bounding rectangle (gaps included).
+    void bounds(const QModelIndexList &indexes, QList<int> *rows, QList<int> *columns,
+                QSet<std::pair<int, int>> *chosen) const;
+    void applyColumnState(); // m_order / m_hidden → m_view, inside a model reset
+
     QList<ColumnInfo> m_columns;
+    QList<int> m_view; // shown column → source column
+    QStringList m_order; // every name, in display order
+    QSet<QString> m_hidden;
     QList<bool> m_primaryKey;
     QList<Value> m_cells; // row-major
     qint64 m_firstRowNumber = 1;

@@ -6,8 +6,10 @@
 #include "iconprovider.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
+#include "resultmodel.h"
 #include "sessionmanager.h"
 #include "settings.h"
+#include "tablebrowser.h"
 #include "thememanager.h"
 #include "uistate.h"
 
@@ -339,6 +341,27 @@ private slots:
         QTRY_COMPARE(grid->property("rows").toInt(), 40);
         QTest::qWait(250);
         saveShot(window, u"object-tab-"_s + theme);
+
+        // Filtered through the WHERE box, sorted by a header, one column hidden.
+        QQuickItem *where = findItem(window->contentItem(), u"whereField"_s);
+        QVERIFY(where);
+        auto *browser = grid->parentItem()->property("browser").value<owl::app::TableBrowser *>();
+        QVERIFY(browser);
+        where->setProperty("text", u"id > 30"_s);
+        QVERIFY(QMetaObject::invokeMethod(where, "accepted"));
+        QCOMPARE(browser->where(), u"id > 30"_s);
+        QTRY_COMPARE(grid->property("rows").toInt(), 10);
+        browser->toggleSort(u"name"_s, false);
+        browser->toggleSort(u"name"_s, false);
+        QTRY_VERIFY(!browser->isLoading());
+        browser->model()->setColumnVisible(u"id"_s, false);
+        QTest::qWait(250);
+        saveShot(window, u"object-tab-filtered-"_s + theme);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        browser->model()->resetColumns();
+        browser->setSort({});
+        browser->setWhere({});
+        QTRY_COMPARE(grid->property("rows").toInt(), 40);
 
         tree->setFilter(u"cust"_s);
         QTest::qWait(250);

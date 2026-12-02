@@ -2,8 +2,10 @@
 #pragma once
 
 #include "owl/core/catalog.h"
+#include "owl/core/dialect.h"
 #include "owl/core/queryjob.h"
 
+#include <QModelIndexList>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -41,6 +43,10 @@ class TableBrowser
     Q_PROPERTY(bool connected READ isConnected NOTIFY stateChanged FINAL)
     Q_PROPERTY(qint64 elapsedMs READ elapsedMs NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString sql READ sql NOTIFY stateChanged FINAL)
+    // A raw SQL condition (specs/data-grid.md §3): applied to the pages and count(*).
+    Q_PROPERTY(QString where READ where WRITE setWhere NOTIFY queryChanged FINAL)
+    // Server-side order: [{ column, descending }]; empty = the primary key's order.
+    Q_PROPERTY(QVariantList sort READ sort WRITE setSort NOTIFY queryChanged FINAL)
 
 public:
     explicit TableBrowser(QObject *parent = nullptr);
@@ -65,6 +71,27 @@ public:
     bool isConnected() const;
     qint64 elapsedMs() const { return m_elapsedMs; }
     QString sql() const { return m_sql; }
+    QString where() const { return m_where; }
+    void setWhere(const QString &where);
+    QVariantList sort() const;
+    void setSort(const QVariantList &sort);
+
+    // A header click: cycles the column asc → desc → off; `add` (Shift) keeps the other keys.
+    Q_INVOKABLE void toggleSort(const QString &column, bool add);
+    // The filter operators for a column's type: [{ id, label, operands (0, 1, 2 or -1 = list) }].
+    Q_INVOKABLE QVariantList operatorsFor(const QString &column) const;
+    // A condition in the session's dialect, e.g. "price" >= 10 or "name" LIKE '%box%'. Empty
+    // when the operator needs a value that is missing.
+    Q_INVOKABLE QString condition(const QString &column, const QString &op,
+                                  const QString &value = {}, const QString &value2 = {}) const;
+    // A quick filter from a shown cell: "eq", "ne", "isNull", "notNull". The cell's own value
+    // (NULL → IS [NOT] NULL); empty for a value cut short for display.
+    Q_INVOKABLE QString cellCondition(int row, int column, const QString &op) const;
+    // Adds a condition to the WHERE box with AND (bracketing a filter that has an OR).
+    Q_INVOKABLE void addCondition(const QString &condition);
+    // Copy as… (§8) to the clipboard; INSERT and IN lists in the session's dialect.
+    Q_INVOKABLE bool copyAs(const QModelIndexList &indexes, const QString &format) const;
+    QString formatAs(const QModelIndexList &indexes, const QString &format) const;
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE void nextPage();
@@ -81,6 +108,7 @@ signals:
     void targetChanged();
     void pageChanged();
     void stateChanged();
+    void queryChanged();
 
 private:
     Session *session() const;
@@ -90,6 +118,9 @@ private:
     void setError(const QString &message);
     void setLoading(bool loading);
     void sessionStateChanged(const QString &sessionId);
+    const IDialect *dialect() const;
+    QString category(const QString &column) const;
+    void restart(); // first page, unknown total
 
     QPointer<SessionManager> m_sessions;
     std::unique_ptr<ResultModel> m_model;
@@ -106,6 +137,8 @@ private:
     qint64 m_elapsedMs = 0;
     QString m_sql;
     QStringList m_primaryKey;
+    QString m_where;
+    QList<SortKey> m_sort;
     bool m_haveDef = false;
     QPointer<QueryJob> m_job;
     QPointer<QueryJob> m_countJob;
