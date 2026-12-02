@@ -380,8 +380,8 @@ private slots:
         QTest::qWait(300); // the statement index follows edits after 150 ms
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
         const auto queryRows = [queryTab] {
-            QQuickItem *grid = findItem(queryTab, u"dataGridTable"_s);
-            return grid ? grid->property("rows").toInt() : -1;
+            QQuickItem *table = findItem(queryTab, u"dataGridTable"_s);
+            return table ? table->property("rows").toInt() : -1;
         };
         QTRY_COMPARE(queryRows(), 5);
         QQuickItem *summary = findItem(queryTab, u"runSummary"_s);
