@@ -13,6 +13,8 @@ qt_add_qml_module(owlsql_app
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
         keybindings.h keybindings.cpp
+        objecttree.h objecttree.cpp
+        objecttreemodel.h objecttreemodel.cpp
         secretstore.h secretstore.cpp
         session.h session.cpp
         sessionimport.h sessionimport.cpp

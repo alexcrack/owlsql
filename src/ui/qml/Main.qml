@@ -65,6 +65,16 @@ ApplicationWindow {
         case "session.disconnect":
             Sessions.close(Sessions.activeSession);
             break;
+        case "tree.refresh":
+            sidebar.refreshCurrent();
+            break;
+        case "tree.filter":
+            sidebarVisible = true;
+            sidebar.focusFilter();
+            break;
+        case "tree.toggleSystem":
+            ObjectTree.showSystem = !ObjectTree.showSystem;
+            break;
         case "workspace.closeTab":
             closeTab(currentTab);
             break;
@@ -171,6 +181,23 @@ ApplicationWindow {
         checked: window.bottomPanelVisible
     }
     CommandAction {
+        id: refreshTreeAction
+
+        command: "tree.refresh"
+    }
+    CommandAction {
+        id: filterTreeAction
+
+        command: "tree.filter"
+    }
+    CommandAction {
+        id: showSystemAction
+
+        command: "tree.toggleSystem"
+        checkable: true
+        checked: ObjectTree.showSystem
+    }
+    CommandAction {
         id: toggleThemeAction
 
         command: "view.toggleTheme"
@@ -272,6 +299,16 @@ ApplicationWindow {
             }
             MenuItem {
                 action: toggleBottomPanelAction
+            }
+            MenuSeparator {}
+            MenuItem {
+                action: filterTreeAction
+            }
+            MenuItem {
+                action: refreshTreeAction
+            }
+            MenuItem {
+                action: showSystemAction
             }
             MenuSeparator {}
             Menu {

@@ -4,6 +4,7 @@
 #include "appdatabase.h"
 #include "commandregistry.h"
 #include "keybindings.h"
+#include "objecttree.h"
 #include "owl/core/driverregistry.h"
 #include "secretstore.h"
 #include "sessionmanager.h"
@@ -38,6 +39,8 @@ AppContext::~AppContext()
 {
     delete m_uiState; // flushes into the database before it closes
     m_uiState = nullptr;
+    delete m_objectTree;
+    m_objectTree = nullptr;
     delete m_sessionManager; // closes open sessions before the drivers go
     m_sessionManager = nullptr;
     delete m_sessions;
@@ -77,6 +80,7 @@ bool AppContext::initialize(QString *error)
         qCWarning(lcApp) << "Sessions are unavailable without owlsql.db";
     loadDrivers();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
+    m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
 
     connect(m_settings, &Settings::valueChanged, this, &AppContext::applyThemeSettings);
     applyThemeSettings();

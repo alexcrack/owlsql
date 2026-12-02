@@ -7,27 +7,42 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// Left pane (decision 010). Lists the open sessions until the object tree arrives (M1.10).
+// Left pane (decision 010): the object tree (roadmap 1.10, decision 176) — session folders and
+// sessions, and below each open session its catalog, loaded as nodes are expanded.
 Rectangle {
     id: root
+
+    function refreshCurrent() {
+        const index = tree.currentIndex();
+        if (index.valid)
+            ObjectTree.refresh(index);
+    }
+
+    function focusFilter() {
+        filter.forceActiveFocus();
+        filter.selectAll();
+    }
 
     color: Theme.color.bgSurface
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.space.m
-        spacing: Theme.space.m
+        spacing: 0
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.margins: Theme.space.s
             spacing: Theme.space.xs
 
-            Label {
+            TextField {
+                id: filter
+
                 Layout.fillWidth: true
-                leftPadding: Theme.space.xs
-                text: qsTr("Open sessions")
-                font: Theme.font.uiSmall
-                color: Theme.color.textSecondary
+                placeholderText: qsTr("Filter")
+                Accessible.name: qsTr("Filter objects")
+                onTextChanged: filterTimer.restart()
+                Keys.onDownPressed: tree.forceActiveFocus()
+                Keys.onEscapePressed: text = ""
             }
 
             ToolButton {
@@ -38,77 +53,193 @@ Rectangle {
             }
         }
 
-        ListView {
-            id: list
+        Timer {
+            id: filterTimer
+
+            interval: 150
+            onTriggered: tree.applyFilter(filter.text)
+        }
+
+        TreeView {
+            id: tree
+
+            objectName: "objectTree"
+            // Expansion by the filter is not the user's: it neither loads nor is remembered.
+            property bool filtering: false
+
+            function currentIndex(): var {
+                return selectionModel.currentIndex;
+            }
+
+            function applyFilter(text: string) {
+                const wasFiltering = ObjectTree.filter.trim() !== "";
+                ObjectTree.filter = text;
+                const isFiltering = text.trim() !== "";
+                filtering = true;
+                if (isFiltering)
+                    tree.expandRecursively();
+                else if (wasFiltering)
+                    tree.collapseRecursively();
+                filtering = false;
+                if (!isFiltering && wasFiltering)
+                    ObjectTree.restoreExpansion();
+            }
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: count > 0
             clip: true
-            model: Sessions.openSessions
-            spacing: Theme.space.xxs
+            model: ObjectTree.model
+            selectionModel: ItemSelectionModel {}
+            selectionBehavior: TableView.SelectRows
+            selectionMode: TableView.SingleSelection
+            editTriggers: TableView.NoEditTriggers
+            keyNavigationEnabled: true
+            pointerNavigationEnabled: true
+            activeFocusOnTab: true
+            boundsBehavior: Flickable.StopAtBounds
+            columnWidthProvider: () => tree.width
+            ScrollBar.vertical: ScrollBar {}
+            Accessible.role: Accessible.Tree
+            Accessible.name: qsTr("Objects")
 
-            delegate: ItemDelegate {
-                id: row
+            onWidthChanged: forceLayout()
+            Component.onCompleted: ObjectTree.restoreExpansion() // folders, loaded sessions
+            onExpanded: (row, depth) => {
+                if (!filtering)
+                    ObjectTree.expand(index(row, 0));
+            }
+            onCollapsed: (row, recursively) => {
+                if (!filtering)
+                    ObjectTree.collapse(index(row, 0));
+            }
 
-                required property string modelData
-                property var info: Sessions.info(modelData)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    const row = tree.rowAtIndex(tree.currentIndex());
+                    if (row >= 0)
+                        tree.toggleExpanded(row);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Menu) {
+                    const item = tree.itemAtIndex(tree.currentIndex()) as ObjectTreeRow;
+                    if (item)
+                        contextMenu.show(item, Qt.point(Theme.space.xl, item.height));
+                    event.accepted = true;
+                }
+            }
 
-                width: ListView.view.width
-                highlighted: modelData === Sessions.activeSession
-                onClicked: Sessions.activeSession = modelData
-                Accessible.name: info.name ?? ""
+            Connections {
+                target: tree.selectionModel
 
-                Connections {
-                    target: Sessions
+                // Choosing a row of an open session makes it the active one (status bar, prod frame).
+                function onCurrentChanged(current: var, previous: var) {
+                    const sessionId = ObjectTree.sessionOf(current);
+                    if (sessionId !== "" && Sessions.state(sessionId) !== "")
+                        Sessions.activeSession = sessionId;
+                }
+            }
 
-                    function onSessionStateChanged(sessionId: string) {
-                        if (sessionId === row.modelData)
-                            row.info = Sessions.info(row.modelData);
-                    }
+            Connections {
+                target: ObjectTree
+
+                function onExpandRequested(index: var) {
+                    if (tree.filtering)
+                        return;
+                    if (tree.rowAtIndex(index) < 0)
+                        tree.expandToIndex(index); // shows it (expands its parents only)
+                    const row = tree.rowAtIndex(index);
+                    if (row >= 0)
+                        tree.expand(row);
                 }
 
-                contentItem: RowLayout {
-                    spacing: Theme.space.s
+                function onCollapseRequested(index: var) {
+                    const row = tree.rowAtIndex(index);
+                    if (row >= 0)
+                        tree.collapse(row);
+                }
+            }
 
-                    TagDot {
-                        tag: row.info.tag ?? "green"
-                    }
+            delegate: ObjectTreeRow {
+                id: treeRow
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: row.info.name ?? ""
-                        elide: Text.ElideRight
-                    }
+                onContextMenuRequested: position => {
+                    tree.selectionModel.setCurrentIndex(tree.index(treeRow.row, 0),
+                                                        ItemSelectionModel.ClearAndSelect);
+                    contextMenu.show(treeRow, position);
+                }
+            }
 
-                    SafetyBadge {
-                        level: row.info.level ?? "dev"
-                    }
+            EmptyState {
+                anchors.fill: parent
+                visible: tree.rows === 0
+                iconName: ObjectTree.filter === "" ? "database" : "search"
+                title: ObjectTree.filter === "" ? qsTr("No sessions") : qsTr("Nothing matches")
+                text: ObjectTree.filter === "" ? qsTr(
+                                                     "Create a connection on the Welcome tab. Its databases will appear here.") :
+                                                 qsTr("Only loaded objects are searched.")
+                actionText: ObjectTree.filter === "" ? Commands.title("session.new") : ""
+                actionEnabled: Sessions.available
+                onActionTriggered: Commands.trigger("session.new")
+            }
+        }
+    }
 
-                    BusyIndicator {
-                        visible: row.info.state === "connecting"
-                        running: visible
-                        Layout.preferredWidth: Theme.size.iconSmall
-                        Layout.preferredHeight: Theme.size.iconSmall
-                    }
+    Menu {
+        id: contextMenu
 
-                    ToolButton {
-                        icon.name: "x"
-                        padding: Theme.space.xxs
-                        ToolTip.text: qsTr("Disconnect")
-                        onClicked: Sessions.close(row.modelData)
-                    }
+        property ObjectTreeRow row
+        property var index
+
+        readonly property string sessionId: index ? ObjectTree.sessionOf(index) : ""
+        readonly property bool isOpen: sessionId !== "" && Sessions.state(sessionId) !== ""
+        readonly property bool onSession: row !== null && row.isSession
+        readonly property bool onObject: row !== null && row.nodeType === "object"
+
+        function show(item: ObjectTreeRow, position: point) {
+            row = item;
+            index = tree.index(item.row, 0);
+            popup(item, position);
+        }
+
+        MenuItem {
+            visible: contextMenu.onSession
+            height: visible ? implicitHeight : 0
+            text: contextMenu.isOpen ? qsTr("Disconnect") : qsTr("Connect")
+            onTriggered: {
+                if (contextMenu.isOpen) {
+                    Sessions.close(contextMenu.sessionId);
+                } else {
+                    const row = tree.rowAtIndex(contextMenu.index);
+                    if (row >= 0 && !tree.isExpanded(row))
+                        tree.expand(row);
+                    else
+                        Sessions.open(contextMenu.sessionId);
                 }
             }
         }
-
-        EmptyState {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: list.count === 0
-            iconName: "database"
-            title: qsTr("No open sessions")
-            text: qsTr("Open a session from the Welcome tab. Its objects will appear here.")
+        MenuItem {
+            visible: contextMenu.onSession || contextMenu.onObject
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: Commands.title("tree.refresh")
+            onTriggered: ObjectTree.refresh(contextMenu.index)
+        }
+        MenuItem {
+            visible: contextMenu.row !== null && !contextMenu.row.isMessage
+            height: visible ? implicitHeight : 0
+            text: qsTr("Copy Name")
+            onTriggered: ObjectTree.copyText(contextMenu.row.name)
+        }
+        MenuItem {
+            visible: contextMenu.row !== null && contextMenu.row.isMessage
+            height: visible ? implicitHeight : 0
+            text: qsTr("Copy Message")
+            onTriggered: ObjectTree.copyText(contextMenu.row.name)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: ObjectTree.showSystem ? qsTr("Hide System Objects") : Commands.title(
+                                              "tree.toggleSystem")
+            onTriggered: ObjectTree.showSystem = !ObjectTree.showSystem
         }
     }
 }

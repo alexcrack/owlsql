@@ -27,3 +27,4 @@ owl_add_unit_test(tst_connection_forms SOURCES tst_connection_forms.cpp LIBS owl
 owl_add_unit_test(tst_sessions SOURCES tst_sessions.cpp LIBS owlsql_app owl_test_fakedriver)
 owl_add_unit_test(tst_session_manager SOURCES tst_session_manager.cpp
     LIBS owlsql_app owl_sqlite owl_postgres owl_test_fakedriver)
+owl_add_unit_test(tst_object_tree SOURCES tst_object_tree.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)

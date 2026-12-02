@@ -18,6 +18,7 @@ class SecretStore;
 class SessionManager;
 class SessionStore;
 class Keybindings;
+class ObjectTree;
 class Settings;
 class UiState;
 
@@ -50,6 +51,7 @@ public:
     SessionStore *sessions() const { return m_sessions; }
     SecretStore *secrets() const { return m_secrets; }
     SessionManager *sessionManager() const { return m_sessionManager; }
+    ObjectTree *objectTree() const { return m_objectTree; }
 
 private:
     void applyThemeSettings();
@@ -64,6 +66,7 @@ private:
     SessionStore *m_sessions = nullptr;
     SecretStore *m_secrets = nullptr;
     SessionManager *m_sessionManager = nullptr;
+    ObjectTree *m_objectTree = nullptr;
 };
 
 } // namespace owl::app
