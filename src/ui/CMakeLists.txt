@@ -22,6 +22,7 @@ qt_add_qml_module(owlsql_ui
         qml/ConnectionField.qml
         qml/ImportDialog.qml
         qml/NameDialog.qml
+        qml/ObjectTreeRow.qml
         qml/PasswordDialog.qml
         qml/SafetyBadge.qml
         qml/SessionEditor.qml

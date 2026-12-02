@@ -4,6 +4,8 @@
 #include "appcontext.h"
 #include "commandregistry.h"
 #include "iconprovider.h"
+#include "objecttree.h"
+#include "objecttreemodel.h"
 #include "sessionmanager.h"
 #include "settings.h"
 #include "thememanager.h"
@@ -11,9 +13,12 @@
 
 #include <QDir>
 #include <QQmlApplicationEngine>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtQml/qqmlextensionplugin.h>
@@ -202,6 +207,105 @@ private slots:
         QTest::qWait(150);
         saveShot(window, u"welcome-new-"_s + theme);
 
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    void objectTree_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // The sidebar's object tree over an open SQLite session, expanded down to its tables, then
+    // filtered. Fails on any QML warning.
+    void objectTree()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        static QString shopId;
+        if (shopId.isEmpty()) {
+            const QString file = m_dataDir.filePath(u"shop.db"_s);
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"shop"_s);
+                db.setDatabaseName(file);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                for (const QString &sql :
+                     {u"CREATE TABLE customer (id INTEGER PRIMARY KEY, email TEXT)"_s,
+                      u"CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)"_s,
+                      u"CREATE INDEX orders_customer ON orders (customer_id)"_s,
+                      u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s})
+                    QVERIFY2(q.exec(sql), qPrintable(sql));
+            }
+            QSqlDatabase::removeDatabase(u"shop"_s);
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, u"local-shop"_s);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            shopId = sessions->save(d).value(u"id"_s).toString();
+            QVERIFY(!shopId.isEmpty());
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *view = window->findChild<QQuickItem *>(u"objectTree"_s);
+        QVERIFY(view);
+        owl::app::ObjectTree *tree = m_context->objectTree();
+        QAbstractItemModel *model = tree->model();
+
+        const auto find = [model](const QModelIndex &parent, const QString &name) {
+            for (int r = 0; r < model->rowCount(parent); ++r) {
+                const QModelIndex i = model->index(r, 0, parent);
+                if (i.data(owl::app::ObjectTreeModel::NameRole).toString() == name)
+                    return i;
+            }
+            return QModelIndex();
+        };
+        // Expands a row in the view, as a click would, and waits for its children.
+        const auto expand = [&](const QModelIndex &index) {
+            int row = -1;
+            QVERIFY(QMetaObject::invokeMethod(view, "rowAtIndex", Q_RETURN_ARG(int, row),
+                                              Q_ARG(QModelIndex, index)));
+            QVERIFY(row >= 0);
+            QVERIFY(QMetaObject::invokeMethod(view, "expand", Q_ARG(int, row)));
+            QTRY_VERIFY(model->rowCount(index) > 0
+                        && model->index(0, 0, index).data(owl::app::ObjectTreeModel::NodeTypeRole)
+                            != u"message"_s);
+        };
+
+        QModelIndex session = find({}, u"local-shop"_s);
+        QVERIFY(session.isValid());
+        expand(session); // connects
+        QCOMPARE(sessions->state(shopId), u"connected"_s);
+        const QModelIndex main = find(session, u"main"_s);
+        expand(main);
+        expand(find(main, u"Tables"_s));
+        expand(find(find(main, u"Tables"_s), u"orders"_s));
+        expand(find(main, u"Views"_s));
+        QTest::qWait(250);
+        saveShot(window, u"object-tree-"_s + theme);
+
+        tree->setFilter(u"cust"_s);
+        QTest::qWait(250);
+        saveShot(window, u"object-tree-filtered-"_s + theme);
+        tree->setFilter({});
+
+        sessions->close(shopId);
+        QTRY_VERIFY(sessions->state(shopId).isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

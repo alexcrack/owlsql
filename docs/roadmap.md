@@ -57,8 +57,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   delete, import / export), generated connection form with Test and Paste URL, password prompt,
   safety-level colours, prod frame and PROD badge, open sessions in the sidebar and status bar
   (decisions 171–174). — #18
-- [ ] **1.10 Object tree** — sidebar tree over the catalog: styled tree rows, lazy loading, filter,
-  full PG depth, icons, refresh. _needs: 1.8, 1.9b_
+- [x] **1.10 Object tree** — sidebar tree over the catalog: styled tree rows, lazy loading, filter,
+  full PG depth, icons, refresh, remembered expansion, hidden system objects (decisions 176–178).
+  — #20
 - [ ] **1.11 Data grid (read-only)** — `ResultModel`, object tab Data view, browse paging, WHERE box
   + column filters, sorting, keyboard navigation, NULL / truncation display, copy. _needs: 1.8_
 - [ ] **1.12 SQL editor + results** — TextArea editor with `EditorHighlighter` (decisions 129–131), run keys, statement tint, result

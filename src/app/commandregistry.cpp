@@ -30,6 +30,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
     const QString view = tr("View");
     const QString workspace = tr("Workspace");
     const QString session = tr("Session");
+    const QString tree = tr("Object Tree");
     const QString help = tr("Help");
 
     return {
@@ -43,6 +44,9 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("session.new", tr("New Connection…"), session, keys("Ctrl+Shift+N")),
         command("session.import", tr("Import Connections…"), session),
         command("session.disconnect", tr("Disconnect"), session),
+        command("tree.refresh", tr("Refresh"), tree, keys("F5")),
+        command("tree.filter", tr("Filter Objects"), tree, keys("Ctrl+Shift+E")),
+        command("tree.toggleSystem", tr("Show System Objects"), tree),
         command("workspace.showWelcome", tr("Show Welcome Tab"), workspace),
         command("workspace.closeTab", tr("Close Tab"), workspace, keys("Ctrl+W")),
         command("workspace.nextTab", tr("Next Tab"), workspace, keys("Ctrl+Tab")),
