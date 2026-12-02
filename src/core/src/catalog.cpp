@@ -40,6 +40,31 @@ QString ObjectPath::toString() const
     return out.join(u'/');
 }
 
+QVariantList ObjectPath::toVariant() const
+{
+    QVariantList out;
+    for (const ObjectRef &r : parts) {
+        QVariantMap m{{QStringLiteral("kind"), r.kind}, {QStringLiteral("name"), r.name}};
+        if (!r.oid.isEmpty())
+            m.insert(QStringLiteral("oid"), r.oid);
+        out << m;
+    }
+    return out;
+}
+
+ObjectPath ObjectPath::fromVariant(const QVariant &value)
+{
+    ObjectPath path;
+    const QVariantList list = value.toList();
+    for (const QVariant &v : list) {
+        const QVariantMap m = v.toMap();
+        path.parts.append({.kind = m.value(QStringLiteral("kind")).toString(),
+                           .name = m.value(QStringLiteral("name")).toString(),
+                           .oid = m.value(QStringLiteral("oid")).toString()});
+    }
+    return path;
+}
+
 size_t qHash(const ObjectRef &ref, size_t seed)
 {
     return qHashMulti(seed, ref.kind, ref.name, ref.oid);

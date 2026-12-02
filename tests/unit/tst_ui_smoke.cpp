@@ -42,6 +42,18 @@ void saveShot(QQuickWindow *window, const QString &name)
     QVERIFY(window->grabWindow().save(QDir(dir).filePath(name + QStringLiteral(".png"))));
 }
 
+// Items made by Loaders and Repeaters are not QObject children of the window: walk the items.
+QQuickItem *findItem(QQuickItem *item, const QString &objectName)
+{
+    if (item->objectName() == objectName)
+        return item;
+    for (QQuickItem *child : item->childItems()) {
+        if (QQuickItem *found = findItem(child, objectName))
+            return found;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 class TestUiSmoke : public QObject
@@ -238,8 +250,23 @@ private slots:
                      {u"CREATE TABLE customer (id INTEGER PRIMARY KEY, email TEXT)"_s,
                       u"CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)"_s,
                       u"CREATE INDEX orders_customer ON orders (customer_id)"_s,
-                      u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s})
+                      u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s,
+                      u"CREATE TABLE product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+                      u"price NUMERIC, weight REAL, in_stock BOOLEAN, added DATE, note TEXT, "
+                      u"image BLOB)"_s})
                     QVERIFY2(q.exec(sql), qPrintable(sql));
+                for (int i = 1; i <= 40; ++i) {
+                    QVERIFY(q.exec(
+                        u"INSERT INTO product VALUES (%1, 'Product %1', %2, %3, %4, "
+                        u"'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011')"_s.arg(i)
+                            .arg(i * 3.25)
+                            .arg(i * 0.1)
+                            .arg(i % 2)
+                            .arg(1 + i % 9)
+                            .arg(i % 10)
+                            .arg(i % 3 == 0 ? u"NULL"_s
+                                            : u"'line one\nline two of note %1'"_s.arg(i))));
+                }
             }
             QSqlDatabase::removeDatabase(u"shop"_s);
             QVariantMap d = sessions->newDraft(u"sqlite"_s);
@@ -299,13 +326,32 @@ private slots:
         QTest::qWait(250);
         saveShot(window, u"object-tree-"_s + theme);
 
+        // Open a table in a tab: its first page in the grid.
+        auto *sidebar = window->findChild<QObject *>(u"sidebar"_s);
+        QVERIFY(sidebar);
+        QVERIFY(QMetaObject::invokeMethod(
+            sidebar, "activate",
+            Q_ARG(QVariant, QVariant::fromValue(find(find(main, u"Tables"_s), u"product"_s)))));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+        QTRY_VERIFY2(findItem(window->contentItem(), u"dataGridTable"_s),
+                     qPrintable(warnings.join(u'\n')));
+        QQuickItem *grid = findItem(window->contentItem(), u"dataGridTable"_s);
+        QTRY_COMPARE(grid->property("rows").toInt(), 40);
+        QTest::qWait(250);
+        saveShot(window, u"object-tab-"_s + theme);
+
         tree->setFilter(u"cust"_s);
         QTest::qWait(250);
         saveShot(window, u"object-tree-filtered-"_s + theme);
         tree->setFilter({});
 
+        // Disconnected, the tab keeps its rows and says so; closing it leaves the Welcome tab.
         sessions->close(shopId);
         QTRY_VERIFY(sessions->state(shopId).isEmpty());
+        QTest::qWait(150);
+        saveShot(window, u"object-tab-disconnected-"_s + theme);
+        owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
+        QCOMPARE(window->property("tabCount").toInt(), 1);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

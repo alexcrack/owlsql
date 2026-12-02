@@ -40,6 +40,39 @@ class TestCoreTypes : public QObject
     Q_OBJECT
 
 private slots:
+    // Grid text and copy text (specs/data-grid.md §8, §10).
+    void displayAndPlainText()
+    {
+        using owl::Value;
+        QCOMPARE(owl::displayText(Value::null()), u"NULL"_s);
+        QCOMPARE(owl::plainText(Value::null()), QString());
+        QCOMPARE(owl::displayText(Value::fromBool(true)), u"✓"_s);
+        QCOMPARE(owl::plainText(Value::fromBool(false)), u"false"_s);
+        QCOMPARE(owl::displayText(Value::fromInt(-42)), u"-42"_s);
+        QCOMPARE(owl::displayText(Value::fromUInt(18446744073709551615ULL)),
+                 u"18446744073709551615"_s);
+        QCOMPARE(owl::displayText(Value::fromDouble(0.1)), u"0.1"_s);
+        QCOMPARE(owl::displayText(Value::decimal(u"12.3400"_s)), u"12.3400"_s);
+        QCOMPARE(owl::displayText(Value::text(u"one\r\ntwo\tthree"_s)), u"one↵two three"_s);
+        QCOMPARE(owl::plainText(Value::text(u"one\ntwo"_s)), u"one\ntwo"_s);
+        QCOMPARE(owl::displayText(Value::text(u"abcdef"_s), 3), u"abc…"_s);
+        Value cut = Value::text(u"abc"_s);
+        cut.setTruncated(100000);
+        QCOMPARE(owl::displayText(cut), u"abc…"_s);
+        QCOMPARE(owl::displayText(Value::bytes(QByteArray::fromHex("0102ff"))),
+                 u"0x0102ff (3 B)"_s);
+        QCOMPARE(owl::plainText(Value::bytes(QByteArray::fromHex("0102ff"))), u"0x0102ff"_s);
+        QCOMPARE(owl::displayText(Value::bytes(QByteArray(2048, 'a'))).right(8), u"(2.0 KB)"_s);
+        QCOMPARE(owl::displayText(Value::date(QDate(2026, 12, 2), u"2026-12-02"_s)),
+                 u"2026-12-02"_s);
+        QCOMPARE(owl::displayText(
+                     Value::timestamp(QDate(2026, 12, 2), (13 * 3600 + 5) * 1000000LL + 120)),
+                 u"2026-12-02 13:00:05.000120"_s);
+        QCOMPARE(owl::displayText(Value::array({Value::fromInt(1), Value::null()})), u"{1,NULL}"_s);
+        QCOMPARE(owl::displayText(Value::uuid(QUuid(u"{12345678-1234-1234-1234-123456789abc}"_s))),
+                 u"12345678-1234-1234-1234-123456789abc"_s);
+    }
+
     void valueStaysSmall()
     {
         // The grid keeps millions of cells (specs/data-grid.md §11).

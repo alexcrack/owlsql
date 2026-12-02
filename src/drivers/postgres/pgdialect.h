@@ -17,6 +17,8 @@ public:
     StatementClass classify(QStringView statement) const override;
 
 protected:
+    bool
+    qualifiesWith(QStringView kind) const override; // schemas only: a connection is one database
     bool opensCompoundBody(const QList<QStringView> &leadingWords) const override;
     QString quoteBytes(const QByteArray &bytes) const override;
 };

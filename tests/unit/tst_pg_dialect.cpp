@@ -27,6 +27,31 @@ class TestPgDialect : public QObject
     }
 
 private slots:
+    // Table browsing (specs/data-grid.md §2): the object as this engine's connection names it.
+    void browseQueries()
+    {
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Schema, .name = u"public"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Tables, .oid = {}})
+                  .child({.kind = owl::kind::Table, .name = u"my \"users\""_s, .oid = {}});
+        QCOMPARE(m_dialect.qualifiedName(path), u"\"public\".\"my \"\"users\"\"\""_s);
+        owl::BrowseRequest request;
+        request.object = path;
+        QCOMPARE(m_dialect.browseQuery(request),
+                 u"SELECT * FROM \"public\".\"my \"\"users\"\"\""_s);
+        request.where = u"  id > 5 "_s;
+        request.orderBy = {{.column = u"id"_s, .descending = false},
+                           {.column = u"created at"_s, .descending = true}};
+        request.limit = 1001;
+        request.offset = 2000;
+        QCOMPARE(
+            m_dialect.browseQuery(request),
+            u"SELECT * FROM \"public\".\"my \"\"users\"\"\" WHERE id > 5 ORDER BY \"id\", \"created at\" DESC LIMIT 1001 OFFSET 2000"_s);
+        QCOMPARE(m_dialect.countQuery(request),
+                 u"SELECT count(*) FROM \"public\".\"my \"\"users\"\"\" WHERE id > 5"_s);
+    }
     void split_data()
     {
         QTest::addColumn<QString>("script");

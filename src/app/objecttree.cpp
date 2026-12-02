@@ -153,6 +153,23 @@ QString ObjectTree::sessionOf(const QModelIndex &index) const
     return m_model->sessionOf(toSource(index));
 }
 
+QVariantList ObjectTree::pathOf(const QModelIndex &index) const
+{
+    return m_model->pathOf(toSource(index)).toVariant();
+}
+
+QVariantMap ObjectTree::nodeInfo(const QModelIndex &index) const
+{
+    if (!index.isValid())
+        return {};
+    return {{QStringLiteral("nodeType"), index.data(ObjectTreeModel::NodeTypeRole)},
+            {QStringLiteral("kind"), index.data(ObjectTreeModel::KindRole)},
+            {QStringLiteral("name"), index.data(ObjectTreeModel::NameRole)},
+            {QStringLiteral("icon"), index.data(ObjectTreeModel::IconRole)},
+            {QStringLiteral("sessionId"), sessionOf(index)},
+            {QStringLiteral("path"), pathOf(index)}};
+}
+
 void ObjectTree::copyText(const QString &text) const
 {
     if (QClipboard *clipboard = QGuiApplication::clipboard())

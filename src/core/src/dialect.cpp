@@ -3,6 +3,8 @@
 
 #include <cmath>
 
+using namespace Qt::StringLiterals;
+
 namespace owl {
 
 namespace {
@@ -229,6 +231,57 @@ QString statementClassName(StatementClass c)
 QList<SqlToken> SqlDialect::tokenize(QStringView sql) const
 {
     return tokenizeSql(sql, m_options);
+}
+
+bool SqlDialect::qualifiesWith(QStringView kind) const
+{
+    return kind == kind::Database || kind == kind::Schema;
+}
+
+QString SqlDialect::qualifiedName(const ObjectPath &path) const
+{
+    QStringList parts;
+    for (const ObjectRef &r : path.parts) {
+        if (r.kind == kind::Group)
+            continue;
+        if ((r.kind == kind::Database || r.kind == kind::Schema) && !qualifiesWith(r.kind))
+            continue;
+        parts << quoteIdentifier(r.name);
+    }
+    return parts.join(u'.');
+}
+
+namespace {
+
+QString whereClause(const BrowseRequest &request)
+{
+    const QString where = request.where.trimmed();
+    return where.isEmpty() ? QString() : QStringLiteral(" WHERE ") + where;
+}
+
+} // namespace
+
+QString SqlDialect::browseQuery(const BrowseRequest &request) const
+{
+    QString sql
+        = QStringLiteral("SELECT * FROM ") + qualifiedName(request.object) + whereClause(request);
+    if (!request.orderBy.isEmpty()) {
+        QStringList keys;
+        for (const SortKey &k : request.orderBy)
+            keys << quoteIdentifier(k.column) + (k.descending ? u" DESC"_s : QString());
+        sql += QStringLiteral(" ORDER BY ") + keys.join(u", ");
+    }
+    if (request.limit >= 0)
+        sql += QStringLiteral(" LIMIT %1").arg(request.limit);
+    if (request.offset > 0)
+        sql += QStringLiteral(" OFFSET %1").arg(request.offset);
+    return sql;
+}
+
+QString SqlDialect::countQuery(const BrowseRequest &request) const
+{
+    return QStringLiteral("SELECT count(*) FROM ") + qualifiedName(request.object)
+        + whereClause(request);
 }
 
 QString SqlDialect::quoteIdentifier(QStringView name) const

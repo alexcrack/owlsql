@@ -26,6 +26,18 @@ QList<Settings::Key> Settings::schema()
          .defaultValue = false,
          .allowed = {},
          .description = QStringLiteral("Turn off UI animations.")},
+        {.name = QStringLiteral("grid.pageSize"),
+         .type = QMetaType::Int,
+         .defaultValue = 1000,
+         .allowed = {},
+         .description = QStringLiteral("Rows per page when browsing a table (TableBrowser clamps "
+                                       "it to at least 1).")},
+        {.name = QStringLiteral("grid.colorByType"),
+         .type = QMetaType::Bool,
+         .defaultValue = true,
+         .allowed = {},
+         .description = QStringLiteral("Colour grid values by type (numbers, dates, booleans, "
+                                       "JSON, binary).")},
     };
 }
 

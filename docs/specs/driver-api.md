@@ -347,6 +347,11 @@ public:
 
 `browseQuery` is used for table browsing (LIMIT/OFFSET pages, WHERE box, column filters, sort).
 
+> **Implemented (M1.11a, `coreApiVersion` 5):** `qualifiedName(ObjectPath)`,
+> `browseQuery(BrowseRequest)` and `countQuery(BrowseRequest)` on `IDialect`, generic in `SqlDialect`
+> (`BrowseRequest` = object path, WHERE text, sort keys, limit, offset). PostgreSQL leaves the
+> database out of qualified names; MySQL and SQLite qualify with the database.
+
 ---
 
 ## 6. Async facade (OwlCore)
