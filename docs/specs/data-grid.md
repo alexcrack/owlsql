@@ -30,8 +30,14 @@ GridController (C++, QML_ELEMENT)
 > **Implemented (M1.11a, decisions 179–181):** `ResultModel` (roles `display`, `isNull`,
 > `isTruncated`, `category`, `alignRight`; header roles `typeName`, `isPrimaryKey`), `TableBrowser`
 > (the browsing part of `GridController`: pages, totals, count), `DataGrid.qml` (headers, row
-> numbers, cell selection, Ctrl+C, stats) and `ObjectTab.qml`. Filtering, sorting, Copy as… and
-> column state follow in 1.11b; editing in M2.
+> numbers, cell selection, Ctrl+C, stats) and `ObjectTab.qml`. Editing follows in M2.
+>
+> **Implemented (M1.11b, decisions 182–185):** `TableBrowser.where` / `sort` (the BrowseState
+> part), `operatorsFor()` / `condition()` / `cellCondition()` / `addCondition()` for the column
+> filter popup and cell quick filters, `ResultModel.columnState` (order and visibility by name),
+> `formatAs()` for Copy as…, and the WHERE box, header sorting, column chooser, drag-to-reorder
+> and auto-fit in QML. Column-name completion in the WHERE box and filter chips are deferred to
+> the SQL editor's completion work (1.12+); a column filter appends its text to the WHERE box.
 
 Model roles: `display` (formatted text), `value` (owl::Value), `kind`, `isNull`, `isTruncated`,
 `editState` (none | edited | inserted | deleted), `typeColor`, `isFk`.

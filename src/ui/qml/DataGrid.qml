@@ -2,25 +2,95 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Templates as T
 import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// Read-only data grid over a ResultModel (specs/data-grid.md §1, §4, §10): column headers with
-// type hints and key marks, row numbers, cell selection and keyboard navigation, NULL / type /
-// truncation display, Ctrl+C copy. Shared by object tabs and (later) query results.
+// Read-only data grid over a ResultModel (specs/data-grid.md §1, §3, §4, §8, §9, §10): column
+// headers with type hints, key marks and sort order, row numbers, cell selection and keyboard
+// navigation, NULL / type / truncation display, Ctrl+C and Copy as…, quick filters, column
+// chooser, drag to reorder, resize and auto-fit. Shared by object tabs and (later) query results;
+// sorting and filtering need a `browser`.
 Item {
     id: root
 
     required property ResultModel model
+    property TableBrowser browser: null
     property bool colorByType: Settings.value("grid.colorByType")
     // { count, numeric, sum, avg, min, max } of the selected cells.
     readonly property var stats: _stats
+    // Column widths the user set, by name: { name: px }; kept across pages and reloads.
+    property var columnWidths: ({})
 
     property var _stats: ({
                               count: 0
                           })
+
+    function _selection(): list<var> {
+        const indexes = table.selectionModel.selectedIndexes;
+        if (indexes.length > 0)
+            return indexes;
+        return table.selectionModel.currentIndex.valid ? [table.selectionModel.currentIndex] : [];
+    }
+
+    function copyAs(format: string) {
+        const indexes = _selection();
+        if (indexes.length > 0 && root.browser)
+            root.browser.copyAs(indexes, format);
+    }
+
+    // Its place in the sort (1-based) and direction: { position, descending }; position 0: unsorted.
+    function sortOf(name: string): var {
+        const keys = root.browser ? root.browser.sort : [];
+        for (let i = 0; i < keys.length; ++i) {
+            if (keys[i].column === name)
+                return {
+                    position: i + 1,
+                    descending: keys[i].descending,
+                    count: keys.length
+                };
+        }
+        return {
+            position: 0,
+            descending: false,
+            count: keys.length
+        };
+    }
+
+    function _fitWidth(column: int): int {
+        const chars = root.model.widthHint(column);
+        return Math.round(Math.max(64, chars * metrics.averageCharacterWidth + 2 * Theme.space.s
+                                   + 4));
+
+    }
+
+    function autoFit(column: int) {
+        const name = root.model.columnName(column);
+        const width = Math.min(600, _fitWidth(column));
+        table.setColumnWidth(column, width);
+        const widths = Object.assign({}, root.columnWidths);
+        widths[name] = width;
+        root.columnWidths = widths;
+    }
+
+    function autoFitAll() {
+        table.clearColumnWidths();
+        root.columnWidths = {};
+        table.forceLayout();
+    }
+
+    function openFilter(column: int) {
+        if (!root.browser)
+            return;
+        filterPopup.column = root.model.columnName(column);
+        filterPopup.open();
+    }
+
+    function openColumnChooser() {
+        columnChooser.open();
+    }
 
     function copySelection() {
         const indexes = table.selectionModel.selectedIndexes;
@@ -56,7 +126,7 @@ Item {
     Connections {
         target: root.model
 
-        // A new page or result: other columns, other rows.
+        // A new page or result: other columns, other rows (widths come back by name).
         function onLayoutReset() {
             table.clearColumnWidths();
             table.selectionModel.clear();
@@ -91,6 +161,7 @@ Item {
         syncView: table
         clip: true
         resizableColumns: true
+        movableColumns: true
         boundsBehavior: Flickable.StopAtBounds
 
         delegate: Rectangle {
@@ -100,6 +171,7 @@ Item {
             required property string display
             required property string typeName
             required property bool isPrimaryKey
+            readonly property var sortKey: root.sortOf(display)
 
             implicitWidth: 80
             implicitHeight: Math.round(Theme.size.row * 1.5)
@@ -140,10 +212,34 @@ Item {
 
                     Label {
                         width: parent.width - (headerCell.isPrimaryKey ? Theme.size.iconSmall
-                                                                         + Theme.space.xxs : 0)
+                                                                         + Theme.space.xxs : 0) - (
+                                   sortMark.visible ? sortMark.width + Theme.space.xxs : 0)
                         text: headerCell.display
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
+                    }
+
+                    Row {
+                        id: sortMark
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: headerCell.sortKey.position > 0
+
+                        OwlIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: headerCell.sortKey.descending ? "sort-descending" :
+                                                                  "sort-ascending"
+                            size: Theme.size.iconSmall
+                            color: Theme.color.accentText
+                        }
+
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: headerCell.sortKey.count > 1
+                            text: headerCell.sortKey.position
+                            font: Theme.font.uiTiny
+                            color: Theme.color.accentText
+                        }
                     }
                 }
 
@@ -158,10 +254,40 @@ Item {
 
             ToolTip.visible: headerHover.hovered
             ToolTip.delay: 700
-            ToolTip.text: headerCell.display + " " + headerCell.typeName
+            ToolTip.text: headerCell.display + " " + headerCell.typeName + (root.browser ? "\n" + qsTr(
+                                                                                               "Click to sort, Shift+click to add a sort key") :
+                                                                                           "")
 
             HoverHandler {
                 id: headerHover
+            }
+
+            // Click: sort (Shift adds a key); right-click: the column menu.
+            TapHandler {
+                acceptedButtons: Qt.LeftButton
+                onTapped: (point, button) => {
+                    if (root.browser && point.position.x < headerCell.width - 6)
+                        root.browser.toggleSort(headerCell.display, point.modifiers
+                                                & Qt.ShiftModifier);
+                }
+            }
+
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: point => headerMenu.show(headerCell.column, headerCell.mapToItem(root,
+                                                                                           point.position))
+            }
+
+            // Double-click on the right border: fit the column to its contents.
+            Item {
+                anchors.right: parent.right
+                anchors.rightMargin: -3
+                width: 7
+                height: parent.height
+
+                TapHandler {
+                    onDoubleTapped: root.autoFit(headerCell.column)
+                }
             }
         }
     }
@@ -231,14 +357,45 @@ Item {
             const explicit = table.explicitColumnWidth(column);
             if (explicit >= 0)
                 return explicit;
-            const chars = root.model.widthHint(column);
-            return Math.round(Math.min(400, Math.max(64, chars * metrics.averageCharacterWidth + 2
-                                                     * Theme.space.s + 4)));
+            const saved = root.columnWidths[root.model.columnName(column)];
+            if (saved !== undefined)
+                return saved;
+            return Math.min(400, root._fitWidth(column));
         }
         ScrollBar.vertical: ScrollBar {}
         ScrollBar.horizontal: ScrollBar {}
         Accessible.role: Accessible.Table
         Accessible.name: qsTr("Data")
+
+        // A header drag moves the column in the model's order (kept by name), not just the view.
+        onColumnMoved: (logicalIndex, oldVisualIndex, newVisualIndex) => {
+            Qt.callLater(() => {
+                table.clearColumnReordering();
+                root.model.moveShownColumn(oldVisualIndex, newVisualIndex);
+            });
+        }
+
+        // A resize: remember the width by name.
+        onLayoutChanged: widthTimer.restart()
+
+        Timer {
+            id: widthTimer
+
+            interval: 300
+            onTriggered: {
+                let widths = null;
+                for (let c = 0; c < root.model.columnCount; ++c) {
+                    const w = table.explicitColumnWidth(c);
+                    const name = root.model.columnName(c);
+                    if (w >= 0 && root.columnWidths[name] !== w) {
+                        widths = widths ?? Object.assign({}, root.columnWidths);
+                        widths[name] = w;
+                    }
+                }
+                if (widths)
+                    root.columnWidths = widths;
+            }
+        }
 
         Keys.onPressed: event => {
             if (event.matches(StandardKey.Copy)) {
@@ -338,13 +495,407 @@ Item {
     Menu {
         id: cellMenu
 
+        property int row: -1
+        property int column: -1
+
+        function quickFilter(op: string): string {
+            return root.browser ? root.browser.cellCondition(row, column, op) : "";
+        }
+
+        function label(condition: string): string {
+            return condition.length > 48 ? condition.substring(0, 47) + "…" : condition;
+        }
+
         MenuItem {
             text: qsTr("Copy")
             onTriggered: root.copySelection()
         }
         MenuItem {
+            text: qsTr("Copy with Headers")
+            enabled: root.browser !== null
+            onTriggered: root.copyAs("tsvHeader")
+        }
+        Menu {
+            title: qsTr("Copy As")
+            enabled: root.browser !== null
+
+            MenuItem {
+                text: qsTr("CSV")
+                onTriggered: root.copyAs("csv")
+            }
+            MenuItem {
+                text: qsTr("JSON")
+                onTriggered: root.copyAs("json")
+            }
+            MenuItem {
+                text: qsTr("Markdown")
+                onTriggered: root.copyAs("markdown")
+            }
+            MenuItem {
+                text: qsTr("SQL INSERT")
+                onTriggered: root.copyAs("insert")
+            }
+            MenuItem {
+                text: qsTr("SQL IN List")
+                onTriggered: root.copyAs("inList")
+            }
+        }
+        MenuSeparator {}
+        MenuItem {
+            readonly property string condition: cellMenu.quickFilter("eq")
+
+            text: condition !== "" ? qsTr("Filter %1").arg(cellMenu.label(condition)) : qsTr(
+                                         "Filter by This Value")
+            enabled: condition !== ""
+            onTriggered: root.browser.addCondition(condition)
+        }
+        MenuItem {
+            readonly property string condition: cellMenu.quickFilter("ne")
+
+            text: condition !== "" ? qsTr("Filter %1").arg(cellMenu.label(condition)) : qsTr(
+                                         "Exclude This Value")
+            enabled: condition !== ""
+            onTriggered: root.browser.addCondition(condition)
+        }
+        MenuItem {
+            text: qsTr("Filter Is NULL")
+            enabled: root.browser !== null && cellMenu.column >= 0
+            onTriggered: root.browser.addCondition(cellMenu.quickFilter("isNull"))
+        }
+        MenuItem {
+            text: qsTr("Filter Is Not NULL")
+            enabled: root.browser !== null && cellMenu.column >= 0
+            onTriggered: root.browser.addCondition(cellMenu.quickFilter("notNull"))
+        }
+        MenuItem {
+            text: qsTr("Filter Column…")
+            enabled: root.browser !== null && cellMenu.column >= 0
+            onTriggered: root.openFilter(cellMenu.column)
+        }
+        MenuSeparator {}
+        MenuItem {
             text: qsTr("Select All")
             onTriggered: root.selectAll()
+        }
+    }
+
+    Menu {
+        id: headerMenu
+
+        property int column: -1
+        readonly property string name: column >= 0 ? root.model.columnName(column) : ""
+        readonly property var sortKey: root.sortOf(name)
+
+        function show(column: int, position: point) {
+            headerMenu.column = column;
+            popup(root, position);
+        }
+
+        function sortBy(descending: bool) {
+            const keys = root.browser.sort.filter(k => k.column !== name);
+            if (keys.length === root.browser.sort.length)
+                root.browser.sort = [
+                            {
+                                column: name,
+                                descending: descending
+                            }
+                        ];
+            else
+                root.browser.sort = root.browser.sort.map(k => k.column === name ? {
+                                                                                       column: name,
+                                                                                       descending:
+                                                                                       descending
+                                                                                   } : k);
+        }
+
+        MenuItem {
+            text: qsTr("Sort Ascending")
+            icon.name: "sort-ascending"
+            enabled: root.browser !== null
+            onTriggered: headerMenu.sortBy(false)
+        }
+        MenuItem {
+            text: qsTr("Sort Descending")
+            icon.name: "sort-descending"
+            enabled: root.browser !== null
+            onTriggered: headerMenu.sortBy(true)
+        }
+        MenuItem {
+            text: qsTr("Clear Sort")
+            enabled: root.browser !== null && root.browser.sort.length > 0
+            onTriggered: root.browser.sort = []
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Filter…")
+            icon.name: "filter"
+            enabled: root.browser !== null
+            onTriggered: root.openFilter(headerMenu.column)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Hide Column")
+            enabled: root.model.columnCount > 1
+            onTriggered: root.model.setColumnVisible(headerMenu.name, false)
+        }
+        MenuItem {
+            text: qsTr("Columns…")
+            icon.name: "columns"
+            onTriggered: root.openColumnChooser()
+        }
+        MenuItem {
+            text: qsTr("Fit Width to Contents")
+            onTriggered: root.autoFit(headerMenu.column)
+        }
+        MenuItem {
+            text: qsTr("Reset All Widths")
+            onTriggered: root.autoFitAll()
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Copy Column Name")
+            icon.name: "copy"
+            onTriggered: root.model.copyColumnName(headerMenu.column)
+        }
+    }
+
+    // A column filter (§3): an operator for the column's type and its operands; the condition
+    // joins the WHERE box with AND.
+    Popup {
+        id: filterPopup
+
+        property string column
+        property var operators: []
+        readonly property var current: operators[operatorBox.currentIndex] ?? {
+                                           operands: 0
+                                       }
+        readonly property string condition: root.browser && column !== "" ? root.browser.condition(
+                                                                                column, current.id
+                                                                                ?? "", valueField.text,
+                                                                                value2Field.text) :
+                                                                            ""
+
+        function apply() {
+            if (condition === "")
+                return;
+            root.browser.addCondition(condition);
+            close();
+        }
+
+        parent: root
+        x: Math.round((root.width - width) / 2)
+        y: Theme.space.xxl
+        width: Math.min(root.width - 2 * Theme.space.l, 420)
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: {
+            operators = root.browser ? root.browser.operatorsFor(column) : [];
+            operatorBox.currentIndex = 0;
+            valueField.text = "";
+            value2Field.text = "";
+        }
+        onOpened: valueField.visible ? valueField.forceActiveFocus() : operatorBox.forceActiveFocus(
+                                           )
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.s
+
+            Label {
+                text: qsTr("Filter “%1”").arg(filterPopup.column)
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                spacing: Theme.space.s
+                Layout.fillWidth: true
+
+                ComboBox {
+                    id: operatorBox
+
+                    objectName: "filterOperator"
+                    model: filterPopup.operators
+                    textRole: "label"
+                    Layout.preferredWidth: 130
+                }
+
+                TextField {
+                    id: valueField
+
+                    objectName: "filterValue"
+                    visible: filterPopup.current.operands !== 0
+                    placeholderText: filterPopup.current.operands === -1 ? qsTr("a, b, c") : qsTr(
+                                                                               "Value")
+                    font: Theme.font.code
+                    Layout.fillWidth: true
+                    onAccepted: filterPopup.apply()
+                }
+
+                Label {
+                    visible: filterPopup.current.operands === 2
+                    text: qsTr("and")
+                }
+
+                TextField {
+                    id: value2Field
+
+                    visible: filterPopup.current.operands === 2
+                    placeholderText: qsTr("Value")
+                    font: Theme.font.code
+                    Layout.fillWidth: true
+                    onAccepted: filterPopup.apply()
+                }
+            }
+
+            Label {
+                text: filterPopup.condition
+                font: Theme.font.code
+                color: Theme.color.textMuted
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+
+                Button {
+                    text: qsTr("Cancel")
+                    small: true
+                    onClicked: filterPopup.close()
+                }
+                Button {
+                    text: qsTr("Add Filter")
+                    small: true
+                    highlighted: true
+                    enabled: filterPopup.condition !== ""
+                    onClicked: filterPopup.apply()
+                }
+            }
+        }
+    }
+
+    // The column chooser (§9): search, show / hide, move.
+    Popup {
+        id: columnChooser
+
+        property var columns: []
+        property string search
+
+        function refresh() {
+            const all = root.model.allColumns();
+            const needle = search.toLowerCase();
+            columns = needle === "" ? all : all.filter(c => c.name.toLowerCase().includes(needle));
+        }
+
+        parent: root
+        x: Math.round((root.width - width) / 2)
+        y: Theme.space.xxl
+        width: Math.min(root.width - 2 * Theme.space.l, 360)
+        height: Math.min(root.height - 2 * Theme.space.xxl, 420)
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: {
+            search = "";
+            searchField.text = "";
+            refresh();
+        }
+        onOpened: searchField.forceActiveFocus()
+
+        Connections {
+            target: root.model
+            enabled: columnChooser.visible
+
+            function onColumnStateChanged() {
+                columnChooser.refresh();
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.s
+
+            TextField {
+                id: searchField
+
+                placeholderText: qsTr("Search columns")
+                Layout.fillWidth: true
+                onTextChanged: {
+                    columnChooser.search = text;
+                    columnChooser.refresh();
+                }
+            }
+
+            ListView {
+                id: columnList
+
+                objectName: "columnChooserList"
+                clip: true
+                model: columnChooser.columns
+                boundsBehavior: Flickable.StopAtBounds
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: RowLayout {
+                    id: chooserRow
+
+                    required property var modelData
+
+                    width: ListView.view.width
+                    spacing: Theme.space.xs
+
+                    CheckBox {
+                        text: chooserRow.modelData.name
+                        checked: chooserRow.modelData.visible
+                        Layout.fillWidth: true
+                        onToggled: root.model.setColumnVisible(chooserRow.modelData.name, checked)
+                    }
+
+                    Label {
+                        text: chooserRow.modelData.type
+                        font: Theme.font.uiTiny
+                        color: Theme.color.textMuted
+                    }
+
+                    ToolButton {
+                        icon.name: "chevron-up"
+                        enabled: columnChooser.search === ""
+                        ToolTip.text: qsTr("Move up")
+                        onClicked: root.model.moveColumn(chooserRow.modelData.name, -1)
+                    }
+
+                    ToolButton {
+                        icon.name: "chevron-down"
+                        enabled: columnChooser.search === ""
+                        ToolTip.text: qsTr("Move down")
+                        onClicked: root.model.moveColumn(chooserRow.modelData.name, 1)
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Button {
+                    text: qsTr("Reset")
+                    small: true
+                    variant: "ghost"
+                    onClicked: {
+                        root.model.resetColumns();
+                        root.autoFitAll();
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: qsTr("Done")
+                    small: true
+                    onClicked: columnChooser.close()
+                }
+            }
         }
     }
 
@@ -356,6 +907,8 @@ Item {
             const index = table.index(cellPos.y, cellPos.x);
             if (index.valid && !table.selectionModel.isSelected(index))
                 table.selectionModel.setCurrentIndex(index, ItemSelectionModel.ClearAndSelect);
+            cellMenu.row = index.valid ? cellPos.y : -1;
+            cellMenu.column = index.valid ? cellPos.x : -1;
             cellMenu.popup(root, point.position);
         }
     }

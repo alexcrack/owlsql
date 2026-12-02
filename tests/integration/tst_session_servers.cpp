@@ -178,6 +178,27 @@ class TestSessionServers : public QObject
         QVERIFY(idle());
         QCOMPARE(browser.model()->index(0, 1).data().toString(), u"c"_s);
 
+        // Filtered and sorted on the server, conditions in the dialect's quoting (M1.11b).
+        browser.firstPage();
+        QVERIFY(idle());
+        browser.addCondition(browser.cellCondition(1, 1, u"ne"_s)); // NULL → IS NOT NULL
+        QVERIFY(idle());
+        QVERIFY2(browser.error().isEmpty(), qPrintable(browser.error() + u" — "_s + browser.sql()));
+        QCOMPARE(browser.model()->rowCount(), 2);
+        browser.toggleSort(browser.model()->columnName(1), false);
+        browser.toggleSort(browser.model()->columnName(1), false); // descending
+        QVERIFY(idle());
+        QVERIFY2(browser.error().isEmpty(), qPrintable(browser.error() + u" — "_s + browser.sql()));
+        QCOMPARE(browser.model()->index(0, 1).data().toString(), u"c"_s);
+        browser.addCondition(
+            browser.condition(browser.model()->columnName(1), u"contains"_s, u"a"_s));
+        QVERIFY(idle());
+        QVERIFY2(browser.error().isEmpty(), qPrintable(browser.error() + u" — "_s + browser.sql()));
+        QCOMPARE(browser.model()->rowCount(), 1);
+        browser.countRows();
+        QVERIFY(idle());
+        QCOMPARE(browser.totalRows(), 1);
+
         manager.close(info.id);
         QCOMPARE(model.rowCount(session), 0);
         QTest::qWait(200); // let the server see the connections close

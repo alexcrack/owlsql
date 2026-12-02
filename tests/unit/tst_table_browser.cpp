@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Table browsing for object tabs (M1.11a) over a real SQLite session: pages in primary-key order,
 // the row count (page, count(*)), views without a key, errors, disconnecting, and the
-// ResultModel's headers, copy text and selection stats.
+// ResultModel's headers, copy text and selection stats; filtering, sorting, quick-filter
+// conditions, Copy as… formats and column order / visibility (M1.11b).
 #include "appdatabase.h"
 #include "owl/core/driverregistry.h"
 #include "resultmodel.h"
@@ -247,6 +248,213 @@ private slots:
         QVERIFY(!mixed.value(u"numeric"_s).toBool());
 
         QVERIFY(model->widthHint(1) >= 7); // "item 10"
+    }
+
+    void filterAndSort()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setPageSize(10);
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"item"_s));
+        QVERIFY(idle(browser));
+        const ResultModel *model = browser.model();
+
+        QSignalSpy queryChanged(&browser, &TableBrowser::queryChanged);
+        browser.setWhere(u"  price > 30  "_s);
+        QCOMPARE(browser.where(), u"price > 30"_s);
+        QCOMPARE(queryChanged.count(), 1);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sql().contains(u"WHERE price > 30 ORDER BY \"id\""_s));
+        QCOMPARE(column(model, 0), (QStringList{u"21"_s, u"22"_s, u"23"_s, u"24"_s, u"25"_s}));
+        QCOMPARE(browser.totalRows(), 5);
+        browser.countRows();
+        QVERIFY(idle(browser));
+        QCOMPARE(browser.totalRows(), 5); // count(*) honours the filter
+
+        // Header clicks: asc → desc → off; Shift adds keys; the key breaks ties.
+        browser.toggleSort(u"note"_s, false);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sql().contains(u"ORDER BY \"note\", \"id\""_s));
+        browser.toggleSort(u"note"_s, false);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sql().contains(u"ORDER BY \"note\" DESC, \"id\""_s));
+        browser.toggleSort(u"price"_s, true);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sql().contains(u"ORDER BY \"note\" DESC, \"price\", \"id\""_s));
+        QCOMPARE(browser.sort().size(), 2);
+        browser.toggleSort(u"price"_s, false); // plain click: only this column, next state
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sql().contains(u"ORDER BY \"price\" DESC, \"id\""_s));
+        QCOMPARE(column(model, 0).first(), u"25"_s);
+        browser.toggleSort(u"price"_s, false);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.sort().isEmpty());
+        QVERIFY(browser.sql().endsWith(u"ORDER BY \"id\" LIMIT 11"_s));
+
+        browser.setWhere(u"no_such_column = 1"_s);
+        QVERIFY(idle(browser));
+        QVERIFY(browser.error().contains(u"no_such_column"_s));
+        browser.setWhere({});
+        QVERIFY(idle(browser));
+        QCOMPARE(browser.error(), QString());
+        QCOMPARE(model->rowCount(), 10);
+    }
+
+    void conditions()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"item"_s));
+        QVERIFY(idle(browser));
+        const ResultModel *model = browser.model();
+
+        const auto ids = [](const QVariantList &ops) {
+            QStringList out;
+            for (const QVariant &op : ops)
+                out << op.toMap().value(u"id"_s).toString();
+            return out;
+        };
+        QVERIFY(ids(browser.operatorsFor(u"price"_s)).contains(u"between"_s));
+        QVERIFY(!ids(browser.operatorsFor(u"price"_s)).contains(u"contains"_s));
+        QVERIFY(ids(browser.operatorsFor(u"name"_s)).contains(u"contains"_s));
+        QVERIFY(ids(browser.operatorsFor(u"name"_s)).contains(u"isNull"_s));
+
+        QCOMPARE(browser.condition(u"price"_s, u"ge"_s, u" 10 "_s), u"\"price\" >= 10"_s);
+        QCOMPARE(browser.condition(u"price"_s, u"eq"_s, u"ten"_s), u"\"price\" = 'ten'"_s);
+        QCOMPARE(browser.condition(u"name"_s, u"eq"_s, u"5"_s), u"\"name\" = '5'"_s);
+        QCOMPARE(browser.condition(u"name"_s, u"contains"_s, u"it's"_s),
+                 u"\"name\" LIKE '%it''s%'"_s);
+        QCOMPARE(browser.condition(u"name"_s, u"startsWith"_s, u"item"_s),
+                 u"\"name\" LIKE 'item%'"_s);
+        QCOMPARE(browser.condition(u"price"_s, u"between"_s, u"1"_s, u"5"_s),
+                 u"\"price\" BETWEEN 1 AND 5"_s);
+        QCOMPARE(browser.condition(u"price"_s, u"between"_s, u"1"_s), QString());
+        QCOMPARE(browser.condition(u"id"_s, u"in"_s, u"1, 2,,3"_s), u"\"id\" IN (1, 2, 3)"_s);
+        QCOMPARE(browser.condition(u"note"_s, u"isNull"_s), u"\"note\" IS NULL"_s);
+        QCOMPARE(browser.condition(u"note"_s, u"contains"_s), QString());
+
+        // Quick filters from cells: row 5 (id 5) has a NULL note.
+        QCOMPARE(browser.cellCondition(0, 1, u"eq"_s), u"\"name\" = 'item 1'"_s);
+        QCOMPARE(browser.cellCondition(0, 0, u"ne"_s), u"\"id\" <> 1"_s);
+        QCOMPARE(browser.cellCondition(4, 3, u"eq"_s), u"\"note\" IS NULL"_s);
+        QCOMPARE(browser.cellCondition(4, 3, u"ne"_s), u"\"note\" IS NOT NULL"_s);
+        QCOMPARE(browser.cellCondition(99, 0, u"eq"_s), QString());
+
+        browser.addCondition(browser.cellCondition(4, 3, u"ne"_s));
+        QCOMPARE(browser.where(), u"\"note\" IS NOT NULL"_s);
+        QVERIFY(idle(browser));
+        QCOMPARE(model->rowCount(), 20);
+        browser.setWhere(u"id < 3 OR id > 23"_s);
+        browser.addCondition(u"price > 2"_s);
+        QCOMPARE(browser.where(), u"(id < 3 OR id > 23) AND price > 2"_s);
+        QVERIFY(idle(browser));
+        QCOMPARE(column(model, 0), (QStringList{u"2"_s, u"24"_s, u"25"_s}));
+    }
+
+    void copyAs()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"item"_s));
+        QVERIFY(idle(browser));
+        const ResultModel *model = browser.model();
+
+        QModelIndexList cells; // ids 4, 5: name, price, note (NULL for 5)
+        for (int r = 3; r <= 4; ++r) {
+            for (int c = 1; c <= 3; ++c)
+                cells << model->index(r, c);
+        }
+        QCOMPARE(browser.formatAs(cells, u"tsvHeader"_s),
+                 u"name\tprice\tnote\nitem 4\t6\tn4\nitem 5\t7.5\t"_s);
+        QCOMPARE(browser.formatAs(cells, u"csv"_s),
+                 u"name,price,note\r\nitem 4,6,n4\r\nitem 5,7.5,"_s);
+        QCOMPARE(browser.formatAs(cells, u"json"_s),
+                 u"[\n  {\"name\": \"item 4\", \"price\": 6, \"note\": \"n4\"},\n"
+                 u"  {\"name\": \"item 5\", \"price\": 7.5, \"note\": null}\n]"_s);
+        QCOMPARE(browser.formatAs(cells, u"markdown"_s),
+                 u"| name | price | note |\n| --- | ---: | --- |\n| item 4 | 6 | n4 |\n"
+                 u"| item 5 | 7.5 | NULL |"_s);
+        QCOMPARE(browser.formatAs(cells, u"insert"_s),
+                 u"INSERT INTO \"main\".\"item\" (\"name\", \"price\", \"note\") VALUES "
+                 u"('item 4', 6, 'n4');\n"
+                 u"INSERT INTO \"main\".\"item\" (\"name\", \"price\", \"note\") VALUES "
+                 u"('item 5', 7.5, NULL);"_s);
+        QCOMPARE(browser.formatAs({model->index(0, 0), model->index(1, 0), model->index(2, 0)},
+                                  u"inList"_s),
+                 u"\"id\" IN (1, 2, 3)"_s);
+        QCOMPARE(browser.formatAs(cells, u"nonsense"_s), QString());
+        QVERIFY(browser.copyAs(cells, u"csv"_s));
+
+        // RFC 4180 quoting.
+        execInTarget({u"CREATE TABLE quoted (id INTEGER PRIMARY KEY, t TEXT)"_s,
+                      u"INSERT INTO quoted VALUES (1, 'a,\"b\"')"_s});
+        TableBrowser quoted(m_manager.get());
+        quoted.setSessionId(m_sessionId);
+        quoted.setPath(pathTo(u"table"_s, u"quoted"_s));
+        QVERIFY(idle(quoted));
+        QCOMPARE(quoted.formatAs({quoted.model()->index(0, 1)}, u"csv"_s),
+                 u"t\r\n\"a,\"\"b\"\"\""_s);
+        QCOMPARE(quoted.formatAs({quoted.model()->index(0, 1)}, u"json"_s),
+                 u"[\n  {\"t\": \"a,\\\"b\\\"\"}\n]"_s);
+    }
+
+    void columnState()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setPageSize(10);
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"item"_s));
+        QVERIFY(idle(browser));
+        ResultModel *model = browser.model();
+        const auto headers = [model] {
+            QStringList out;
+            for (int c = 0; c < model->columnCount(); ++c)
+                out << model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
+            return out;
+        };
+        QCOMPARE(headers(), (QStringList{u"id"_s, u"name"_s, u"price"_s, u"note"_s}));
+
+        QSignalSpy changed(model, &ResultModel::columnStateChanged);
+        model->setColumnVisible(u"name"_s, false);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(headers(), (QStringList{u"id"_s, u"price"_s, u"note"_s}));
+        QCOMPARE(model->index(0, 1).data().toString(), u"1.5"_s);
+        QVERIFY(model->index(0, 1).data(ResultModel::AlignRightRole).toBool());
+        QCOMPARE(model->columnOf(u"name"_s), -1);
+        QCOMPARE(model->columnOf(u"note"_s), 2);
+        model->moveColumn(u"note"_s, -3);
+        QCOMPARE(headers(), (QStringList{u"note"_s, u"id"_s, u"price"_s}));
+        model->moveShownColumn(2, 1); // across the hidden "name"
+        QCOMPARE(headers(), (QStringList{u"note"_s, u"price"_s, u"id"_s}));
+        model->moveShownColumn(1, 2);
+        QVERIFY(model->headerData(1, Qt::Horizontal, ResultModel::PrimaryKeyRole).toBool());
+        QCOMPARE(model->copyText({model->index(0, 0), model->index(0, 1), model->index(0, 2)}),
+                 u"n1\t1\t1.5"_s);
+
+        const QVariantList all = model->allColumns(); // hidden ones too, in order
+        QCOMPARE(all.size(), 4);
+        QCOMPARE(all.at(0).toMap().value(u"name"_s).toString(), u"note"_s);
+        QCOMPARE(all.at(3).toMap().value(u"name"_s).toString(), u"name"_s);
+        QVERIFY(!all.at(3).toMap().value(u"visible"_s).toBool());
+
+        // The state survives pages; quick filters use the shown columns' names.
+        browser.nextPage();
+        QVERIFY(idle(browser));
+        QCOMPARE(headers(), (QStringList{u"note"_s, u"id"_s, u"price"_s}));
+        QCOMPARE(browser.cellCondition(0, 1, u"eq"_s), u"\"id\" = 11"_s);
+
+        // Restored state; unknown names are kept, everything hidden falls back to all.
+        const QVariantMap saved = model->columnState();
+        model->resetColumns();
+        QCOMPARE(headers(), (QStringList{u"id"_s, u"name"_s, u"price"_s, u"note"_s}));
+        model->setColumnState(saved);
+        QCOMPARE(headers(), (QStringList{u"note"_s, u"id"_s, u"price"_s}));
+        model->setColumnState(
+            {{u"order"_s, QStringList{u"gone"_s, u"price"_s}},
+             {u"hidden"_s, QStringList{u"id"_s, u"name"_s, u"price"_s, u"note"_s}}});
+        QCOMPARE(model->columnCount(), 4);
+        QCOMPARE(model->columnState().value(u"order"_s).toStringList().first(), u"price"_s);
+        QVERIFY(model->columnState().value(u"order"_s).toStringList().contains(u"gone"_s));
     }
 
     void cleanupTestCase()

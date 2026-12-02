@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "resultmodel.h"
 
+#include "owl/core/dialect.h"
+
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLocale>
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+
+using namespace Qt::StringLiterals;
 
 namespace owl::app {
 
@@ -75,12 +82,43 @@ int ResultModel::rowCount(const QModelIndex &parent) const
 
 int ResultModel::columnCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : static_cast<int>(m_columns.size());
+    return parent.isValid() ? 0 : static_cast<int>(m_view.size());
+}
+
+QString ResultModel::categoryOf(ValueKind kind)
+{
+    return category(kind);
+}
+
+const ColumnInfo &ResultModel::columnInfo(int column) const
+{
+    return m_columns.at(source(column));
 }
 
 const Value &ResultModel::value(int row, int column) const
 {
-    return m_cells.at((static_cast<qsizetype>(row) * m_columns.size()) + column);
+    return m_cells.at((static_cast<qsizetype>(row) * m_columns.size()) + source(column));
+}
+
+QString ResultModel::columnName(int column) const
+{
+    const int src = source(column);
+    return src >= 0 ? m_columns.at(src).name : QString();
+}
+
+void ResultModel::copyColumnName(int column) const
+{
+    if (QClipboard *clipboard = QGuiApplication::clipboard(); clipboard && source(column) >= 0)
+        clipboard->setText(columnName(column));
+}
+
+int ResultModel::columnOf(const QString &name) const
+{
+    for (int c = 0; c < m_view.size(); ++c) {
+        if (m_columns.at(m_view.at(c)).name == name)
+            return c;
+    }
+    return -1;
 }
 
 QVariant ResultModel::data(const QModelIndex &index, int role) const
@@ -98,9 +136,9 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
     case IsTruncatedRole:
         return v.isTruncated();
     case CategoryRole:
-        return category(m_columns.at(index.column()).kind);
+        return categoryOf(columnInfo(index.column()).kind);
     case AlignRightRole:
-        return isNumber(m_columns.at(index.column()).kind);
+        return isNumber(columnInfo(index.column()).kind);
     default:
         return {};
     }
@@ -113,16 +151,16 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
             return QString::number(m_firstRowNumber + section);
         return {};
     }
-    if (section < 0 || section >= m_columns.size())
+    if (section < 0 || section >= m_view.size())
         return {};
-    const ColumnInfo &c = m_columns.at(section);
+    const ColumnInfo &c = columnInfo(section);
     switch (role) {
     case Qt::DisplayRole:
         return c.name;
     case TypeRole:
         return c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType;
     case PrimaryKeyRole:
-        return m_primaryKey.value(section);
+        return m_primaryKey.value(source(section));
     case Qt::ToolTipRole:
         return QString(c.name + u' ' + (c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType));
     default:
@@ -148,6 +186,7 @@ void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &pri
         m_primaryKey << (c.isPrimaryKey || primaryKey.contains(c.name));
     m_cells.clear();
     m_firstRowNumber = firstRowNumber;
+    applyColumnState();
     endResetModel();
     emit layoutReset();
     emit rowsChanged();
@@ -180,15 +219,130 @@ void ResultModel::clear()
     reset({});
 }
 
-QString ResultModel::copyText(const QModelIndexList &indexes) const
+void ResultModel::applyColumnState()
 {
-    if (indexes.isEmpty())
-        return {};
+    // The full order: known names first (as remembered), then new ones in result order.
+    QStringList order;
+    QStringList names;
+    for (const ColumnInfo &c : std::as_const(m_columns))
+        names << c.name;
+    for (const QString &n : std::as_const(m_order)) {
+        if (names.contains(n) && !order.contains(n))
+            order << n;
+    }
+    for (const QString &n : std::as_const(names)) {
+        if (!order.contains(n))
+            order << n;
+    }
+    // Names absent from this result keep their place for the next one.
+    for (const QString &n : std::as_const(m_order)) {
+        if (!order.contains(n))
+            order << n;
+    }
+    m_order = order;
+    m_view.clear();
+    for (const QString &n : std::as_const(m_order)) {
+        if (m_hidden.contains(n))
+            continue;
+        const qsizetype src = names.indexOf(n);
+        if (src >= 0)
+            m_view << static_cast<int>(src);
+    }
+    if (m_view.isEmpty()) { // never hide everything
+        for (int c = 0; c < m_columns.size(); ++c)
+            m_view << c;
+    }
+}
+
+QVariantMap ResultModel::columnState() const
+{
+    QStringList hidden(m_hidden.cbegin(), m_hidden.cend());
+    hidden.sort();
+    return {{QStringLiteral("order"), m_order}, {QStringLiteral("hidden"), hidden}};
+}
+
+void ResultModel::setColumnState(const QVariantMap &state)
+{
+    const QStringList order = state.value(QStringLiteral("order")).toStringList();
+    const QStringList hidden = state.value(QStringLiteral("hidden")).toStringList();
+    if (order == m_order && QSet<QString>(hidden.cbegin(), hidden.cend()) == m_hidden)
+        return;
+    beginResetModel();
+    m_order = order;
+    m_hidden = QSet<QString>(hidden.cbegin(), hidden.cend());
+    applyColumnState();
+    endResetModel();
+    emit layoutReset();
+    emit columnStateChanged();
+}
+
+QVariantList ResultModel::allColumns() const
+{
+    QVariantList out;
+    for (const QString &n : std::as_const(m_order)) {
+        for (const ColumnInfo &c : std::as_const(m_columns)) {
+            if (c.name != n)
+                continue;
+            out << QVariantMap{
+                {QStringLiteral("name"), n},
+                {QStringLiteral("type"), c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType},
+                {QStringLiteral("visible"), !m_hidden.contains(n)}};
+            break;
+        }
+    }
+    return out;
+}
+
+void ResultModel::setColumnVisible(const QString &name, bool visible)
+{
+    QVariantMap state = columnState();
+    QStringList hidden = state.value(QStringLiteral("hidden")).toStringList();
+    if (visible)
+        hidden.removeAll(name);
+    else if (!hidden.contains(name))
+        hidden << name;
+    state.insert(QStringLiteral("hidden"), hidden);
+    setColumnState(state);
+}
+
+void ResultModel::moveColumn(const QString &name, int delta)
+{
+    QStringList order = m_order;
+    const qsizetype from = order.indexOf(name);
+    if (from < 0)
+        return;
+    const qsizetype to = qBound<qsizetype>(0, from + delta, order.size() - 1);
+    if (to == from)
+        return;
+    order.move(from, to);
+    QVariantMap state = columnState();
+    state.insert(QStringLiteral("order"), order);
+    setColumnState(state);
+}
+
+void ResultModel::moveShownColumn(int from, int to)
+{
+    if (from == to || from < 0 || to < 0 || from >= m_view.size() || to >= m_view.size())
+        return;
+    const QString name = columnName(from);
+    moveColumn(name, static_cast<int>(m_order.indexOf(columnName(to)) - m_order.indexOf(name)));
+}
+
+void ResultModel::resetColumns()
+{
+    QStringList order;
+    for (const ColumnInfo &c : std::as_const(m_columns))
+        order << c.name;
+    setColumnState({{QStringLiteral("order"), order}, {QStringLiteral("hidden"), QStringList()}});
+}
+
+void ResultModel::bounds(const QModelIndexList &indexes, QList<int> *rows, QList<int> *columns,
+                         QSet<std::pair<int, int>> *chosen) const
+{
     int top = std::numeric_limits<int>::max();
     int left = top;
     int bottom = -1;
     int right = -1;
-    QSet<std::pair<int, int>> chosen;
     for (const QModelIndex &i : indexes) {
         if (!checkIndex(i, CheckIndexOption::IndexIsValid))
             continue;
@@ -196,18 +350,171 @@ QString ResultModel::copyText(const QModelIndexList &indexes) const
         bottom = qMax(bottom, i.row());
         left = qMin(left, i.column());
         right = qMax(right, i.column());
-        chosen.insert({i.row(), i.column()});
+        chosen->insert({i.row(), i.column()});
     }
+    for (int r = top; r <= bottom; ++r)
+        *rows << r;
+    for (int c = left; c <= right; ++c)
+        *columns << c;
+}
+
+QString ResultModel::copyText(const QModelIndexList &indexes) const
+{
+    QList<int> rows;
+    QList<int> columns;
+    QSet<std::pair<int, int>> chosen;
+    bounds(indexes, &rows, &columns, &chosen);
     QStringList lines;
-    for (int r = top; r <= bottom; ++r) {
+    for (const int r : std::as_const(rows)) {
         QStringList cells;
-        for (int c = left; c <= right; ++c) {
+        for (const int c : std::as_const(columns)) {
             QString text = chosen.contains({r, c}) ? plainText(value(r, c)) : QString();
             text.replace(u'\t', u' ').replace(u'\n', u' ').replace(u'\r', u' ');
             cells << text;
         }
         lines << cells.join(u'\t');
     }
+    return lines.join(u'\n');
+}
+
+namespace {
+
+QString csvField(const QString &text)
+{
+    if (!text.contains(u',') && !text.contains(u'"') && !text.contains(u'\n')
+        && !text.contains(u'\r'))
+        return text;
+    return u'"' + QString(text).replace(u'"', u"\"\""_s) + u'"';
+}
+
+QString jsonString(const QString &text)
+{
+    const QByteArray array = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(array.mid(1, array.size() - 2));
+}
+
+QString jsonValue(const Value &v)
+{
+    switch (v.kind()) {
+    case ValueKind::Null:
+        return QStringLiteral("null");
+    case ValueKind::Bool:
+    case ValueKind::Int:
+    case ValueKind::UInt:
+        return plainText(v);
+    case ValueKind::Double:
+        return std::isfinite(v.toDouble()) ? plainText(v) : jsonString(plainText(v));
+    case ValueKind::Json:
+        if (!v.isTruncated() && !QJsonDocument::fromJson(v.toText().toUtf8()).isNull())
+            return v.toText().trimmed();
+        return jsonString(plainText(v));
+    default:
+        return jsonString(plainText(v));
+    }
+}
+
+QString markdownCell(QString text)
+{
+    return text.replace(u'|', u"\\|"_s).replace(u'\n', u' ').replace(u'\r', u' ');
+}
+
+} // namespace
+
+QString ResultModel::formatAs(const QModelIndexList &indexes, const QString &format,
+                              const IDialect *dialect, const QString &table) const
+{
+    QList<int> rows;
+    QList<int> columns;
+    QSet<std::pair<int, int>> chosen;
+    bounds(indexes, &rows, &columns, &chosen);
+    if (rows.isEmpty())
+        return {};
+    const auto cell = [&](int r, int c) -> const Value & {
+        static const Value null;
+        return chosen.contains({r, c}) ? value(r, c) : null;
+    };
+    QStringList lines;
+    if (format == u"tsvHeader" || format == u"csv") {
+        const bool csv = format == u"csv";
+        QStringList header;
+        for (const int c : std::as_const(columns))
+            header << (csv ? csvField(columnName(c)) : columnName(c));
+        lines << header.join(csv ? u',' : u'\t');
+        for (const int r : std::as_const(rows)) {
+            QStringList cells;
+            for (const int c : std::as_const(columns)) {
+                QString text = plainText(cell(r, c));
+                if (!csv)
+                    text.replace(u'\t', u' ').replace(u'\n', u' ').replace(u'\r', u' ');
+                cells << (csv ? csvField(text) : text);
+            }
+            lines << cells.join(csv ? u',' : u'\t');
+        }
+        return lines.join(csv ? u"\r\n"_s : u"\n"_s);
+    }
+    if (format == u"json") {
+        for (const int r : std::as_const(rows)) {
+            QStringList fields;
+            for (const int c : std::as_const(columns))
+                fields << jsonString(columnName(c)) + u": "_s + jsonValue(cell(r, c));
+            lines << u"  {"_s + fields.join(u", ") + u'}';
+        }
+        return u"[\n"_s + lines.join(u",\n") + u"\n]"_s;
+    }
+    if (format == u"markdown") {
+        QStringList header;
+        QStringList rule;
+        for (const int c : std::as_const(columns)) {
+            header << markdownCell(columnName(c));
+            rule << (isNumber(columnInfo(c).kind) ? u"---:"_s : u"---"_s);
+        }
+        lines << u"| "_s + header.join(u" | ") + u" |"_s;
+        lines << u"| "_s + rule.join(u" | ") + u" |"_s;
+        for (const int r : std::as_const(rows)) {
+            QStringList cells;
+            for (const int c : std::as_const(columns)) {
+                const Value &v = cell(r, c);
+                cells << (v.isNull() ? u"NULL"_s : markdownCell(plainText(v)));
+            }
+            lines << u"| "_s + cells.join(u" | ") + u" |"_s;
+        }
+        return lines.join(u'\n');
+    }
+    if (!dialect)
+        return {};
+    int truncated = 0;
+    if (format == u"insert") {
+        QStringList names;
+        for (const int c : std::as_const(columns))
+            names << dialect->quoteIdentifier(columnName(c));
+        for (const int r : std::as_const(rows)) {
+            QStringList values;
+            for (const int c : std::as_const(columns)) {
+                const Value &v = cell(r, c);
+                truncated += v.isTruncated() ? 1 : 0;
+                values << dialect->quoteLiteral(v);
+            }
+            lines << u"INSERT INTO "_s + table + u" ("_s + names.join(u", ") + u") VALUES ("_s
+                    + values.join(u", ") + u");"_s;
+        }
+    } else if (format == u"inList") {
+        const int c = columns.first();
+        QStringList values;
+        for (const int r : std::as_const(rows)) {
+            const Value &v = cell(r, c);
+            if (!chosen.contains({r, c}) || v.isNull())
+                continue;
+            truncated += v.isTruncated() ? 1 : 0;
+            const QString literal = dialect->quoteLiteral(v);
+            if (!values.contains(literal))
+                values << literal;
+        }
+        lines << dialect->quoteIdentifier(columnName(c)) + u" IN ("_s + values.join(u", ") + u')';
+    } else {
+        return {};
+    }
+    if (truncated > 0)
+        lines.prepend(u"-- %1 value(s) were cut short for the preview"_s.arg(truncated));
     return lines.join(u'\n');
 }
 
@@ -260,9 +567,9 @@ QVariantMap ResultModel::stats(const QModelIndexList &indexes) const
 
 int ResultModel::widthHint(int column) const
 {
-    if (column < 0 || column >= m_columns.size())
+    if (column < 0 || column >= m_view.size())
         return 0;
-    const ColumnInfo &c = m_columns.at(column);
+    const ColumnInfo &c = columnInfo(column);
     qsizetype chars = qMax(c.name.size() + 3, // sort / key marks
                            (c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType).size());
     const int rows = qMin(rowCount(), 100);
