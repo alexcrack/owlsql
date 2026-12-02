@@ -60,8 +60,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] **1.10 Object tree** — sidebar tree over the catalog: styled tree rows, lazy loading, filter,
   full PG depth, icons, refresh, remembered expansion, hidden system objects (decisions 176–178).
   — #20
-- [ ] **1.11 Data grid (read-only)** — `ResultModel`, object tab Data view, browse paging, WHERE box
-  + column filters, sorting, keyboard navigation, NULL / truncation display, copy. _needs: 1.8_
+- [x] **1.11a Data grid: browsing** — `ResultModel`, object tabs (double-click / Enter / Open in the
+  tree, remembered), `TableBrowser` pages in primary-key order with a pager and row count, NULL /
+  type / truncation display, keyboard navigation and selection, selection stats, Ctrl+C copy
+  (decisions 179–181). — #21
+- [ ] **1.11b Data grid: filtering and sorting** — WHERE box + column filters, cell quick filters,
+  header sorting (multi-column), Copy as… (CSV, JSON, Markdown, INSERT, IN list), column chooser,
+  reorder / auto-fit, column state per object. _needs: 1.11a_
 - [ ] **1.12 SQL editor + results** — TextArea editor with `EditorHighlighter` (decisions 129–131), run keys, statement tint, result
   tabs, Messages, error positions, placeholder prompt, safety guards. _needs: 1.2, 1.11_
 - [ ] **1.13 Log + history** — Log panel (all statements, filters), `history.db` with FTS5 search

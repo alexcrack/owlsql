@@ -50,6 +50,10 @@ public:
     Q_INVOKABLE void restoreExpansion();
     // The session a row belongs to ("" for folders).
     Q_INVOKABLE QString sessionOf(const QModelIndex &index) const;
+    // The catalog path of an object row ([] for folders and sessions), for opening it in a tab.
+    Q_INVOKABLE QVariantList pathOf(const QModelIndex &index) const;
+    // { nodeType, kind, name, icon, sessionId, path } of a row.
+    Q_INVOKABLE QVariantMap nodeInfo(const QModelIndex &index) const;
     Q_INVOKABLE void copyText(const QString &text) const;
 
 signals:

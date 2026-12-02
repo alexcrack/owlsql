@@ -7,10 +7,12 @@
 #include "objecttreemodel.h"
 #include "owl/core/driverregistry.h"
 #include "pgdriver.h"
+#include "resultmodel.h"
 #include "secretstore.h"
 #include "session.h"
 #include "sessionmanager.h"
 #include "sessionstore.h"
+#include "tablebrowser.h"
 #include "testserver.h"
 
 #include <QSignalSpy>
@@ -121,7 +123,8 @@ class TestSessionServers : public QObject
             params.database = u"owl_tree_db"_s;
             std::unique_ptr<IConnection> conn = driver->createConnection();
             QVERIFY(conn->open(params));
-            exec(*conn, u"CREATE TABLE tree_t (id INTEGER PRIMARY KEY)"_s);
+            exec(*conn, u"CREATE TABLE tree_t (id INTEGER PRIMARY KEY, label VARCHAR(20))"_s);
+            exec(*conn, u"INSERT INTO tree_t VALUES (3, 'c'), (1, 'a'), (2, NULL)"_s);
         }
 
         QTemporaryDir dir;
@@ -150,7 +153,30 @@ class TestSessionServers : public QObject
         const QModelIndex tables = childNamed(model, parent, u"Tables"_s);
         QVERIFY(tables.isValid());
         QVERIFY(expandAndWait(model, tables));
-        QVERIFY(childNamed(model, tables, u"tree_t"_s).isValid());
+        const QModelIndex table = childNamed(model, tables, u"tree_t"_s);
+        QVERIFY(table.isValid());
+
+        // Browsing it in a tab: the database's own connection, pages in key order.
+        TableBrowser browser(&manager);
+        browser.setPageSize(2);
+        browser.setSessionId(info.id);
+        browser.setPath(model.pathOf(table).toVariant());
+        const auto idle = [&] {
+            return QTest::qWaitFor([&] { return !browser.isLoading() && !browser.isCounting(); },
+                                   15000);
+        };
+        QVERIFY(idle());
+        QVERIFY2(browser.error().isEmpty(), qPrintable(browser.error() + u" — "_s + browser.sql()));
+        QCOMPARE(browser.model()->rowCount(), 2);
+        QCOMPARE(browser.model()->index(0, 0).data().toString(), u"1"_s);
+        QCOMPARE(browser.model()->index(1, 1).data().toString(), u"NULL"_s);
+        QVERIFY(browser.hasMore());
+        browser.countRows();
+        QVERIFY(idle());
+        QCOMPARE(browser.totalRows(), 3);
+        browser.nextPage();
+        QVERIFY(idle());
+        QCOMPARE(browser.model()->index(0, 1).data().toString(), u"c"_s);
 
         manager.close(info.id);
         QCOMPARE(model.rowCount(session), 0);

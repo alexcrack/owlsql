@@ -75,4 +75,9 @@ QString PgDialect::quoteBytes(const QByteArray &bytes) const
     return QStringLiteral("'\\x") + QString::fromLatin1(bytes.toHex()) + QStringLiteral("'::bytea");
 }
 
+bool PgDialect::qualifiesWith(QStringView kind) const
+{
+    return kind == kind::Schema;
+}
+
 } // namespace owl::postgres

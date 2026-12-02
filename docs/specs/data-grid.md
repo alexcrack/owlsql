@@ -27,6 +27,12 @@ GridController (C++, QML_ELEMENT)
  └─ ColumnState                          order, visibility, widths (persisted per object)
 ```
 
+> **Implemented (M1.11a, decisions 179–181):** `ResultModel` (roles `display`, `isNull`,
+> `isTruncated`, `category`, `alignRight`; header roles `typeName`, `isPrimaryKey`), `TableBrowser`
+> (the browsing part of `GridController`: pages, totals, count), `DataGrid.qml` (headers, row
+> numbers, cell selection, Ctrl+C, stats) and `ObjectTab.qml`. Filtering, sorting, Copy as… and
+> column state follow in 1.11b; editing in M2.
+
 Model roles: `display` (formatted text), `value` (owl::Value), `kind`, `isNull`, `isTruncated`,
 `editState` (none | edited | inserted | deleted), `typeColor`, `isFk`.
 Formatting happens in C++ (`Value::displayText`), never in delegates.

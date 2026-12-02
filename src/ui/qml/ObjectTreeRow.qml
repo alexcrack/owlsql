@@ -26,6 +26,7 @@ Item {
     required property string nodeType
     required property string name
     required property string icon
+    required property string kind
     required property string badge
     required property string tooltip
     required property bool isSystem
@@ -39,6 +40,7 @@ Item {
     readonly property bool isMessage: nodeType === "message"
 
     signal contextMenuRequested(point position)
+    signal activated // double-click
 
     implicitWidth: treeView.width
     implicitHeight: Theme.size.row
@@ -58,6 +60,11 @@ Item {
 
     HoverHandler {
         id: hover
+    }
+
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        onDoubleTapped: root.activated()
     }
 
     TapHandler {

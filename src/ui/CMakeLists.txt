@@ -20,8 +20,10 @@ qt_add_qml_module(owlsql_ui
         qml/WorkspaceTabBar.qml
         qml/ConfirmDialog.qml
         qml/ConnectionField.qml
+        qml/DataGrid.qml
         qml/ImportDialog.qml
         qml/NameDialog.qml
+        qml/ObjectTab.qml
         qml/ObjectTreeRow.qml
         qml/PasswordDialog.qml
         qml/SafetyBadge.qml

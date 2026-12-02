@@ -165,4 +165,11 @@ private:
     qint64 m_fullSize = -1;
 };
 
+// Text of a value for a grid cell (specs/data-grid.md §10): one line (newlines as ↵, tabs as
+// spaces), at most `maxChars` characters; NULL as "NULL", booleans ✓ / ✗, bytes as a 0x… preview
+// with their size, values cut short (by the driver or here) end with "…".
+QString displayText(const Value &value, qsizetype maxChars = 500);
+// The full text of a value for copying (§8): NULL as "", booleans true / false, bytes as 0x hex.
+QString plainText(const Value &value);
+
 } // namespace owl

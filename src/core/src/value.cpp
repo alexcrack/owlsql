@@ -2,6 +2,8 @@
 #include "owl/core/value.h"
 
 #include <QCborArray>
+#include <QLocale>
+#include <QStringList>
 
 #include <cmath>
 #include <limits>
@@ -503,6 +505,133 @@ std::optional<Value> Value::fromCbor(const QCborValue &cbor)
         v->setTruncated(a.at(arity).toInteger());
     }
     return v;
+}
+
+namespace {
+
+QString temporalText(const Value &value)
+{
+    const Temporal t = value.toTemporal();
+    if (!t.original.isEmpty())
+        return t.original;
+    if (t.special == Temporal::Special::PlusInfinity)
+        return QStringLiteral("infinity");
+    if (t.special == Temporal::Special::MinusInfinity)
+        return QStringLiteral("-infinity");
+    QString out;
+    if (t.date.isValid())
+        out = t.date.toString(Qt::ISODate);
+    if (t.timeMicros >= 0) {
+        const QTime time = QTime::fromMSecsSinceStartOfDay(static_cast<int>(t.timeMicros / 1000));
+        QString timeText = time.toString(QStringLiteral("HH:mm:ss"));
+        if (const qint64 micros = t.timeMicros % 1000000; micros != 0)
+            timeText += u'.' + QString::number(micros).rightJustified(6, u'0');
+        out += (out.isEmpty() ? QString() : QStringLiteral(" ")) + timeText;
+    }
+    if (t.offsetSeconds) {
+        const int off = *t.offsetSeconds;
+        out += (off < 0 ? u'-' : u'+')
+            + QTime::fromMSecsSinceStartOfDay(std::abs(off) * 1000)
+                  .toString(QStringLiteral("HH:mm"));
+    }
+    return out;
+}
+
+QString sizeText(qint64 bytes)
+{
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < qint64{1024} * 1024)
+        return QStringLiteral("%1 KB").arg(
+            QString::number(static_cast<double>(bytes) / 1024.0, 'f', 1));
+    return QStringLiteral("%1 MB").arg(
+        QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0), 'f', 1));
+}
+
+QString arrayText(const Value &value, bool display)
+{
+    QStringList parts;
+    for (const Value &e : value.toArray())
+        parts << (e.isNull() ? QStringLiteral("NULL") : display ? displayText(e) : plainText(e));
+    return u'{' + parts.join(u',') + u'}';
+}
+
+} // namespace
+
+QString plainText(const Value &value)
+{
+    switch (value.kind()) {
+    case ValueKind::Null:
+        return {};
+    case ValueKind::Bool:
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    case ValueKind::Int:
+        return QString::number(value.toInt());
+    case ValueKind::UInt:
+        return QString::number(value.toUInt());
+    case ValueKind::Double:
+        return QString::number(value.toDouble(), 'g', QLocale::FloatingPointShortest);
+    case ValueKind::Bytes:
+        return QStringLiteral("0x") + QString::fromLatin1(value.toBytes().toHex());
+    case ValueKind::Uuid:
+        return value.toUuid().toString(QUuid::WithoutBraces);
+    case ValueKind::Date:
+    case ValueKind::Time:
+    case ValueKind::TimeTz:
+    case ValueKind::Timestamp:
+    case ValueKind::TimestampTz:
+        return temporalText(value);
+    case ValueKind::Array:
+        return arrayText(value, false);
+    case ValueKind::Interval:
+    case ValueKind::Decimal:
+    case ValueKind::Text:
+    case ValueKind::Json:
+    case ValueKind::Unknown:
+        return value.toText();
+    }
+    return {};
+}
+
+QString displayText(const Value &value, qsizetype maxChars)
+{
+    QString text;
+    bool cut = value.isTruncated();
+    switch (value.kind()) {
+    case ValueKind::Null:
+        return QStringLiteral("NULL");
+    case ValueKind::Bool:
+        return value.toBool() ? QStringLiteral("✓") : QStringLiteral("✗");
+    case ValueKind::Bytes: {
+        const QByteArray bytes = value.toBytes();
+        constexpr qsizetype previewBytes = 16;
+        text = QStringLiteral("0x")
+            + QString::fromLatin1(bytes.first(qMin(bytes.size(), previewBytes)).toHex());
+        if (bytes.size() > previewBytes || cut)
+            text += u'…';
+        return text + QStringLiteral(" (%1)").arg(sizeText(cut ? value.fullSize() : bytes.size()));
+    }
+    case ValueKind::Array:
+        text = arrayText(value, true);
+        break;
+    default:
+        text = plainText(value);
+        break;
+    }
+    if (text.size() > maxChars) {
+        text.truncate(maxChars);
+        cut = true;
+    }
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    for (QChar &c : text) {
+        if (c == u'\n')
+            c = QChar(0x21B5); // ↵
+        else if (c == u'\r' || c == u'\t')
+            c = u' ';
+    }
+    if (cut)
+        text += u'…';
+    return text;
 }
 
 } // namespace owl

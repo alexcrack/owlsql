@@ -15,6 +15,7 @@ qt_add_qml_module(owlsql_app
         keybindings.h keybindings.cpp
         objecttree.h objecttree.cpp
         objecttreemodel.h objecttreemodel.cpp
+        resultmodel.h resultmodel.cpp
         secretstore.h secretstore.cpp
         session.h session.cpp
         sessionimport.h sessionimport.cpp
@@ -24,6 +25,7 @@ qt_add_qml_module(owlsql_app
         sessionstore.h sessionstore.cpp
         settings.h settings.cpp
         singleinstance.h singleinstance.cpp
+        tablebrowser.h tablebrowser.cpp
         uistate.h uistate.cpp
         watchedfile.h watchedfile.cpp
     QML_FILES

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "owl/core/catalog.h"
 #include "owl/core/sqltokenizer.h"
 #include "owl/core/value.h"
 
@@ -39,14 +40,41 @@ struct Placeholder
     bool operator==(const Placeholder &) const = default;
 };
 
+// One page of a table or view for the grid (specs/data-grid.md §2).
+struct SortKey
+{
+    QString column;
+    bool descending = false;
+
+    bool operator==(const SortKey &) const = default;
+};
+
+struct BrowseRequest
+{
+    ObjectPath object; // a table, view or materialized view, as the catalog gave it
+    QString where; // raw SQL condition from the WHERE box; empty = none
+    QList<SortKey> orderBy;
+    qint64 limit = -1; // -1 = no limit
+    qint64 offset = 0;
+
+    bool operator==(const BrowseRequest &) const = default;
+};
+
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
 // (the editor uses it for splitting and completion). docs/specs/driver-api.md §5.
-// SQL generation (DDL diffs, row changes, browse queries) is added in later milestones.
+// SQL generation for DDL diffs and row changes is added in later milestones.
 class IDialect
 {
 public:
     virtual ~IDialect() = default;
     virtual QString quoteIdentifier(QStringView name) const = 0;
+    // The quoted name of a catalog object as the path's connection reaches it:
+    // "public"."users" (PostgreSQL), `shop`.`users` (MySQL), "main"."users" (SQLite).
+    virtual QString qualifiedName(const ObjectPath &path) const = 0;
+    // SELECT * FROM … [WHERE …] [ORDER BY …] [LIMIT … OFFSET …]
+    virtual QString browseQuery(const BrowseRequest &request) const = 0;
+    // SELECT count(*) FROM … [WHERE …] (order and paging ignored)
+    virtual QString countQuery(const BrowseRequest &request) const = 0;
     virtual QString quoteLiteral(const Value &value) const = 0;
     virtual QList<StatementSpan> split(QStringView script) const = 0;
     virtual StatementClass classify(QStringView statement) const = 0;
@@ -63,6 +91,9 @@ public:
     { }
 
     QString quoteIdentifier(QStringView name) const override;
+    QString qualifiedName(const ObjectPath &path) const override;
+    QString browseQuery(const BrowseRequest &request) const override;
+    QString countQuery(const BrowseRequest &request) const override;
     QString quoteLiteral(const Value &value) const override;
     QList<StatementSpan> split(QStringView script) const override;
     StatementClass classify(QStringView statement) const override;
@@ -70,6 +101,8 @@ public:
     QList<SqlToken> tokenize(QStringView sql) const override;
 
 protected:
+    // Whether qualifiedName() includes a path part of this kind (database, schema).
+    virtual bool qualifiesWith(QStringView kind) const;
     // Statements whose body contains ';' inside BEGIN…END (triggers, BEGIN ATOMIC functions).
     virtual bool opensCompoundBody(const QList<QStringView> &leadingWords) const;
     virtual QString quoteBytes(const QByteArray &bytes) const; // X'hex' by default

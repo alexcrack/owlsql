@@ -80,6 +80,9 @@ struct ObjectPath
     QString find(QLatin1StringView kind) const;
     // "database:app/schema:public/table:users" — for logs and test messages.
     QString toString() const;
+    // [{kind, name, oid}, …] — for QML and stored tab state; fromVariant() is the inverse.
+    QVariantList toVariant() const;
+    static ObjectPath fromVariant(const QVariant &value);
 
     bool operator==(const ObjectPath &) const = default;
 };

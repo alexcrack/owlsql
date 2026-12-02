@@ -12,6 +12,23 @@ import OwlSql.Theme
 Rectangle {
     id: root
 
+    // A table or view to open in a tab (double-click, Enter, "Open").
+    signal objectOpened(string sessionId, var path, string title, string icon)
+
+    // Opens a table / view, or toggles anything else.
+    function activate(index: var) {
+        if (!index.valid)
+            return;
+        const node = ObjectTree.nodeInfo(index);
+        if (node.nodeType === "object" && ["table", "view", "matview"].includes(node.kind)) {
+            root.objectOpened(node.sessionId, node.path, node.name, node.icon);
+            return;
+        }
+        const row = tree.rowAtIndex(index);
+        if (row >= 0)
+            tree.toggleExpanded(row);
+    }
+
     function refreshCurrent() {
         const index = tree.currentIndex();
         if (index.valid)
@@ -92,7 +109,8 @@ Rectangle {
             selectionModel: ItemSelectionModel {}
             selectionBehavior: TableView.SelectRows
             selectionMode: TableView.SingleSelection
-            editTriggers: TableView.NoEditTriggers
+            // DoubleTapped turns off TreeView's own double-click toggle: rows decide (activate()).
+            editTriggers: TableView.DoubleTapped
             keyNavigationEnabled: true
             pointerNavigationEnabled: true
             activeFocusOnTab: true
@@ -115,9 +133,7 @@ Rectangle {
 
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    const row = tree.rowAtIndex(tree.currentIndex());
-                    if (row >= 0)
-                        tree.toggleExpanded(row);
+                    root.activate(tree.currentIndex());
                     event.accepted = true;
                 } else if (event.key === Qt.Key_Menu) {
                     const item = tree.itemAtIndex(tree.currentIndex()) as ObjectTreeRow;
@@ -161,6 +177,7 @@ Rectangle {
             delegate: ObjectTreeRow {
                 id: treeRow
 
+                onActivated: root.activate(tree.index(treeRow.row, 0))
                 onContextMenuRequested: position => {
                     tree.selectionModel.setCurrentIndex(tree.index(treeRow.row, 0),
                                                         ItemSelectionModel.ClearAndSelect);
@@ -200,6 +217,13 @@ Rectangle {
             popup(item, position);
         }
 
+        MenuItem {
+            visible: contextMenu.onObject && ["table", "view", "matview"].includes(contextMenu.row
+                                                                                   ?.kind ?? "")
+            height: visible ? implicitHeight : 0
+            text: qsTr("Open")
+            onTriggered: root.activate(contextMenu.index)
+        }
         MenuItem {
             visible: contextMenu.onSession
             height: visible ? implicitHeight : 0

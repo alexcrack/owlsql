@@ -102,17 +102,54 @@ ApplicationWindow {
         tabsModel.insert(0, {
                              kind: "welcome",
                              title: qsTr("Welcome"),
-                             icon: "home"
+                             icon: "home",
+                             sessionId: "",
+                             path: ""
                          });
         currentTab = 0;
         saveTabs();
     }
 
+    // A table or view from the object tree; an already open one is brought to the front.
+    function openObject(sessionId: string, path: var, title: string, icon: string) {
+        const key = JSON.stringify(path);
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.kind === "object" && tab.sessionId === sessionId && tab.path === key) {
+                currentTab = i;
+                return;
+            }
+        }
+        tabsModel.append({
+                             kind: "object",
+                             title: title,
+                             icon: icon,
+                             sessionId: sessionId,
+                             path: key
+                         });
+        currentTab = tabsModel.count - 1;
+        saveTabs();
+    }
+
+    // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
+    // session and path. They reopen disconnected.
     function saveTabs() {
-        const kinds = [];
-        for (let i = 0; i < tabsModel.count; ++i)
-            kinds.push(tabsModel.get(i).kind);
-        UiState.setValue("workspace.tabs", kinds);
+        const tabs = [];
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.kind === "welcome")
+                tabs.push("welcome");
+            else
+                tabs.push({
+                              kind: tab.kind,
+                              title: tab.title,
+                              icon: tab.icon,
+                              sessionId: tab.sessionId,
+                              path: tab.path
+                          });
+        }
+        UiState.setValue("workspace.tabs", tabs);
+        UiState.setValue("workspace.currentTab", currentTab);
     }
 
     function closeTab(index: int) {
@@ -123,6 +160,7 @@ ApplicationWindow {
         saveTabs();
     }
 
+    onCurrentTabChanged: UiState.setValue("workspace.currentTab", currentTab)
     onSidebarVisibleChanged: UiState.setValue("layout.sidebarVisible", sidebarVisible)
     onBottomPanelVisibleChanged: UiState.setValue("layout.bottomPanelVisible", bottomPanelVisible)
     onWidthChanged: if (visibility === Window.Windowed)
@@ -138,6 +176,19 @@ ApplicationWindow {
         const tabs = UiState.value("workspace.tabs", ["welcome"]);
         if (!tabs.includes("welcome"))
             tabsModel.clear();
+        for (const tab of tabs) {
+            if (typeof tab === "object" && tab.kind === "object" && tab.sessionId && Sessions.info(
+                        tab.sessionId).id !== undefined)
+                tabsModel.append({
+                                     kind: "object",
+                                     title: tab.title ?? "",
+                                     icon: tab.icon ?? "table",
+                                     sessionId: tab.sessionId,
+                                     path: tab.path ?? "[]"
+                                 });
+        }
+        currentTab = Math.max(0, Math.min(UiState.value("workspace.currentTab", 0), tabsModel.count
+                                          - 1));
         if (UiState.value("window.maximized", false))
             showMaximized();
     }
@@ -157,6 +208,8 @@ ApplicationWindow {
             kind: "welcome"
             title: qsTr("Welcome")
             icon: "home"
+            sessionId: ""
+            path: ""
         }
     }
 
@@ -352,6 +405,9 @@ ApplicationWindow {
         Sidebar {
             id: sidebar
 
+            objectName: "sidebar"
+            onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
+                                                                                title, icon)
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
             SplitView.minimumWidth: 180
@@ -376,13 +432,41 @@ ApplicationWindow {
                     onCloseRequested: index => window.closeTab(index)
                 }
 
-                WelcomePage {
-                    id: welcomePage
-
-                    objectName: "welcomePage"
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: tabsModel.get(window.currentTab)?.kind === "welcome"
+                    visible: window.tabCount > 0
+
+                    WelcomePage {
+                        id: welcomePage
+
+                        objectName: "welcomePage"
+                        anchors.fill: parent
+                        visible: tabsModel.get(window.currentTab)?.kind === "welcome"
+                    }
+
+                    Repeater {
+                        model: tabsModel
+
+                        delegate: Loader {
+                            id: tabLoader
+
+                            required property int index
+                            required property string kind
+                            required property string sessionId
+                            required property string path
+
+                            anchors.fill: parent
+                            active: kind === "object"
+                            visible: index === window.currentTab
+
+                            sourceComponent: ObjectTab {
+                                objectName: "objectTab"
+                                sessionId: tabLoader.sessionId
+                                path: JSON.parse(tabLoader.path)
+                            }
+                        }
+                    }
                 }
 
                 Rectangle {
