@@ -645,6 +645,7 @@ ApplicationWindow {
             BottomPanel {
                 id: bottomPanel
 
+                objectName: "bottomPanel"
                 visible: window.bottomPanelVisible
                 SplitView.preferredHeight: UiState.value("layout.bottomPanelHeight", 200)
                 SplitView.minimumHeight: 120

@@ -9,6 +9,7 @@ owl_add_unit_test(tst_commands SOURCES tst_commands.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_appdata SOURCES tst_appdata.cpp LIBS owlsql_app Qt6::Sql)
 owl_add_unit_test(tst_settings SOURCES tst_settings.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_log SOURCES tst_log.cpp LIBS owlsql_app)
+owl_add_unit_test(tst_history SOURCES tst_history.cpp LIBS owlsql_app Qt6::Sql)
 owl_add_unit_test(tst_singleinstance SOURCES tst_singleinstance.cpp LIBS owlsql_app Qt6::Network)
 owl_add_unit_test(tst_dependencies SOURCES tst_dependencies.cpp
     LIBS PostgreSQL::PostgreSQL unofficial::libmariadb SQLite::SQLite3 Qt6Keychain::Qt6Keychain KF6::SyntaxHighlighting)

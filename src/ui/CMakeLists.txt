@@ -13,6 +13,7 @@ qt_add_qml_module(owlsql_ui
         qml/AboutDialog.qml
         qml/BottomPanel.qml
         qml/EmptyState.qml
+        qml/HistoryView.qml
         qml/KeyChip.qml
         qml/LogView.qml
         qml/Sidebar.qml

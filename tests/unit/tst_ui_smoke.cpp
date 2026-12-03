@@ -4,6 +4,7 @@
 #include "appcontext.h"
 #include "commandregistry.h"
 #include "editorcontroller.h"
+#include "historymodel.h"
 #include "iconprovider.h"
 #include "logmodel.h"
 #include "objecttree.h"
@@ -478,6 +479,50 @@ private slots:
             return editorArea ? editorArea->property("text").toString() : QString();
         };
         QTRY_COMPARE(currentEditorText(), counted);
+
+        // History: what the user ran (not browsing or catalog queries), searchable.
+        auto *history = owl::app::AppContext::current()->history();
+        QVERIFY(history && history->isAvailable());
+        QQuickItem *bottomPanel = findItem(window->contentItem(), u"bottomPanel"_s);
+        QVERIFY(bottomPanel);
+        bottomPanel->setProperty("currentIndex", 1);
+        QQuickItem *historyList = findItem(window->contentItem(), u"historyList"_s);
+        QVERIFY(historyList);
+        const auto historyRow = [history](const QString &sql) {
+            for (int row = 0; row < history->rowCount(); ++row) {
+                if (history->data(history->index(row), owl::app::HistoryModel::SqlRole).toString()
+                    == sql)
+                    return row;
+            }
+            return -1;
+        };
+        QTRY_VERIFY(historyRow(counted) >= 0);
+        QVERIFY(historyRow(u"SELECT * FROM missing_table"_s) >= 0);
+        for (int row = 0; row < history->rowCount(); ++row) {
+            QVERIFY(!history->data(history->index(row), owl::app::HistoryModel::SqlRole)
+                         .toString()
+                         .contains(u"LIMIT 1001"_s)); // browsing is not history
+        }
+        QTest::qWait(250);
+        saveShot(window, u"history-panel-"_s + theme);
+        history->setSearch(u"missing"_s);
+        QVERIFY(history->rowCount() >= 1); // history outlives the light run
+        for (int row = 0; row < history->rowCount(); ++row) {
+            QVERIFY(history->data(history->index(row), owl::app::HistoryModel::SqlRole)
+                        .toString()
+                        .contains(u"missing"_s));
+        }
+        QTest::qWait(150);
+        saveShot(window, u"history-search-"_s + theme);
+        QQuickItem *historyView = findItem(window->contentItem(), u"historyView"_s);
+        QVERIFY(historyView);
+        QVERIFY(QMetaObject::invokeMethod(historyView, "openEntry", Q_ARG(int, 0)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 5);
+        QTRY_COMPARE(currentEditorText(), u"SELECT * FROM missing_table"_s);
+        history->setSearch({});
+        bottomPanel->setProperty("currentIndex", 0);
+        QVERIFY(
+            QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 4), Q_ARG(QVariant, true)));
         log->setShowInternal(true);
         window->setProperty("bottomPanelVisible", false);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));

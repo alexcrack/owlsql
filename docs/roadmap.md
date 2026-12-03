@@ -77,8 +77,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] **1.13a Log panel** — every statement of every connection (jobs, catalog queries, startup
   scripts) and server notices, kind / errors / text filters, open in a query tab (decisions
   197–198). — #27
-- [ ] **1.13b History** — `history.db` with a batching writer, FTS5 search, retention and the prod
-  opt-out; History panel, re-run from history. _needs: 1.13a_
+- [x] **1.13b History** — `history.db` with a batching writer, FTS5 search, retention and the prod
+  opt-out; History panel, open from history in a query tab (decisions 199–200). — #28
 - [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;
   CI runs the server integration tests; no known crash or data-loss bug.
 

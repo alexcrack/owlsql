@@ -63,10 +63,10 @@ Rectangle {
                 onOpenInQueryRequested: (sessionId, sql) => root.openInQueryRequested(sessionId,
                                                                                       sql)
             }
-            EmptyState {
-                iconName: "history"
-                title: qsTr("No history yet")
-                text: qsTr("Queries you run are kept here and can be searched.")
+            HistoryView {
+                objectName: "historyView"
+                onOpenInQueryRequested: (sessionId, sql) => root.openInQueryRequested(sessionId,
+                                                                                      sql)
             }
             EmptyState {
                 iconName: "message-2"

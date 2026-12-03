@@ -41,8 +41,9 @@ public:
     int schemaVersion() const;
     QSqlDatabase database() const;
 
-    // Migrations bundled under :/owlsql/migrations/owlsql/NNNN_name.sql, sorted by version.
-    static QList<Migration> builtinMigrations();
+    // Migrations bundled under :/owlsql/migrations/<set>/NNNN_name.sql, sorted by version:
+    // "owlsql" (owlsql.db) or "history" (history.db).
+    static QList<Migration> builtinMigrations(const QString &set = QStringLiteral("owlsql"));
     static constexpr int keptBackups = 3;
 
 private:

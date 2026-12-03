@@ -57,11 +57,11 @@ AppDatabase::~AppDatabase()
     close();
 }
 
-QList<AppDatabase::Migration> AppDatabase::builtinMigrations()
+QList<AppDatabase::Migration> AppDatabase::builtinMigrations(const QString &set)
 {
     static const QRegularExpression fileName(QStringLiteral("^(\\d{4})_[a-z0-9_]+\\.sql$"));
     QList<Migration> migrations;
-    QDirIterator it(QStringLiteral(":/owlsql/migrations/owlsql"), {QStringLiteral("*.sql")},
+    QDirIterator it(QStringLiteral(":/owlsql/migrations/") + set, {QStringLiteral("*.sql")},
                     QDir::Files);
     while (it.hasNext()) {
         const QFileInfo info = it.nextFileInfo();

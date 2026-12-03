@@ -43,6 +43,16 @@ QList<Settings::Key> Settings::schema()
          .defaultValue = true,
          .allowed = {},
          .description = QStringLiteral("Stop running a script at the first failed statement.")},
+        {.name = QStringLiteral("history.retentionDays"),
+         .type = QMetaType::Int,
+         .defaultValue = 90,
+         .allowed = {},
+         .description = QStringLiteral("Days query history is kept; 0 keeps it forever.")},
+        {.name = QStringLiteral("history.skipProd"),
+         .type = QMetaType::Bool,
+         .defaultValue = false,
+         .allowed = {},
+         .description = QStringLiteral("Keep no history for production sessions.")},
     };
 }
 
