@@ -17,6 +17,7 @@ namespace owl {
 class ConnectionWorker;
 class DriverRegistry;
 class IDriver;
+class IDialect;
 } // namespace owl
 
 namespace owl::app {
@@ -112,6 +113,9 @@ public:
     // { id, name, level, tag, state, error, product, version, driverName } — empty when unknown.
     Q_INVOKABLE QVariantMap info(const QString &sessionId) const;
     Session *session(const QString &sessionId) const;
+    // The dialect of a saved session's engine, open or not; null when unknown.
+    const IDialect *dialectOf(const QString &sessionId) const;
+    SafetyLevel safetyLevelOf(const QString &sessionId) const;
 
 signals:
     void foldersChanged();

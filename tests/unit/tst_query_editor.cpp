@@ -247,10 +247,10 @@ private slots:
         QCOMPARE(results.at(2).toMap().value(u"affected"_s).toLongLong(), 3);
         QCOMPARE(results.at(3).toMap().value(u"rows"_s).toLongLong(), 3);
         QVERIFY(results.at(3).toMap().value(u"hasRows"_s).toBool());
-        QCOMPARE(runner.shownResult(), 3); // the last statement with rows
-        QCOMPARE(runner.model()->rowCount(), 3);
-        QCOMPARE(runner.model()->columnCount(), 2);
-        QCOMPARE(runner.model()->index(2, 1).data().toString(), u"NULL"_s);
+        QCOMPARE(runner.lastResult(), 3); // the last statement with rows
+        QCOMPARE(runner.resultModel(runner.lastResult())->rowCount(), 3);
+        QCOMPARE(runner.resultModel(runner.lastResult())->columnCount(), 2);
+        QCOMPARE(runner.resultModel(runner.lastResult())->index(2, 1).data().toString(), u"NULL"_s);
 
         // A failure stops the run, with the error's place in the document.
         QVERIFY(runAndWait(runner,
@@ -261,14 +261,14 @@ private slots:
         QCOMPARE(failed.at(1).toMap().value(u"state"_s).toString(), u"failed"_s);
         QVERIFY(failed.at(1).toMap().value(u"error"_s).toString().contains(u"missing"_s));
         QCOMPARE(failed.at(2).toMap().value(u"state"_s).toString(), u"skipped"_s);
-        QCOMPARE(runner.shownResult(), 0);
+        QCOMPARE(runner.lastResult(), 0);
 
         runner.setStopOnError(false);
         QVERIFY(runAndWait(runner, statements({u"SELECT * FROM missing"_s, u"SELECT 2 AS two"_s})));
         failed = runner.results();
         QCOMPARE(failed.at(0).toMap().value(u"state"_s).toString(), u"failed"_s);
         QCOMPARE(failed.at(1).toMap().value(u"state"_s).toString(), u"done"_s);
-        QCOMPARE(runner.model()->columnName(0), u"two"_s);
+        QCOMPARE(runner.resultModel(runner.lastResult())->columnName(0), u"two"_s);
     }
 
     // Each tab has its own connection: SQLite temp tables are per connection.
@@ -319,13 +319,13 @@ private slots:
         QVERIFY(runAndWait(runner,
                            statements({u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL "
                                        u"SELECT i + 1 FROM n WHERE i < 5) SELECT i FROM n"_s})));
-        QCOMPARE(runner.model()->rowCount(), 2);
+        QCOMPARE(runner.resultModel(runner.lastResult())->rowCount(), 2);
         QVERIFY(runner.hasMore());
         QSignalSpy changed(&runner, &QueryRunner::resultsChanged);
         QSignalSpy finished(&runner, &QueryRunner::finished);
         runner.fetchMore();
         QVERIFY(!runner.hasMore());
-        QTRY_COMPARE(runner.model()->rowCount(), 5);
+        QTRY_COMPARE(runner.resultModel(runner.lastResult())->rowCount(), 5);
         QTRY_VERIFY(changed.count() >= 2);
         QVERIFY(!runner.hasMore());
         QCOMPARE(finished.count(), 0); // fetching more is not another run
@@ -354,6 +354,143 @@ private slots:
         const QString m = memory.create({}, u"Query 1"_s);
         QVERIFY(memory.save(m, {{u"content"_s, u"SELECT 2"_s}}));
         QCOMPARE(memory.load(m).value(u"content"_s).toString(), u"SELECT 2"_s);
+    }
+
+    void errorMarks()
+    {
+        QTextDocument doc;
+        EditorController editor;
+        editor.setDialect(&m_dialect);
+        editor.setDocument(&doc);
+        doc.setPlainText(u"SELECT 1;\nSELECT nope FROM t;\nSELECT 3;"_s);
+        QSignalSpy changed(&editor, &EditorController::errorChanged);
+        editor.markError(17, 10, 28, u"no such column: nope"_s); // at "nope"
+        QVERIFY(editor.hasError());
+        QCOMPARE(editor.errorStart(), 17);
+        QCOMPARE(editor.errorEnd(), 21);
+        QCOMPARE(editor.errorLine(), 1);
+        QCOMPARE(editor.errorMessage(), u"no such column: nope"_s);
+
+        // Edits before it move it; edits in its statement clear it.
+        QTextCursor(&doc).insertText(u"-- x\n"_s);
+        QCOMPARE(editor.errorStart(), 22);
+        QCOMPARE(editor.errorLine(), 2);
+        QTextCursor end(&doc);
+        end.movePosition(QTextCursor::End);
+        end.insertText(u" "_s);
+        QVERIFY(editor.hasError());
+        QTextCursor inside(&doc);
+        inside.setPosition(24);
+        inside.insertText(u"x"_s);
+        QVERIFY(!editor.hasError());
+
+        // Without a position: the statement's first line, nothing underlined; at the end of
+        // the statement: its last character.
+        editor.markError(-1, 15, 32, u"failed"_s);
+        QCOMPARE(editor.errorStart(), -1);
+        QCOMPARE(editor.errorLine(), 2);
+        editor.clearError();
+        doc.setPlainText(u"SELECT (1"_s);
+        editor.markError(9, 0, 9, u"syntax error at end of input"_s);
+        QCOMPARE(editor.errorStart(), 8);
+        QCOMPARE(editor.errorEnd(), 9);
+        editor.clearError();
+        QVERIFY(!editor.hasError());
+        QVERIFY(changed.count() >= 4);
+    }
+
+    void placeholdersAndGuards()
+    {
+        QueryRunner runner(m_manager.get());
+        runner.setSessionId(m_sessionId);
+        runner.setTabId(u"tab-params"_s);
+        const QVariantList script
+            = statements({u"SELECT :name AS a, ?, :name AS b, ?3 AS c"_s, u"SELECT ?, :name"_s});
+        const QVariantList found = runner.placeholders(script);
+        QStringList keys;
+        for (const QVariant &p : found)
+            keys << p.toMap().value(u"key"_s).toString();
+        QCOMPARE(keys, (QStringList{u":name"_s, u"?0.1"_s, u"?3"_s, u"?1.1"_s}));
+        QCOMPARE(found.at(1).toMap().value(u"label"_s).toString(), u"? #1 in statement 1"_s);
+
+        const QVariantMap values{
+            {u":name"_s, QVariantMap{{u"value"_s, u"owl"_s}}},
+            {u"?0.1"_s, QVariantMap{{u"value"_s, u"x"_s}, {u"isNull"_s, true}}},
+            {u"?3"_s, QVariantMap{{u"value"_s, u"42"_s}}},
+            {u"?1.1"_s, QVariantMap{{u"value"_s, u"second"_s}}}};
+        const QVariantList bound = runner.bind(script, values);
+        // SQLite numbering: :name → 1, ? → 2, ?3 → 3.
+        const QVariantList params = bound.at(0).toMap().value(u"params"_s).toList();
+        QCOMPARE(params.size(), 3);
+        QCOMPARE(params.at(0).toMap().value(u"value"_s).toString(), u"owl"_s);
+        QVERIFY(params.at(1).toMap().value(u"isNull"_s).toBool());
+        QCOMPARE(params.at(2).toMap().value(u"value"_s).toString(), u"42"_s);
+        QVERIFY(runAndWait(runner, bound));
+        const QVariantList results = runner.results();
+        QCOMPARE(results.at(0).toMap().value(u"state"_s).toString(), u"done"_s);
+        const ResultModel *first = runner.resultModel(0);
+        QVERIFY(first);
+        QCOMPARE(first->index(0, 0).data().toString(), u"owl"_s);
+        QCOMPARE(first->index(0, 1).data().toString(), u"NULL"_s);
+        QCOMPARE(first->index(0, 2).data().toString(), u"owl"_s);
+        QCOMPARE(first->index(0, 3).data().toString(), u"42"_s);
+        QCOMPARE(runner.resultModel(1)->index(0, 0).data().toString(), u"second"_s);
+        QCOMPARE(runner.lastResult(), 1);
+        QVERIFY(!runner.resultModel(2));
+
+        // Guards: dev confirms unbounded writes only.
+        const QVariantList risky
+            = statements({u"SELECT 1"_s, u"DELETE FROM t"_s, u"UPDATE t SET id = 1 WHERE id = 2"_s,
+                          u"DROP TABLE t"_s});
+        QVariantMap review = runner.review(risky);
+        QCOMPARE(review.value(u"level"_s).toString(), u"dev"_s);
+        QVERIFY(review.value(u"confirm"_s).toBool());
+        QVERIFY(!review.value(u"blocked"_s).toBool());
+        QCOMPARE(review.value(u"items"_s).toList().size(), 1);
+        QCOMPARE(review.value(u"items"_s).toList().first().toMap().value(u"kind"_s).toString(),
+                 u"unbounded"_s);
+        QVERIFY(!runner.review(statements({u"SELECT 1"_s})).value(u"confirm"_s).toBool());
+
+        // Prod confirms writes and DDL too, and blocks unbounded writes.
+        QVariantMap draft = m_manager->draft(m_sessionId);
+        draft.insert(u"level"_s, u"prod"_s);
+        draft.insert(u"id"_s, QString());
+        draft.insert(u"name"_s, u"prod copy"_s);
+        const QString prodId = m_manager->save(draft).value(u"id"_s).toString();
+        QVERIFY(!prodId.isEmpty());
+        QueryRunner prod(m_manager.get());
+        prod.setSessionId(prodId);
+        review = prod.review(risky);
+        QCOMPARE(review.value(u"level"_s).toString(), u"prod"_s);
+        QVERIFY(review.value(u"blocked"_s).toBool());
+        QStringList kinds;
+        for (const QVariant &item : review.value(u"items"_s).toList())
+            kinds << item.toMap().value(u"kind"_s).toString();
+        QCOMPARE(kinds, (QStringList{u"unbounded"_s, u"write"_s, u"ddl"_s}));
+        QVERIFY(!prod.review(statements({u"SELECT 1"_s})).value(u"confirm"_s).toBool());
+    }
+
+    void copyQueryResults()
+    {
+        QueryRunner runner(m_manager.get());
+        runner.setSessionId(m_sessionId);
+        runner.setTabId(u"tab-copy"_s);
+        QVERIFY(runAndWait(runner,
+                           statements({u"CREATE TABLE IF NOT EXISTS c (id INTEGER, "
+                                       u"name TEXT)"_s,
+                                       u"DELETE FROM c"_s, u"INSERT INTO c VALUES (1, 'a')"_s,
+                                       u"SELECT id, name FROM c"_s, u"SELECT 1 AS one"_s})));
+        ResultModel *table = runner.resultModel(3);
+        QVERIFY(table);
+        const QModelIndexList row{table->index(0, 0), table->index(0, 1)};
+        const QString insert = runner.formatAs(table, row, u"insert"_s);
+        QVERIFY2(insert.startsWith(u"INSERT INTO "_s), qPrintable(insert));
+        QVERIFY2(insert.endsWith(u"(\"id\", \"name\") VALUES (1, 'a');"_s), qPrintable(insert));
+        ResultModel *computed = runner.resultModel(4);
+        QCOMPARE(runner.formatAs(computed, {computed->index(0, 0)}, u"insert"_s),
+                 u"INSERT INTO table_name (\"one\") VALUES (1);"_s);
+        QCOMPARE(runner.formatAs(computed, {computed->index(0, 0)}, u"csv"_s), u"one\r\n1"_s);
+        QVERIFY(runner.copyAs(computed, {computed->index(0, 0)}, u"json"_s));
     }
 
     void cleanupTestCase()

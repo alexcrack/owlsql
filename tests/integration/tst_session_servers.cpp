@@ -221,7 +221,7 @@ class TestSessionServers : public QObject
         QVERIFY(results.at(2).toMap().value(u"error"_s).toString().contains(u"nope"_s));
         if (info.driverId == u"postgres") // "column nope does not exist" at offset 7
             QCOMPARE(results.at(2).toMap().value(u"errorPosition"_s).toInt(), 97);
-        QCOMPARE(runner.model()->rowCount(), 3);
+        QCOMPARE(runner.resultModel(runner.lastResult())->rowCount(), 3);
         runner.release();
 
         manager.close(info.id);

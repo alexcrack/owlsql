@@ -18,6 +18,8 @@ Item {
 
     required property ResultModel model
     property TableBrowser browser: null
+    // Copy as… without a browser (query results): (indexes, format) => bool.
+    property var copier: null
     property bool colorByType: Settings.value("grid.colorByType")
     // { count, numeric, sum, avg, min, max } of the selected cells.
     readonly property var stats: _stats
@@ -37,8 +39,12 @@ Item {
 
     function copyAs(format: string) {
         const indexes = _selection();
-        if (indexes.length > 0 && root.browser)
+        if (indexes.length === 0)
+            return;
+        if (root.browser)
             root.browser.copyAs(indexes, format);
+        else if (root.copier)
+            root.copier(indexes, format);
     }
 
     // Its place in the sort (1-based) and direction: { position, descending }; position 0: unsorted.
@@ -512,12 +518,12 @@ Item {
         }
         MenuItem {
             text: qsTr("Copy with Headers")
-            enabled: root.browser !== null
+            enabled: root.browser !== null || root.copier !== null
             onTriggered: root.copyAs("tsvHeader")
         }
         Menu {
             title: qsTr("Copy As")
-            enabled: root.browser !== null
+            enabled: root.browser !== null || root.copier !== null
 
             MenuItem {
                 text: qsTr("CSV")

@@ -8,6 +8,8 @@ Status: **draft**, decisions 091–098 (see `../decisions.md`).
 > (sequential runs on the tab's connection) and `QueryTab.qml`. Not yet: folding, bracket matching,
 > auto-close, find / replace, completion, formatting, diagnostics squiggles (§4–§7), the large-script
 > banner and Run SQL file (§3.1).
+> **M1.12b (decisions 191–195):** a result tab per statement with rows plus Messages, server error
+> marks (§6), the placeholder prompt and safety guards before a run, Copy as… on query results.
 Covers: editor component architecture, highlighting, statement detection, execution keys,
 completion engine, formatter, diagnostics, modes, performance targets and technical risks.
 
@@ -99,8 +101,10 @@ SqlEditor {
 
 (Cmd instead of Ctrl on macOS; all remappable, decision 081.)
 
-Run-all: setting `editor.stopOnError` (default true). Before queuing, each statement passes the
-safety guard (classification, prod confirmation) and placeholder prompt (Driver API §6.4, §9).
+Run-all: setting `editor.stopOnError` (default true). Before queuing, the run asks for placeholder
+values, then passes the safety guard (classification, prod confirmation) — Driver API §6.4, §9,
+decisions 193–194. Each statement with rows gets a result tab; Messages lists them all
+(decision 191).
 
 ### 3.1 Large scripts
 
@@ -168,8 +172,8 @@ string/dollar-quoted bodies untouched. Golden-file tests per dialect.
 ## 6. Diagnostics
 
 - v1 = **server errors only** (decision 096): `DbError.position` (offset within the executed
-  statement) is mapped back to the document → red squiggle + gutter icon + tooltip with message,
-  detail and hint. Cleared when that statement is edited.
+  statement) is mapped back to the document → red underline + gutter icon + tooltip with message,
+  detail and hint. Cleared when that statement is edited (decision 192).
 - Errors without a position mark the whole statement's gutter.
 - No live linting in v1.
 

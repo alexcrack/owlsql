@@ -39,6 +39,7 @@ EditorController::EditorController(QObject *parent)
 EditorController::~EditorController()
 {
     QObject::disconnect(m_connection);
+    QObject::disconnect(m_changeConnection);
 }
 
 void EditorController::setTextDocument(QQuickTextDocument *document)
@@ -53,11 +54,16 @@ void EditorController::setTextDocument(QQuickTextDocument *document)
 void EditorController::setDocument(QTextDocument *document)
 {
     QObject::disconnect(m_connection);
+    QObject::disconnect(m_changeConnection);
+    clearError();
     m_document = document;
     m_highlighter->setDocument(document);
-    if (m_document)
+    if (m_document) {
         m_connection = connect(m_document, &QTextDocument::contentsChanged, this,
                                &EditorController::contentsChanged);
+        m_changeConnection = connect(m_document, &QTextDocument::contentsChange, this,
+                                     &EditorController::contentsChange);
+    }
     m_stale = true;
     reindex();
     updateCurrent();
@@ -257,6 +263,74 @@ int EditorController::lineAt(int position) const
         return 0;
     const QTextBlock block = m_document->findBlock(position);
     return block.isValid() ? block.blockNumber() : m_document->blockCount() - 1;
+}
+
+void EditorController::contentsChange(int position, int removed, int added)
+{
+    if (!hasError() || (removed == 0 && added == 0))
+        return;
+    // Edits inside the failed statement (or touching its ends) clear the mark.
+    if (position >= m_errorStatement.selectionStart()
+        && position <= m_errorStatement.selectionEnd()) {
+        clearError();
+        return;
+    }
+    emit errorChanged(); // moved
+}
+
+void EditorController::markError(int position, int statementStart, int statementEnd,
+                                 const QString &message)
+{
+    if (!m_document || message.isEmpty())
+        return;
+    const int last = m_document->characterCount() - 1;
+    m_errorStatement = QTextCursor(m_document);
+    m_errorStatement.setPosition(qBound(0, statementStart, last));
+    m_errorStatement.setPosition(qBound(0, statementEnd, last), QTextCursor::KeepAnchor);
+    m_errorRange = QTextCursor();
+    if (position >= 0) {
+        // The word at the position, or one character ("at end of input": the one before).
+        QTextCursor word(m_document);
+        word.setPosition(qBound(
+            0, qMin(position, statementEnd > statementStart ? statementEnd - 1 : position), last));
+        word.select(QTextCursor::WordUnderCursor);
+        if (!word.hasSelection() || word.selectionStart() > position) {
+            word.setPosition(qBound(0, position, last));
+            if (word.position() >= qMin(statementEnd, last) && word.position() > 0)
+                word.setPosition(word.position() - 1);
+            word.setPosition(qMin(word.position() + 1, last), QTextCursor::KeepAnchor);
+        }
+        m_errorRange = word;
+    }
+    m_errorMessage = message;
+    emit errorChanged();
+}
+
+void EditorController::clearError()
+{
+    if (m_errorMessage.isEmpty())
+        return;
+    m_errorMessage.clear();
+    m_errorStatement = QTextCursor();
+    m_errorRange = QTextCursor();
+    emit errorChanged();
+}
+
+int EditorController::errorStart() const
+{
+    return hasError() && !m_errorRange.isNull() ? m_errorRange.selectionStart() : -1;
+}
+
+int EditorController::errorEnd() const
+{
+    return hasError() && !m_errorRange.isNull() ? m_errorRange.selectionEnd() : -1;
+}
+
+int EditorController::errorLine() const
+{
+    if (!hasError())
+        return -1;
+    return lineAt(errorStart() >= 0 ? errorStart() : m_errorStatement.selectionStart());
 }
 
 } // namespace owl::app
