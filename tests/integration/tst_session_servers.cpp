@@ -109,6 +109,34 @@ class TestSessionServers : public QObject
         (*c)->close();
     }
 
+    // Rows of a statement as "a|b|NULL" lines.
+    static QStringList rowsOf(IConnection &conn, const QString &sql)
+    {
+        QStringList out;
+        Statement st;
+        st.sql = sql;
+        auto c = conn.execute(st, {});
+        if (!c) {
+            qWarning("%s: %s", qPrintable(sql), qPrintable(c.error().toString()));
+            return out;
+        }
+        while (!(*c)->atEnd()) {
+            auto batch = (*c)->fetch(100);
+            if (!batch)
+                break;
+            for (qsizetype r = 0; r < batch->rowCount(); ++r) {
+                QStringList row;
+                for (qsizetype col = 0; col < batch->columnCount; ++col) {
+                    const Value &v = batch->at(r, col);
+                    row << (v.isNull() ? u"NULL"_s : plainText(v));
+                }
+                out << row.join(u'|');
+            }
+        }
+        (*c)->close();
+        return out;
+    }
+
     // The sidebar tree over a saved session: databases at the top, another database's objects
     // through the catalog the session routes it to.
     void browseTree(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
@@ -126,6 +154,20 @@ class TestSessionServers : public QObject
             QVERIFY(conn->open(params));
             exec(*conn, u"CREATE TABLE tree_t (id INTEGER PRIMARY KEY, label VARCHAR(20))"_s);
             exec(*conn, u"INSERT INTO tree_t VALUES (3, 'c'), (1, 'a'), (2, NULL)"_s);
+            // Grid editing (M2.1a / M2.1b): enum (and MySQL SET) members from the catalog.
+            if (driver->id() == u"postgres") {
+                exec(*conn, u"CREATE TYPE mood AS ENUM ('sad', 'it''s ok', 'happy')"_s);
+                exec(*conn,
+                     u"CREATE TABLE edit_t (id INTEGER PRIMARY KEY, label VARCHAR(20), "
+                     u"mood mood, tags VARCHAR(20))"_s);
+            } else {
+                exec(*conn,
+                     u"CREATE TABLE edit_t (id INTEGER PRIMARY KEY, label VARCHAR(20), "
+                     u"mood ENUM('sad', 'it''s ok', 'happy'), tags SET('a', 'b', 'c'))"_s);
+            }
+            exec(*conn,
+                 u"INSERT INTO edit_t VALUES (1, 'one', 'sad', NULL), "
+                 u"(2, 'two', NULL, NULL), (3, 'three', 'happy', NULL)"_s);
         }
 
         QTemporaryDir dir;
@@ -199,6 +241,70 @@ class TestSessionServers : public QObject
         browser.countRows();
         QVERIFY(idle());
         QCOMPARE(browser.totalRows(), 1);
+
+        // Editing (M2.1a / M2.1b) on the database's own connection.
+        {
+            const QModelIndex editTable = childNamed(model, tables, u"edit_t"_s);
+            QVERIFY(editTable.isValid());
+            TableBrowser editor(&manager);
+            editor.setSessionId(info.id);
+            editor.setPath(model.pathOf(editTable).toVariant());
+            QVERIFY(QTest::qWaitFor([&] { return !editor.isLoading(); }, 15000));
+            QVERIFY2(editor.error().isEmpty(), qPrintable(editor.error()));
+            ResultModel *rows = editor.model();
+            QTRY_VERIFY_WITH_TIMEOUT(rows->isEditable(), 15000);
+            QCOMPARE(rows->rowCount(), 3);
+            const int label = rows->columnOf(u"label"_s);
+            const int mood = rows->columnOf(u"mood"_s);
+            const int tags = rows->columnOf(u"tags"_s);
+            QCOMPARE(rows->editorFor(mood).value(u"type"_s).toString(), u"enum"_s);
+            QCOMPARE(rows->editorFor(mood).value(u"values"_s).toStringList(),
+                     (QStringList{u"sad"_s, u"it's ok"_s, u"happy"_s}));
+            QCOMPARE(rows->editorFor(tags).value(u"type"_s).toString(),
+                     info.driverId == u"mysql" ? u"set"_s : u"text"_s);
+
+            ConnectionParams params = server.params;
+            params.database = u"owl_tree_db"_s;
+            std::unique_ptr<IConnection> other = driver->createConnection();
+            QVERIFY(other->open(params));
+
+            // Someone else sets row 1 to the value staged here: the UPDATE still matches it
+            // (MySQL counts found rows, not changed ones).
+            QVERIFY(rows->setText(0, label, u"same"_s));
+            exec(*other, u"UPDATE edit_t SET label = 'same' WHERE id = 1"_s);
+            QVERIFY(rows->setText(1, mood, u"it's ok"_s));
+            if (info.driverId == u"mysql")
+                QVERIFY(rows->setText(1, tags, u"a,c"_s));
+            rows->deleteRows({rows->index(2, 0)});
+            const int added = rows->insertRow();
+            QVERIFY(rows->setText(added, 0, u"4"_s));
+            QVERIFY(rows->setText(added, label, u"four"_s));
+            QSignalSpy applied(&editor, &TableBrowser::applied);
+            editor.apply();
+            QVERIFY(QTest::qWaitFor([&] { return !editor.isApplying(); }, 15000));
+            QVERIFY2(editor.applyError().isEmpty(),
+                     qPrintable(editor.applyError() + u"\n"_s + editor.changeSql().join(u'\n')));
+            QCOMPARE(applied.count(), 1);
+            QCOMPARE(rowsOf(*other, u"SELECT id, label, mood, tags FROM edit_t ORDER BY id"_s),
+                     (QStringList{u"1|same|sad|NULL"_s,
+                                  info.driverId == u"mysql" ? u"2|two|it's ok|a,c"_s
+                                                            : u"2|two|it's ok|NULL"_s,
+                                  u"4|four|NULL|NULL"_s}));
+            QVERIFY(QTest::qWaitFor([&] { return !editor.isLoading(); }, 15000));
+
+            // A row deleted behind our back: nothing is applied, the changes stay staged.
+            QCOMPARE(rows->rowCount(), 3);
+            QVERIFY(rows->setText(0, label, u"uno"_s));
+            QVERIFY(rows->setText(2, label, u"cuatro"_s));
+            exec(*other, u"DELETE FROM edit_t WHERE id = 4"_s);
+            editor.apply();
+            QVERIFY(QTest::qWaitFor([&] { return !editor.isApplying(); }, 15000));
+            QVERIFY(!editor.applyError().isEmpty());
+            QCOMPARE(rows->changeCount(), 2);
+            QCOMPARE(rowsOf(*other, u"SELECT label FROM edit_t ORDER BY id"_s),
+                     (QStringList{u"same"_s, u"two"_s}));
+            editor.discardChanges();
+        }
 
         // A query tab's statements on its own connection (M1.12a); errors carry their place.
         QueryRunner runner(&manager);

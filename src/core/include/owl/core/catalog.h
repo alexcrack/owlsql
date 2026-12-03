@@ -116,6 +116,10 @@ struct ColumnDef
     QString generatedExpr; // generated (computed) columns
     QString collation;
     QString comment;
+    // The allowed values of an enum type (PostgreSQL enum, MySQL ENUM / SET), in their order;
+    // `isSet`: a MySQL SET, any combination of them, comma-separated.
+    QStringList enumValues;
+    bool isSet = false;
 
     bool operator==(const ColumnDef &) const = default;
 };

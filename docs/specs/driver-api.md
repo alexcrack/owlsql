@@ -357,6 +357,9 @@ public:
 > column is left to its default), `UPDATE t SET … WHERE <key>` and `DELETE FROM t WHERE <key>`,
 > values as literals and a NULL key part as `IS NULL` — and `beginTransactionSql()` (`BEGIN`, MySQL
 > `START TRANSACTION`), instead of the `rowChanges(RowChangeSet)` sketched above.
+>
+> **`coreApiVersion` 7 (M2.1b):** `ColumnDef::enumValues` / `isSet` — PostgreSQL enum labels in
+> their sort order, MySQL ENUM / SET members parsed from `COLUMN_TYPE` — for the grid's pickers.
 
 ---
 

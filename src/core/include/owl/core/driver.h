@@ -30,8 +30,9 @@ namespace owl {
 // built against in their metadata ("coreApi") and are rejected on mismatch (decision 049).
 // 2: IDriver::dialect(), 3: IConnection::catalog(), 4: IDriver::connectionForm() / parseUrl(),
 // 5: IDialect::qualifiedName() / browseQuery() / countQuery(),
-// 6: IDialect::rowChangeSql() / beginTransactionSql()
-inline constexpr int coreApiVersion = 6;
+// 6: IDialect::rowChangeSql() / beginTransactionSql(),
+// 7: ColumnDef::enumValues / isSet
+inline constexpr int coreApiVersion = 7;
 
 struct SslOptions
 {

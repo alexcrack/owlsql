@@ -24,6 +24,8 @@ Rectangle {
     // Staged grid edits (specs/data-grid.md §5): Main asks before closing a tab that has some.
     readonly property int changeCount: tableBrowser.model.changeCount
     readonly property bool isProd: Sessions.info(sessionId).level === "prod"
+    // A passing message from the grid (paste results), shown in the staged bar for a while.
+    property string notice
 
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
@@ -65,6 +67,13 @@ Rectangle {
     Component.onDestruction: {
         if (saveTimer.running)
             root.saveState();
+    }
+
+    Timer {
+        id: noticeTimer
+
+        interval: 6000
+        onTriggered: root.notice = ""
     }
 
     Timer {
@@ -333,7 +342,7 @@ Rectangle {
             objectName: "stagedBar"
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(stagedRow.implicitHeight, Theme.size.toolbar)
-            visible: root.changeCount > 0 || tableBrowser.applyError !== ""
+            visible: root.changeCount > 0 || tableBrowser.applyError !== "" || root.notice !== ""
             color: tableBrowser.applyError !== "" ? Theme.color.dangerSubtle :
                                                     Theme.color.warningSubtle
 
@@ -354,10 +363,13 @@ Rectangle {
                 Label {
                     objectName: "stagedText"
                     Layout.fillWidth: true
-                    text: tableBrowser.applyError !== "" ? qsTr("Apply failed: %1").arg(
-                                                               tableBrowser.applyError) : qsTr(
-                                                               "%n change(s) staged", "",
-                                                               root.changeCount)
+                    text: {
+                        if (tableBrowser.applyError !== "")
+                            return qsTr("Apply failed: %1").arg(tableBrowser.applyError);
+                        const staged = root.changeCount > 0 ? qsTr("%n change(s) staged", "",
+                                                                   root.changeCount) : "";
+                        return [staged, root.notice].filter(t => t !== "").join(" · ");
+                    }
                     color: tableBrowser.applyError !== "" ? Theme.color.danger :
                                                             Theme.color.textPrimary
                     wrapMode: Text.Wrap
@@ -429,6 +441,10 @@ Rectangle {
                 readOnly: tableBrowser.applying
                 columnWidths: root.savedState.widths ?? {}
                 onApplyRequested: root.requestApply()
+                onNotice: text => {
+                    root.notice = text;
+                    noticeTimer.restart();
+                }
                 visible: tableBrowser.model.columnCount > 0
                 onColumnWidthsChanged: saveTimer.restart()
             }
