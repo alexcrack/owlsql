@@ -182,6 +182,13 @@ class TestSessionServers : public QObject
                 exec(*conn, u"CREATE TABLE bin_t (id INTEGER PRIMARY KEY, data BLOB)"_s);
                 exec(*conn, u"INSERT INTO bin_t VALUES (1, X'00FF'), (2, NULL)"_s);
             }
+            // Foreign keys (M2.2).
+            exec(*conn, u"CREATE TABLE parent_t (id INTEGER PRIMARY KEY, name VARCHAR(20))"_s);
+            exec(*conn, u"INSERT INTO parent_t VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma')"_s);
+            exec(*conn,
+                 u"CREATE TABLE child_t (id INTEGER PRIMARY KEY, parent_id INTEGER, "
+                 u"FOREIGN KEY (parent_id) REFERENCES parent_t (id))"_s);
+            exec(*conn, u"INSERT INTO child_t VALUES (1, 2)"_s);
         }
 
         QTemporaryDir dir;
@@ -363,6 +370,34 @@ class TestSessionServers : public QObject
             QVERIFY(reader->open(params));
             QCOMPARE(rowsOf(*reader, u"SELECT %1 FROM bin_t ORDER BY id"_s.arg(hex)),
                      (QStringList{u"00275c22ff80"_s, u"cafe"_s}));
+        }
+
+        // A foreign key: the jump's target is the parent's path in the tree (schema on
+        // PostgreSQL, database on MySQL); the picker lists its rows by name (M2.2).
+        {
+            const QModelIndex childTable = childNamed(model, tables, u"child_t"_s);
+            const QModelIndex parentTable = childNamed(model, tables, u"parent_t"_s);
+            QVERIFY(childTable.isValid() && parentTable.isValid());
+            TableBrowser child(&manager);
+            child.setSessionId(info.id);
+            child.setPath(model.pathOf(childTable).toVariant());
+            QVERIFY(QTest::qWaitFor([&] { return !child.isLoading(); }, 15000));
+            QTRY_VERIFY_WITH_TIMEOUT(child.model()->isEditable(), 15000);
+            const int column = child.model()->columnOf(u"parent_id"_s);
+            const QVariantMap ref = child.referenceOf(0, column);
+            QSignalSpy resolved(&child, &TableBrowser::referenceResolved);
+            QVERIFY(child.followReference(0, column));
+            QVERIFY(resolved.count() == 1 || resolved.wait(15000));
+            QCOMPARE(ObjectPath::fromVariant(resolved.at(0).at(0)).toString(),
+                     model.pathOf(parentTable).toString());
+            QVERIFY(ref.value(u"filter"_s).toString().endsWith(u" = 2"_s));
+            QSignalSpy loaded(&child, &TableBrowser::lookupLoaded);
+            QVERIFY(child.lookup(column, u"ET"_s));
+            QVERIFY(loaded.wait(15000));
+            const QVariantList rows = loaded.at(0).at(2).toList();
+            QCOMPARE(rows.size(), 1);
+            QCOMPARE(rows.first().toMap().value(u"label"_s).toString(), u"beta"_s);
+            QCOMPARE(loaded.at(0).at(4).toString(), u"name"_s);
         }
 
         // A query tab's statements on its own connection (M1.12a); errors carry their place.

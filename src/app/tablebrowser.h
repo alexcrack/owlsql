@@ -51,6 +51,8 @@ class TableBrowser
     Q_PROPERTY(QVariantList sort READ sort WRITE setSort NOTIFY queryChanged FINAL)
     // Editing (specs/data-grid.md §5): why the rows can't be edited ("" when they can).
     Q_PROPERTY(QString readOnlyReason READ readOnlyReason NOTIFY editingChanged FINAL)
+    // Columns in a foreign key (specs/data-grid.md §7), by name.
+    Q_PROPERTY(QStringList foreignKeyColumns READ foreignKeyColumns NOTIFY editingChanged FINAL)
     Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
     Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
 
@@ -110,6 +112,24 @@ public:
     // A value cut short for the grid (driver-api.md §6.3): fetches it whole by the row key, then
     // fullValueLoaded / fullValueFailed. False when it can't (no key, an inserted row).
     Q_INVOKABLE bool loadFullValue(int row, int column);
+    QStringList foreignKeyColumns() const;
+    // The row a foreign key cell points at (§7, Ctrl+Click): { path, title, filter } to open
+    // the parent table filtered to it — every column of the key, in the session's dialect.
+    // Empty when the column is in no foreign key or a key value is NULL.
+    Q_INVOKABLE QVariantMap referenceOf(int row, int column) const;
+    // Ctrl+Click: referenceOf(), its path completed from the catalog (PostgreSQL oids, as the
+    // object tree has them), then referenceResolved. False when there is nowhere to go.
+    Q_INVOKABLE bool followReference(int row, int column);
+    // The lookup picker (§7): the parent rows of a single-column foreign key, 50 at a time from
+    // `offset`, ordered by key; `search` matches the display column (case-insensitive, anywhere)
+    // or the key (from the start; equal for numbers). Then lookupLoaded / lookupFailed.
+    Q_INVOKABLE bool lookup(int column, const QString &search, int offset = 0);
+    static constexpr int LookupPageSize = 50;
+    // The parent column a picker shows next to the key: the first text column with a unique
+    // constraint or index of its own, else one named like name / title / label / email…, else
+    // the first text column that isn't the key; empty when there is none.
+    static QString displayColumnOf(const TableDef &table, const QStringList &key);
+
     // Drops the staged changes; a page change waiting on them goes ahead.
     Q_INVOKABLE void discardChanges();
     // Keeps the staged changes and drops the page change that waited on them.
@@ -138,6 +158,11 @@ signals:
     void applied(int statements);
     void fullValueLoaded(int row, int column);
     void fullValueFailed(int row, int column, const QString &error);
+    // rows: [{ key, label }] (label empty without a display column); `display` names it.
+    void lookupLoaded(int column, int offset, const QVariantList &rows, bool more,
+                      const QString &display);
+    void lookupFailed(int column, const QString &error);
+    void referenceResolved(const QVariantList &path, const QString &title, const QString &filter);
 
 private:
     Session *session() const;
@@ -156,6 +181,12 @@ private:
     void runDeferred();
     void setupEditing(); // after the columns of a page arrived
     void applyFinished(int failedStatement, const QString &error);
+    const ForeignKeyDef *foreignKeyOf(const QString &column) const;
+    ObjectPath targetOf(const ForeignKeyDef &fk) const;
+    // Fills in the oids the engine identifies objects by (from the catalog's listings).
+    void resolvePath(ObjectPath path, const std::function<void(const ObjectPath &)> &done);
+    void runLookup(const ObjectPath &target, const QString &keyName, int column,
+                   const QString &search, int offset);
 
     QPointer<SessionManager> m_sessions;
     std::unique_ptr<ResultModel> m_model;
@@ -174,6 +205,11 @@ private:
     QStringList m_primaryKey;
     QStringList m_rowKey; // primary key, else a unique key of NOT NULL columns
     QHash<QString, ResultModel::EditColumn> m_editColumns; // by column name
+    QList<ForeignKeyDef> m_foreignKeys;
+    // Waiting for the parent table's definition; a parent whose definition failed.
+    QMetaObject::Connection m_lookupConnection;
+    QMetaObject::Connection m_lookupFailConnection;
+    ObjectPath m_lookupWithoutDef;
     QString m_readOnlyReason;
     bool m_applying = false;
     QString m_applyError;

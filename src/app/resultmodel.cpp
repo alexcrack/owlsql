@@ -530,6 +530,8 @@ QVariantMap ResultModel::editorFor(int column) const
         type = e.multiple ? u"set"_s : u"enum"_s;
     else if (isBoolColumn(c))
         type = u"bool"_s;
+    else if (e.lookup)
+        type = u"fk"_s;
     else if (kind == ValueKind::Bytes)
         type = u"binary"_s;
     else if (kind == ValueKind::Date)
@@ -1002,6 +1004,17 @@ QByteArray ResultModel::bytesAt(int row, int column) const
         return {};
     const Value &v = value(row, column);
     return v.kind() == ValueKind::Bytes ? v.toBytes() : plainText(v).toUtf8();
+}
+
+Value ResultModel::valueOf(int row, const QString &columnName) const
+{
+    if (row < 0 || row >= rowCount())
+        return Value::null();
+    for (int src = 0; src < m_columns.size(); ++src) {
+        if (m_columns.at(src).name == columnName)
+            return sourceValue(row, src);
+    }
+    return Value::null();
 }
 
 bool ResultModel::setBytes(int row, int column, const QByteArray &bytes)

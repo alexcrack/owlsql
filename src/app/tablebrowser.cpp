@@ -14,7 +14,9 @@
 #include <QSet>
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <memory>
 
 using namespace Qt::StringLiterals;
 
@@ -175,6 +177,7 @@ void TableBrowser::withTableDef()
         // columns are all NOT NULL; never ctid / rowid / all columns.
         m_rowKey = m_primaryKey;
         m_editColumns.clear();
+        m_foreignKeys = def ? def->foreignKeys : QList<ForeignKeyDef>();
         if (def) {
             const auto usable = [&def](const QStringList &columns) {
                 return !columns.isEmpty() && std::ranges::all_of(columns, [&](const QString &c) {
@@ -197,6 +200,11 @@ void TableBrowser::withTableDef()
                                       .notNull = !c.nullable,
                                       .choices = c.enumValues,
                                       .multiple = c.isSet});
+            }
+            for (const ForeignKeyDef &fk : def->foreignKeys) {
+                if (fk.columns.size() == 1 && fk.refColumns.size() == 1
+                    && m_editColumns.contains(fk.columns.first()))
+                    m_editColumns[fk.columns.first()].lookup = true;
             }
         }
         QString reason;
@@ -450,6 +458,307 @@ void TableBrowser::setupEditing()
     for (const int i : std::as_const(key))
         edit[i].noCopy = true;
     m_model->setEditing(key, edit);
+}
+
+QStringList TableBrowser::foreignKeyColumns() const
+{
+    QStringList out;
+    for (const ForeignKeyDef &fk : m_foreignKeys) {
+        for (const QString &c : fk.columns) {
+            if (!out.contains(c))
+                out << c;
+        }
+    }
+    return out;
+}
+
+const ForeignKeyDef *TableBrowser::foreignKeyOf(const QString &column) const
+{
+    // A column in several keys: the first one, as the catalog lists them.
+    const auto it = std::ranges::find_if(
+        m_foreignKeys, [&column](const ForeignKeyDef &fk) { return fk.columns.contains(column); });
+    return it != m_foreignKeys.cend() ? &*it : nullptr;
+}
+
+// The parent table's path: this table's, with the referenced schema (PostgreSQL) or database
+// (MySQL) and table. SQLite keys name no schema: the same one.
+ObjectPath TableBrowser::targetOf(const ForeignKeyDef &fk) const
+{
+    ObjectPath target = m_path;
+    const QLatin1StringView level
+        = m_path.find(kind::Schema).isEmpty() ? kind::Database : kind::Schema;
+    for (ObjectRef &part : target.parts) {
+        if (!fk.refSchema.isEmpty() && part.kind == level && part.name != fk.refSchema) {
+            part.name = fk.refSchema;
+            part.oid.clear(); // another object: resolvePath() finds its own
+        }
+    }
+    if (!target.isRoot()) {
+        target.parts.last().name = fk.refTable;
+        target.parts.last().kind = kind::Table;
+        target.parts.last().oid.clear();
+    }
+    return target;
+}
+
+void TableBrowser::resolvePath(ObjectPath path, const std::function<void(const ObjectPath &)> &done)
+{
+    // The first part an engine identifies by oid (PostgreSQL) that has none yet.
+    qsizetype level = -1;
+    for (qsizetype i = 0; i < path.depth() && i < m_path.depth(); ++i) {
+        if (!m_path.parts.at(i).oid.isEmpty() && path.parts.at(i).oid.isEmpty()) {
+            level = i;
+            break;
+        }
+    }
+    Session *s = session();
+    CatalogCache *cache = s ? s->catalogFor(path.find(kind::Database)) : nullptr;
+    if (level < 0 || !cache) {
+        done(path);
+        return;
+    }
+    const ObjectPath parent{path.parts.first(level)};
+    if (const std::optional<QList<ObjectNode>> children = cache->children(parent)) {
+        const ObjectRef wanted = path.parts.at(level);
+        const auto it = std::ranges::find_if(*children, [&wanted](const ObjectNode &n) {
+            return n.ref.kind == wanted.kind && n.ref.name == wanted.name;
+        });
+        if (it == children->cend() || it->ref.oid.isEmpty()) {
+            done(path); // not there: the names are all there is
+            return;
+        }
+        path.parts[level] = it->ref;
+        resolvePath(path, done);
+        return;
+    }
+    // Listed first, then resolved from the list.
+    auto connections = std::make_shared<std::array<QMetaObject::Connection, 2>>();
+    QPointer<TableBrowser> self(this);
+    const auto next = [self, connections, path, parent, done](const ObjectPath &listed, bool ok) {
+        if (listed != parent)
+            return;
+        QObject::disconnect(connections->at(0));
+        QObject::disconnect(connections->at(1));
+        if (!self)
+            return;
+        if (ok)
+            self->resolvePath(path, done);
+        else
+            done(path);
+    };
+    connections->at(0) = connect(cache, &CatalogCache::loaded, this,
+                                 [next](CatalogCache::What what, const ObjectPath &listed) {
+                                     if (what == CatalogCache::What::Children)
+                                         next(listed, true);
+                                 });
+    connections->at(1)
+        = connect(cache, &CatalogCache::loadFailed, this,
+                  [next](CatalogCache::What what, const ObjectPath &listed, const DbError &) {
+                      if (what == CatalogCache::What::Children)
+                          next(listed, false);
+                  });
+    cache->loadChildren(parent);
+}
+
+bool TableBrowser::followReference(int row, int column)
+{
+    const QVariantMap ref = referenceOf(row, column);
+    if (ref.isEmpty())
+        return false;
+    QPointer<TableBrowser> self(this);
+    resolvePath(ObjectPath::fromVariant(ref.value(u"path"_s)), [self, ref](const ObjectPath &path) {
+        if (self)
+            emit self->referenceResolved(path.toVariant(), ref.value(u"title"_s).toString(),
+                                         ref.value(u"filter"_s).toString());
+    });
+    return true;
+}
+
+QVariantMap TableBrowser::referenceOf(int row, int column) const
+{
+    const IDialect *dia = dialect();
+    const ForeignKeyDef *fk = foreignKeyOf(m_model->columnName(column));
+    if (!dia || !fk || row < 0 || row >= m_model->rowCount())
+        return {};
+    QStringList where;
+    for (qsizetype i = 0; i < fk->columns.size() && i < fk->refColumns.size(); ++i) {
+        const Value v = m_model->valueOf(row, fk->columns.at(i));
+        if (v.isNull() || v.isTruncated())
+            return {};
+        where << dia->quoteIdentifier(fk->refColumns.at(i)) + u" = "_s + dia->quoteLiteral(v);
+    }
+    return {{u"path"_s, targetOf(*fk).toVariant()},
+            {u"title"_s, fk->refTable},
+            {u"filter"_s, where.join(u" AND "_s)}};
+}
+
+QString TableBrowser::displayColumnOf(const TableDef &table, const QStringList &key)
+{
+    const auto isText = [&key](const ColumnDef &c) {
+        return c.kind == ValueKind::Text && !key.contains(c.name);
+    };
+    // A text column unique on its own names the row.
+    for (const ColumnDef &c : table.columns) {
+        if (!isText(c))
+            continue;
+        const auto alone = [&c](const QStringList &columns) {
+            return columns.size() == 1 && columns.first() == c.name;
+        };
+        if (std::ranges::any_of(table.uniques,
+                                [&](const ConstraintDef &u) { return alone(u.columns); })
+            || std::ranges::any_of(table.indexes, [&](const IndexDef &i) {
+                   return i.unique && i.predicate.isEmpty() && alone(i.columns);
+               }))
+            return c.name;
+    }
+    static const QStringList names{u"name"_s,     u"title"_s, u"label"_s,      u"full_name"_s,
+                                   u"username"_s, u"login"_s, u"email"_s,      u"code"_s,
+                                   u"slug"_s,     u"sku"_s,   u"description"_s};
+    for (const QString &n : names) {
+        for (const ColumnDef &c : table.columns) {
+            if (isText(c) && c.name.compare(n, Qt::CaseInsensitive) == 0)
+                return c.name;
+        }
+    }
+    for (const ColumnDef &c : table.columns) {
+        if (isText(c))
+            return c.name;
+    }
+    return {};
+}
+
+bool TableBrowser::lookup(int column, const QString &search, int offset)
+{
+    Session *s = session();
+    const ForeignKeyDef *fk = foreignKeyOf(m_model->columnName(column));
+    if (!s || !dialect() || !fk || fk->columns.size() != 1 || fk->refColumns.size() != 1
+        || !s->workerFor(targetOf(*fk).find(kind::Database)))
+        return false;
+    QPointer<TableBrowser> self(this);
+    const QString keyName = fk->refColumns.first();
+    resolvePath(targetOf(*fk), [self, keyName, column, search, offset](const ObjectPath &target) {
+        if (self)
+            self->runLookup(target, keyName, column, search, offset);
+    });
+    return true;
+}
+
+void TableBrowser::runLookup(const ObjectPath &target, const QString &keyName, int column,
+                             const QString &search, int offset)
+{
+    Session *s = session();
+    const IDialect *dia = dialect();
+    ConnectionWorker *worker = s ? s->workerFor(target.find(kind::Database)) : nullptr;
+    CatalogCache *cache = s ? s->catalogFor(target.find(kind::Database)) : nullptr;
+    if (!worker || !dia) {
+        emit lookupFailed(column, tr("Not connected"));
+        return;
+    }
+    // The parent's definition picks the display column; fetched once, then asked again.
+    std::optional<TableDef> def = cache ? cache->table(target) : std::nullopt;
+    if (!def && cache && !m_lookupConnection && target != m_lookupWithoutDef) {
+        QPointer<TableBrowser> self(this);
+        // Loaded or not, ask again: without the definition the picker shows keys only.
+        const auto again
+            = [self, target, keyName, column, search, offset](const ObjectPath &path, bool ok) {
+                  if (!self || path != target)
+                      return;
+                  QObject::disconnect(self->m_lookupConnection);
+                  QObject::disconnect(self->m_lookupFailConnection);
+                  self->m_lookupConnection = {};
+                  if (!ok)
+                      self->m_lookupWithoutDef = target;
+                  self->runLookup(target, keyName, column, search, offset);
+              };
+        m_lookupConnection = connect(cache, &CatalogCache::loaded, this,
+                                     [again](CatalogCache::What what, const ObjectPath &path) {
+                                         if (what == CatalogCache::What::Table)
+                                             again(path, true);
+                                     });
+        m_lookupFailConnection
+            = connect(cache, &CatalogCache::loadFailed, this,
+                      [again](CatalogCache::What what, const ObjectPath &path, const DbError &) {
+                          if (what == CatalogCache::What::Table)
+                              again(path, false);
+                      });
+        cache->loadTable(target);
+        return;
+    }
+    const QString display = def ? displayColumnOf(*def, {keyName}) : QString();
+    const ColumnDef *keyDef = def ? def->column(keyName) : nullptr;
+    const bool numericKey = keyDef
+        && (keyDef->kind == ValueKind::Int || keyDef->kind == ValueKind::UInt
+            || keyDef->kind == ValueKind::Decimal || keyDef->kind == ValueKind::Double);
+    const QString key = dia->quoteIdentifier(keyName);
+    QStringList match;
+    const QString q = search.trimmed();
+    if (!q.isEmpty()) {
+        // ! escapes the LIKE wildcards in what was typed: a search, not a pattern.
+        QString escaped = q.toLower();
+        escaped.replace(u'!', u"!!"_s).replace(u'%', u"!%"_s).replace(u'_', u"!_"_s);
+        if (!display.isEmpty())
+            match << u"LOWER(%1) LIKE %2 ESCAPE '!'"_s.arg(
+                dia->quoteIdentifier(display),
+                dia->quoteLiteral(Value::text(u'%' + escaped + u'%')));
+        bool isNumber = false;
+        (void)q.toLongLong(&isNumber);
+        if (numericKey && isNumber)
+            match << key + u" = "_s + q;
+        else if (!numericKey)
+            match << u"LOWER(%1) LIKE %2 ESCAPE '!'"_s.arg(
+                key, dia->quoteLiteral(Value::text(escaped + u'%')));
+        if (match.isEmpty())
+            match << u"1 = 0"_s;
+    }
+    const QString sql
+        = u"SELECT %1%2 FROM %3%4 ORDER BY %1 LIMIT %5 OFFSET %6"_s
+              .arg(key,
+                   display.isEmpty() ? QString() : QString(u", "_s + dia->quoteIdentifier(display)),
+                   dia->qualifiedName(target),
+                   match.isEmpty() ? QString() : QString(u" WHERE "_s + match.join(u" OR "_s)))
+              .arg(LookupPageSize + 1)
+              .arg(qMax(0, offset));
+    const ExecOptions options = s->defaultExecOptions();
+    QPointer<TableBrowser> self(this);
+    worker->runTask([self, worker, sql, options, column, offset, display](IConnection *c) {
+        QVariantList rows;
+        QString error = tr("Not connected");
+        bool ok = false;
+        if (c) {
+            Result<std::unique_ptr<IResultCursor>> r = c->execute(
+                {.sql = sql, .params = {}, .origin = StatementOrigin::Browse}, options);
+            if (!r) {
+                error = r.error().message;
+            } else if (Result<RowBatch> batch = (*r)->fetch(LookupPageSize + 1); !batch) {
+                error = batch.error().message;
+                (*r)->close();
+            } else {
+                for (qsizetype i = 0; i < batch->rowCount(); ++i) {
+                    const Value k = batch->at(i, 0);
+                    const Value l = batch->columnCount > 1 ? batch->at(i, 1) : Value::null();
+                    rows << QVariantMap{{u"key"_s, k.isNull() ? QString() : plainText(k)},
+                                        {u"label"_s, l.isNull() ? QString() : plainText(l)}};
+                }
+                ok = true;
+                (*r)->close();
+            }
+        }
+        QMetaObject::invokeMethod(
+            worker,
+            [self, ok, rows, error, column, offset, display]() mutable {
+                if (!self)
+                    return;
+                if (!ok) {
+                    emit self->lookupFailed(column, error);
+                    return;
+                }
+                const bool more = rows.size() > LookupPageSize;
+                if (more)
+                    rows.removeLast();
+                emit self->lookupLoaded(column, offset, rows, more, display);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 bool TableBrowser::deferForChanges(std::function<void()> action)

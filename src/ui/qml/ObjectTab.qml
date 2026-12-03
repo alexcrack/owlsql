@@ -27,6 +27,9 @@ Rectangle {
     // A passing message from the grid (paste results), shown in the staged bar for a while.
     property string notice
 
+    // A foreign key followed (specs/data-grid.md §7): Main opens or focuses the parent's tab.
+    signal openReference(var path, string title, string filter)
+
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
     }
@@ -441,6 +444,7 @@ Rectangle {
                 readOnly: tableBrowser.applying
                 columnWidths: root.savedState.widths ?? {}
                 onApplyRequested: root.requestApply()
+                onOpenReference: (path, title, filter) => root.openReference(path, title, filter)
                 onNotice: text => {
                     root.notice = text;
                     noticeTimer.restart();

@@ -216,6 +216,15 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
   paged 50 at a time. Picking a row writes the key.
 - Show referencing rows (children) is not in v1.
 
+> **Implemented (M2.2, decision 209):** foreign key columns have a link mark in the header and,
+> on hover, on cells with a value. Ctrl+Click, the link or *Go to Referenced Row* opens the
+> parent table (or focuses its tab) with the key in the WHERE box: every column of the key,
+> NULL goes nowhere, a staged value is followed as staged. Single-column keys get the lookup
+> picker (the cell editor's button, Alt+Down, Ctrl+Enter): key and display column, 50 rows at a
+> time while scrolling, a search over the display column (anywhere, any case) and the key (from
+> the start; equal for numbers), NULL where allowed. Keys on several columns jump but are typed.
+> Not yet in query results (needs 2.1c's column mapping).
+
 ---
 
 ## 8. Clipboard and bulk operations (decision 105)
