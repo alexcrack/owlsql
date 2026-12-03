@@ -7,6 +7,7 @@
 #include "objecttreemodel.h"
 #include "owl/core/driverregistry.h"
 #include "pgdriver.h"
+#include "queryrunner.h"
 #include "resultmodel.h"
 #include "secretstore.h"
 #include "session.h"
@@ -198,6 +199,30 @@ class TestSessionServers : public QObject
         browser.countRows();
         QVERIFY(idle());
         QCOMPARE(browser.totalRows(), 1);
+
+        // A query tab's statements on its own connection (M1.12a); errors carry their place.
+        QueryRunner runner(&manager);
+        runner.setSessionId(info.id);
+        runner.setTabId(u"tab-1"_s);
+        runner.setDatabase(u"owl_tree_db"_s);
+        QSignalSpy finished(&runner, &QueryRunner::finished);
+        runner.run(
+            {QVariantMap{{u"sql"_s, u"SELECT label FROM tree_t ORDER BY id"_s}, {u"start"_s, 0}},
+             QVariantMap{{u"sql"_s, u"UPDATE tree_t SET label = label WHERE id > 1"_s},
+                         {u"start"_s, 40}},
+             QVariantMap{{u"sql"_s, u"SELECT nope FROM tree_t"_s}, {u"start"_s, 90}}});
+        QVERIFY(finished.wait(15000));
+        const QVariantList results = runner.results();
+        QCOMPARE(results.size(), 3);
+        QCOMPARE(results.at(0).toMap().value(u"rows"_s).toLongLong(), 3);
+        QCOMPARE(results.at(1).toMap().value(u"state"_s).toString(), u"done"_s);
+        QVERIFY(results.at(1).toMap().value(u"affected"_s).toLongLong() >= 0);
+        QCOMPARE(results.at(2).toMap().value(u"state"_s).toString(), u"failed"_s);
+        QVERIFY(results.at(2).toMap().value(u"error"_s).toString().contains(u"nope"_s));
+        if (info.driverId == u"postgres") // "column nope does not exist" at offset 7
+            QCOMPARE(results.at(2).toMap().value(u"errorPosition"_s).toInt(), 97);
+        QCOMPARE(runner.model()->rowCount(), 3);
+        runner.release();
 
         manager.close(info.id);
         QCOMPARE(model.rowCount(session), 0);

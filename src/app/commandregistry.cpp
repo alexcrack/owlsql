@@ -32,6 +32,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
     const QString session = tr("Session");
     const QString tree = tr("Object Tree");
     const QString help = tr("Help");
+    const QString query = tr("Query");
 
     return {
         command("app.quit", tr("Quit OwlSql"), app, QKeySequence(QKeySequence::Quit)),
@@ -51,6 +52,11 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("workspace.closeTab", tr("Close Tab"), workspace, keys("Ctrl+W")),
         command("workspace.nextTab", tr("Next Tab"), workspace, keys("Ctrl+Tab")),
         command("workspace.previousTab", tr("Previous Tab"), workspace, keys("Ctrl+Shift+Tab")),
+        command("query.new", tr("New Query"), query, keys("Ctrl+T")),
+        command("query.runStatement", tr("Run Statement"), query, keys("Ctrl+Return")),
+        command("query.runAll", tr("Run All Statements"), query, keys("Ctrl+Shift+Return")),
+        command("query.runSelection", tr("Run Selection"), query, keys("Shift+F9")),
+        command("query.cancel", tr("Cancel Query"), query),
         command("help.about", tr("About OwlSql"), help),
     };
 }

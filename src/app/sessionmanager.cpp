@@ -666,7 +666,8 @@ QVariantMap SessionManager::info(const QString &sessionId) const
         {QStringLiteral("error"), error},
         {QStringLiteral("product"), server.product},
         {QStringLiteral("version"), server.version},
-        {QStringLiteral("driverName"), driver ? driver->displayName() : info.driverId}};
+        {QStringLiteral("driverName"), driver ? driver->displayName() : info.driverId},
+        {QStringLiteral("driverId"), info.driverId}};
 }
 
 } // namespace owl::app

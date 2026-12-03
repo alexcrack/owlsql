@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Templates as T
+import OwlSql.App
+import OwlSql.Style
+import OwlSql.Theme
+
+// The SQL editor (specs/sql-editor.md §1, §3): a plain-text TextArea with line numbers, syntax
+// highlighting for the session's engine and the statement under the cursor tinted with a ▶
+// marker in the gutter — what Ctrl+Enter runs (decision 092). The logic lives in
+// EditorController; this file only draws.
+//   SqlEditor { driverId: "postgres"; onRunRequested: scope => runner.run(statements(scope)) }
+Item {
+    id: root
+
+    property alias text: area.text
+    property alias cursorPosition: area.cursorPosition
+    property string driverId
+    readonly property EditorController controller: editorController
+    readonly property bool hasSelection: area.selectionEnd > area.selectionStart
+
+    // "current", "all" or "selection" (F9 / Shift+F9 / Ctrl+Enter inside the editor).
+    signal runRequested(string scope)
+    signal cancelRequested
+
+    // [{ sql, start }] for a run.
+    function statements(scope: string): var {
+        return editorController.statementsFor(scope, area.selectionStart, area.selectionEnd);
+    }
+
+    function focusEditor() {
+        area.forceActiveFocus();
+    }
+
+    function goTo(position: int) {
+        area.cursorPosition = Math.max(0, Math.min(position, area.length));
+        area.forceActiveFocus();
+    }
+
+    EditorController {
+        id: editorController
+
+        textDocument: area.textDocument
+        driverId: root.driverId
+        dark: Theme.dark
+        cursorPosition: area.cursorPosition
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.color.bgCanvas
+    }
+
+    // Line numbers and the ▶ marker, for the visible lines only.
+    Rectangle {
+        id: gutter
+
+        readonly property real lineHeight: area.lineCount > 0 ? (area.contentHeight
+                                                                 / area.lineCount) : metrics.height
+        readonly property int firstLine: Math.max(0, Math.floor((flick.contentY - area.topPadding)
+                                                                / lineHeight))
+        readonly property int statementLine: editorController.statementStart >= 0
+                                             ? editorController.lineAt(
+                                                   editorController.statementStart) : -1
+
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: metrics.advanceWidth(String(Math.max(99, area.lineCount))) + Theme.size.iconSmall + 3
+               * Theme.space.s
+        color: Theme.color.bgSurface
+        clip: true
+
+        Rectangle {
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: Theme.color.borderSubtle
+        }
+
+        Repeater {
+            model: Math.ceil(gutter.height / gutter.lineHeight) + 1
+
+            Item {
+                id: lineNumber
+
+                required property int index
+                readonly property int line: gutter.firstLine + index
+
+                x: 0
+                y: area.topPadding + line * gutter.lineHeight - flick.contentY
+                width: gutter.width - Theme.space.s
+                height: gutter.lineHeight
+                visible: line < area.lineCount
+
+                OwlIcon {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.space.xs
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: lineNumber.line === gutter.statementLine
+                    name: "player-play"
+                    size: Theme.size.iconSmall
+                    color: Theme.color.accentText
+                }
+
+                Text {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: lineNumber.line + 1
+                    font: Theme.font.code
+                    color: lineNumber.line === gutter.statementLine ? Theme.color.textSecondary :
+                                                                      Theme.color.textMuted
+                }
+            }
+        }
+    }
+
+    FontMetrics {
+        id: metrics
+
+        font: Theme.font.code
+    }
+
+    Flickable {
+        id: flick
+
+        anchors.left: gutter.right
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: Math.max(width, area.implicitWidth)
+        contentHeight: Math.max(height, area.implicitHeight)
+        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.horizontal: ScrollBar {}
+
+        // The statement Ctrl+Enter runs.
+        Rectangle {
+            readonly property rect first: editorController.statementStart >= 0 && area.length >= 0
+                                          ? area.positionToRectangle(Math.min(
+                                                                         editorController.statementStart,
+                                                                         area.length)) : Qt.rect(0,
+                                                                                                 0, 0, 0)
+            readonly property rect last: editorController.statementEnd >= 0 && area.length >= 0
+                                         ? area.positionToRectangle(Math.min(
+                                                                        editorController.statementEnd,
+                                                                        area.length)) : Qt.rect(0, 0,
+                                                                                                0, 0)
+
+            visible: editorController.statementStart >= 0 && editorController.statementCount > 1
+            x: 0
+            y: first.y
+            width: flick.contentWidth
+            height: last.y + last.height - first.y
+            color: Theme.color.accentSubtle
+            opacity: 0.5
+        }
+
+        T.TextArea.flickable: T.TextArea {
+            id: area
+
+            objectName: "sqlEditorArea"
+            padding: Theme.space.s
+            leftPadding: Theme.space.m
+            font: Theme.font.code
+            color: Theme.color.textPrimary
+            selectionColor: Theme.color.bgSelected
+            selectedTextColor: Theme.color.textPrimary
+            selectByMouse: true
+            persistentSelection: true
+            wrapMode: TextEdit.NoWrap
+            textFormat: TextEdit.PlainText
+            tabStopDistance: 4 * metrics.averageCharacterWidth
+            Accessible.name: qsTr("SQL editor")
+            background: null
+
+            Keys.onPressed: event => {
+                const ctrl = event.modifiers & Qt.ControlModifier;
+                const shift = event.modifiers & Qt.ShiftModifier;
+                if (event.key === Qt.Key_F9) {
+                    root.runRequested(shift ? "selection" : "all");
+                    event.accepted = true;
+                } else if (ctrl && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                    root.runRequested(shift ? "all" : root.hasSelection ? "selection" : "current");
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Escape) {
+                    root.cancelRequested();
+                    event.accepted = false;
+                } else if (event.key === Qt.Key_Tab && !shift && !root.hasSelection) {
+                    area.insert(area.cursorPosition, "    ");
+                    event.accepted = true;
+                }
+            }
+        }
+    }
+}

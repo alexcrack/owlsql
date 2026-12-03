@@ -67,8 +67,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] **1.11b Data grid: filtering and sorting** — WHERE box + column filters, cell quick filters,
   header sorting (multi-column), Copy as… (CSV, JSON, Markdown, INSERT, IN list), column chooser,
   reorder / auto-fit, column state per object (decisions 182–185). — #22
-- [ ] **1.12 SQL editor + results** — TextArea editor with `EditorHighlighter` (decisions 129–131), run keys, statement tint, result
-  tabs, Messages, error positions, placeholder prompt, safety guards. _needs: 1.2, 1.11_
+- [x] **1.12a SQL editor: editing and running** — query tabs over autosaved buffers, each on its
+  own connection; TextArea editor with `EditorHighlighter` (decisions 129–131), line numbers,
+  statement index and tint, run keys (current / all / selection, cancel), the last result in the
+  grid with Fetch more (decisions 186–190). — #23
+- [ ] **1.12b SQL editor: results and guards** — result tabs (one per statement), Messages, error
+  positions marked in the editor, placeholder prompt, safety guards, Copy as… for query results.
+  _needs: 1.12a_
 - [ ] **1.13 Log + history** — Log panel (all statements, filters), `history.db` with FTS5 search
   and retention. _needs: 1.4_
 - [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;

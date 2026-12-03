@@ -14,6 +14,7 @@ class DriverRegistry;
 namespace owl::app {
 
 class AppDatabase;
+class BufferStore;
 class SecretStore;
 class SessionManager;
 class SessionStore;
@@ -52,6 +53,7 @@ public:
     SecretStore *secrets() const { return m_secrets; }
     SessionManager *sessionManager() const { return m_sessionManager; }
     ObjectTree *objectTree() const { return m_objectTree; }
+    BufferStore *buffers() const { return m_buffers; }
 
 private:
     void applyThemeSettings();
@@ -67,6 +69,7 @@ private:
     SecretStore *m_secrets = nullptr;
     SessionManager *m_sessionManager = nullptr;
     ObjectTree *m_objectTree = nullptr;
+    BufferStore *m_buffers = nullptr;
 };
 
 } // namespace owl::app

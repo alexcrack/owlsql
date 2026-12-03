@@ -2,6 +2,7 @@
 #include "appcontext.h"
 
 #include "appdatabase.h"
+#include "bufferstore.h"
 #include "commandregistry.h"
 #include "keybindings.h"
 #include "objecttree.h"
@@ -16,6 +17,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QLoggingCategory>
+#include <QThreadPool>
 
 Q_STATIC_LOGGING_CATEGORY(lcApp, "owlsql.app")
 
@@ -37,6 +39,8 @@ AppContext::AppContext(AppPaths paths, QObject *parent)
 
 AppContext::~AppContext()
 {
+    QThreadPool::globalInstance()
+        ->waitForDone(); // editors split scripts with the drivers' dialects
     delete m_uiState; // flushes into the database before it closes
     m_uiState = nullptr;
     delete m_objectTree;
@@ -45,6 +49,8 @@ AppContext::~AppContext()
     m_sessionManager = nullptr;
     delete m_sessions;
     m_sessions = nullptr;
+    delete m_buffers;
+    m_buffers = nullptr;
     m_database.reset();
     if (s_current == this)
         s_current = nullptr;
@@ -78,6 +84,8 @@ bool AppContext::initialize(QString *error)
         m_sessions = new SessionStore(m_database->database(), this);
     else
         qCWarning(lcApp) << "Sessions are unavailable without owlsql.db";
+    m_buffers
+        = new BufferStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
     loadDrivers();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);

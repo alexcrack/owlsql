@@ -10,11 +10,15 @@ qt_add_qml_module(owlsql_app
     SOURCES
         appcontext.h appcontext.cpp
         appdatabase.h appdatabase.cpp
+        bufferstore.h bufferstore.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
+        editorcontroller.h editorcontroller.cpp
+        editorhighlighter.h editorhighlighter.cpp
         keybindings.h keybindings.cpp
         objecttree.h objecttree.cpp
         objecttreemodel.h objecttreemodel.cpp
+        queryrunner.h queryrunner.cpp
         resultmodel.h resultmodel.cpp
         secretstore.h secretstore.cpp
         session.h session.cpp
@@ -41,5 +45,6 @@ qt_add_resources(owlsql_app "owlsql_app_migrations"
 target_include_directories(owlsql_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(owlsql_app
     PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core
-    PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain)
+    PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain
+        KF6::SyntaxHighlighting)
 owl_set_target_options(owlsql_app)
