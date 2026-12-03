@@ -759,7 +759,6 @@ void TableBrowser::runLookup(const ObjectPath &target, const QString &keyName, i
             },
             Qt::QueuedConnection);
     });
-    return;
 }
 
 bool TableBrowser::deferForChanges(std::function<void()> action)
