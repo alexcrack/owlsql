@@ -156,8 +156,28 @@ Item {
     // Editing (specs/data-grid.md §4, §5): the changes are staged in the model.
     function editCurrent() {
         const index = table.selectionModel.currentIndex;
-        if (root.editable && index.valid && root.model.isCellEditable(index.row, index.column))
+        if (!root.editable || !index.valid)
+            return;
+        if (root.model.isCellEditable(index.row, index.column))
             table.edit(index);
+        else if (root.model.cellState(index.row, index.column).truncated)
+            valueEditor.openFor(index.row, index.column, undefined); // loads the whole value
+    }
+
+    // Ctrl+Enter: the value in a popup editor (read-only when the cell can't be edited); lists
+    // and calendars for the columns that have them.
+    function openValueEditor(row: int, column: int, typed: var) {
+        const type = root.model.editorFor(column).type;
+        if (root.editable && root.model.isCellEditable(row, column) && type !== "text")
+            root.openPicker(row, column, typed);
+        else
+            valueEditor.openFor(row, column, typed);
+    }
+
+    function openCurrentValue() {
+        const index = table.selectionModel.currentIndex;
+        if (index.valid)
+            root.openValueEditor(index.row, index.column, undefined);
     }
 
     function _goTo(row: int, column: int) {
@@ -572,6 +592,8 @@ Item {
                 root.copySelection();
             } else if (event.matches(StandardKey.SelectAll)) {
                 root.selectAll();
+            } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && ctrl) {
+                root.openCurrentValue();
             } else if (!root.editable) {
                 return;
             } else if (event.key === Qt.Key_F2) {
@@ -750,6 +772,15 @@ Item {
                     selectAll();
                 }
                 Keys.onPressed: event => {
+                    // Ctrl+Enter: on in the popup editor, with what was typed so far.
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (
+                                event.modifiers & Qt.ControlModifier) && !hasCalendar) {
+                        const typed = editField.text;
+                        table.closeEditor();
+                        valueEditor.openFor(cell.row, cell.column, typed);
+                        event.accepted = true;
+                        return;
+                    }
                     if (hasCalendar && ((event.key === Qt.Key_Down && (event.modifiers
                                                                        & Qt.AltModifier)) || (
                                             event.key === Qt.Key_Space && (event.modifiers
@@ -881,6 +912,13 @@ Item {
         }
         MenuSeparator {
             visible: root.editable
+        }
+        MenuItem {
+            text: root.editable && cellMenu.row >= 0 && root.model.isCellEditable(cellMenu.row,
+                                                                                  cellMenu.column)
+                  ? qsTr("Open in Editor…") : qsTr("View Value…")
+            enabled: cellMenu.row >= 0
+            onTriggered: root.openValueEditor(cellMenu.row, cellMenu.column, undefined)
         }
         MenuItem {
             text: qsTr("Edit Cell")
@@ -1673,6 +1711,258 @@ Item {
                     variant: "primary"
                     enabled: datePicker.problem === ""
                     onClicked: datePicker.accept()
+                }
+            }
+        }
+    }
+
+    // The value in a popup (Ctrl+Enter, specs/data-grid.md §6): large text with wrap, line and
+    // character counts; JSON / XML coloured, JSON formatted; a value cut short for the grid is
+    // fetched whole first. Ctrl+Enter applies, Esc cancels.
+    Popup {
+        id: valueEditor
+
+        property int row: -1
+        property int column: -1
+        property var state: ({})
+        property bool loading: false
+        property string loadError
+        // The text shown when it opened: applying it unchanged stages nothing.
+        property string shown
+        readonly property bool canEdit: root.editable && state.editable === true && !loading
+        readonly property string language: state.language ?? ""
+        readonly property string problem: canEdit && valueArea.text !== shown ? root.model.inputError(
+                                                                                    column, valueArea.text) :
+                                                                                ""
+
+        function openFor(row: int, column: int, typed: var) {
+            valueEditor.row = row;
+            valueEditor.column = column;
+            loadError = "";
+            state = root.model.cellState(row, column);
+            loading = state.truncated === true && root.browser !== null && root.editable
+                    && root.browser.loadFullValue(row, column);
+            if (loading)
+                show("", false);
+            else
+                show(typed ?? root.model.editText(row, column), typed !== undefined);
+            wrapBox.checked = language === "";
+            open();
+            valueArea.forceActiveFocus();
+        }
+
+        function show(text: string, typed: bool) {
+            // JSON is shown formatted; the formatting alone is not a change.
+            const t = language === "json" && !typed && !text.includes("\n")
+                  ? root.model.reformatJson(text, false) : text;
+            valueArea.text = t;
+            shown = typed ? root.model.editText(row, column) : t;
+            valueArea.cursorPosition = 0;
+        }
+
+        function accept() {
+            if (!canEdit || valueArea.text === shown) {
+                close();
+                return;
+            }
+            if (problem !== "")
+                return;
+            root.model.setText(row, column, valueArea.text);
+            close();
+        }
+
+        objectName: "valueEditor"
+        parent: T.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(820, (parent?.width ?? 800) - 2 * Theme.space.xl)
+        height: Math.min(600, (parent?.height ?? 600) - 2 * Theme.space.xl)
+        modal: true
+        focus: true
+        onClosed: root.focusGrid()
+
+        Connections {
+            target: root.browser
+            enabled: valueEditor.loading
+
+            function onFullValueLoaded(row: int, column: int) {
+                if (row !== valueEditor.row || column !== valueEditor.column)
+                    return;
+                valueEditor.loading = false;
+                valueEditor.state = root.model.cellState(row, column);
+                valueEditor.show(root.model.editText(row, column), false);
+            }
+
+            function onFullValueFailed(row: int, column: int, error: string) {
+                if (row !== valueEditor.row || column !== valueEditor.column)
+                    return;
+                valueEditor.loading = false;
+                valueEditor.loadError = error;
+                valueEditor.show(root.model.editText(row, column), false);
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.s
+
+            RowLayout {
+                spacing: Theme.space.s
+
+                Label {
+                    text: valueEditor.column >= 0 ? root.model.columnName(valueEditor.column) : ""
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: valueEditor.width / 2
+                }
+
+                Label {
+                    text: valueEditor.state.type ?? ""
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textMuted
+                }
+
+                Label {
+                    visible: !valueEditor.canEdit && !valueEditor.loading
+                    text: qsTr("read-only")
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textMuted
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    visible: valueEditor.language === "json"
+                    text: qsTr("Format")
+                    small: true
+                    variant: "ghost"
+                    enabled: valueEditor.canEdit || valueEditor.language === "json"
+                    onClicked: valueArea.text = root.model.reformatJson(valueArea.text, false)
+                }
+
+                Button {
+                    visible: valueEditor.language === "json"
+                    text: qsTr("Compact")
+                    small: true
+                    variant: "ghost"
+                    onClicked: valueArea.text = root.model.reformatJson(valueArea.text, true)
+                }
+
+                CheckBox {
+                    id: wrapBox
+
+                    text: qsTr("Wrap")
+                    checked: true
+                }
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                TextArea {
+                    id: valueArea
+
+                    objectName: "valueArea"
+                    readOnly: !valueEditor.canEdit
+                    selectByMouse: true
+                    font: Theme.font.code
+                    wrapMode: wrapBox.checked ? TextEdit.Wrap : TextEdit.NoWrap
+                    placeholderText: valueEditor.loading ? qsTr("Loading the whole value…") : ""
+                    Keys.onPressed: event => {
+                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (
+                                    event.modifiers & Qt.ControlModifier)) {
+                            valueEditor.accept();
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Tab && !valueArea.readOnly) {
+                            valueArea.insert(valueArea.cursorPosition, "  ");
+                            event.accepted = true;
+                        }
+                    }
+                }
+            }
+
+            CodeHighlighter {
+                textDocument: valueArea.textDocument
+                language: valueEditor.language
+                dark: Theme.dark
+            }
+
+            RowLayout {
+                spacing: Theme.space.s
+
+                BusyIndicator {
+                    visible: valueEditor.loading
+                    running: visible
+                    Layout.preferredWidth: Theme.size.iconSmall
+                    Layout.preferredHeight: Theme.size.iconSmall
+                }
+
+                Label {
+                    objectName: "valueStatus"
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    font: Theme.font.uiSmall
+                    color: valueEditor.problem !== "" || valueEditor.loadError !== ""
+                           ? Theme.color.danger : Theme.color.textMuted
+                    text: {
+                        if (valueEditor.problem !== "")
+                            return valueEditor.problem;
+                        if (valueEditor.loadError !== "")
+                            return qsTr("Could not load the whole value: %1").arg(
+                                        valueEditor.loadError);
+                        const counts = qsTr("%n line(s)", "", valueArea.lineCount) + " · " + qsTr("%n character(s)",
+                                                                                                  "", valueArea.length);
+                        const state = valueEditor.state;
+                        if (state.truncated && !valueEditor.loading)
+                            return qsTr("Cut short for the grid: %1 of %2").arg(Qt.locale(
+                                                                                    ).formattedDataSize(
+                                                                                    valueArea.length)).arg(
+                                        Qt.locale().formattedDataSize(state.fullSize)) + " · "
+                                    + counts;
+                        return counts;
+                    }
+                }
+
+                Button {
+                    text: qsTr("NULL")
+                    small: true
+                    variant: "ghost"
+                    visible: valueEditor.canEdit && valueEditor.state.nullable === true
+                    onClicked: {
+                        root.model.setNull([root.model.index(valueEditor.row, valueEditor.column)]);
+                        valueEditor.close();
+                    }
+                }
+
+                Button {
+                    text: qsTr("Copy")
+                    small: true
+                    variant: "ghost"
+                    onClicked: {
+                        valueArea.selectAll();
+                        valueArea.copy();
+                        valueArea.deselect();
+                    }
+                }
+
+                Button {
+                    text: valueEditor.canEdit ? qsTr("Cancel") : qsTr("Close")
+                    small: true
+                    onClicked: valueEditor.close()
+                }
+
+                Button {
+                    objectName: "valueOk"
+                    visible: valueEditor.canEdit
+                    text: qsTr("OK")
+                    small: true
+                    variant: "primary"
+                    enabled: valueEditor.problem === ""
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Stage the value (Ctrl+Enter)")
+                    onClicked: valueEditor.accept()
                 }
             }
         }

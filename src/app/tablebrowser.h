@@ -107,6 +107,9 @@ public:
     // Runs the staged changes in one transaction (decision 102); on success the page reloads,
     // on the first error everything rolls back and the failing row shows the error.
     Q_INVOKABLE void apply();
+    // A value cut short for the grid (driver-api.md §6.3): fetches it whole by the row key, then
+    // fullValueLoaded / fullValueFailed. False when it can't (no key, an inserted row).
+    Q_INVOKABLE bool loadFullValue(int row, int column);
     // Drops the staged changes; a page change waiting on them goes ahead.
     Q_INVOKABLE void discardChanges();
     // Keeps the staged changes and drops the page change that waited on them.
@@ -133,6 +136,8 @@ signals:
     // A reload or page change waits: there are staged changes to apply or discard first.
     void changesPending();
     void applied(int statements);
+    void fullValueLoaded(int row, int column);
+    void fullValueFailed(int row, int column, const QString &error);
 
 private:
     Session *session() const;

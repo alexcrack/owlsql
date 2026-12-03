@@ -121,6 +121,16 @@ public:
     Q_INVOKABLE QString inputError(int column, const QString &text) const;
     // The current date / time as the column's editor text ("2026-12-03 16:38:12+03:00").
     Q_INVOKABLE QString nowText(int column) const;
+    // The value editor popup (Ctrl+Enter; specs/data-grid.md §6): { truncated, fullSize,
+    // editable, nullable, language: json | xml | "", type: the native type }.
+    Q_INVOKABLE QVariantMap cellState(int row, int column) const;
+    // Pretty-printed (2-space indent) or compact JSON, keys in their order; `text` unchanged
+    // when it is not valid JSON.
+    Q_INVOKABLE static QString reformatJson(const QString &text, bool compact);
+    // The row key's original values by column name (empty for inserted rows or no key).
+    QList<RowChange::Column> keyOf(int row) const;
+    // Replaces a loaded value cut short for the grid with the full one fetched by key.
+    void setFullValue(int row, int column, const Value &value);
     // Space on a boolean cell: true → false → NULL (when nullable) → true.
     Q_INVOKABLE void cycleBool(int row, int column);
     // Ctrl+V: tab-separated text (spreadsheet quoting) from the top-left of `selection`; one

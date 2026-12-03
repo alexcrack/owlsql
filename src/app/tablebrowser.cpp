@@ -14,6 +14,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <limits>
 
 using namespace Qt::StringLiterals;
 
@@ -577,6 +578,64 @@ void TableBrowser::apply()
             },
             Qt::QueuedConnection);
     });
+}
+
+bool TableBrowser::loadFullValue(int row, int column)
+{
+    Session *s = session();
+    ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
+    const QList<RowChange::Column> key = m_model->keyOf(row);
+    const QString name = m_model->columnName(column);
+    if (!worker || !s->driver() || key.isEmpty() || name.isEmpty())
+        return false;
+    const IDialect &dia = s->driver()->dialect();
+    QStringList where;
+    for (const auto &[keyColumn, value] : key) {
+        const QString quoted = dia.quoteIdentifier(keyColumn);
+        where << (value.isNull() ? quoted + u" IS NULL"_s
+                                 : QString(quoted + u" = "_s + dia.quoteLiteral(value)));
+    }
+    const QString sql = u"SELECT %1 FROM %2 WHERE %3"_s.arg(
+        dia.quoteIdentifier(name), dia.qualifiedName(m_path), where.join(u" AND "_s));
+    ExecOptions options = s->defaultExecOptions();
+    options.previewLimitBytes = std::numeric_limits<int>::max(); // the whole value
+    QPointer<TableBrowser> self(this);
+    worker->runTask([self, worker, sql, options, row, column, key](IConnection *c) {
+        std::optional<Value> value;
+        QString error = tr("Not connected");
+        if (c) {
+            Result<std::unique_ptr<IResultCursor>> r = c->execute(
+                {.sql = sql, .params = {}, .origin = StatementOrigin::Browse}, options);
+            if (!r) {
+                error = r.error().message;
+            } else {
+                Result<RowBatch> batch = (*r)->fetch(1);
+                if (!batch)
+                    error = batch.error().message;
+                else if (batch->rowCount() == 0)
+                    error = tr("The row is gone: it was changed or deleted since it was loaded.");
+                else
+                    value = batch->at(0, 0);
+                (*r)->close();
+            }
+        }
+        QMetaObject::invokeMethod(
+            worker,
+            [self, row, column, key, value, error] {
+                if (!self)
+                    return;
+                // The page may have changed meanwhile: only the same row takes the value.
+                if (!value || self->m_model->keyOf(row) != key) {
+                    emit self->fullValueFailed(row, column,
+                                               value ? tr("The page changed meanwhile.") : error);
+                    return;
+                }
+                self->m_model->setFullValue(row, column, *value);
+                emit self->fullValueLoaded(row, column);
+            },
+            Qt::QueuedConnection);
+    });
+    return true;
 }
 
 void TableBrowser::applyFinished(int failedStatement, const QString &error)

@@ -180,7 +180,11 @@ private slots:
                u"qty INTEGER DEFAULT 5)"_s
             << u"INSERT INTO edits VALUES (1, 'one', 1), (2, 'two', 2), (3, 'three', 3)"_s
             << u"CREATE TABLE nokey (a INTEGER, b TEXT)"_s
-            << u"CREATE TABLE ukey (code TEXT NOT NULL, v INTEGER, UNIQUE (code))"_s;
+            << u"CREATE TABLE ukey (code TEXT NOT NULL, v INTEGER, UNIQUE (code))"_s
+            // M2.1b-2: a value larger than the grid preview (64 KB), and JSON.
+            << u"CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT, doc JSON)"_s
+            << u"INSERT INTO big VALUES (1, 'short', '{\"b\":1,\"a\":[1,2]}'), "
+               u"(2, printf('%.*c', 100000, 'x'), NULL)"_s;
         execInTarget(sql);
 
         m_db = std::make_unique<AppDatabase>(u"browser"_s);
@@ -845,6 +849,58 @@ private slots:
         // Empty into a NOT NULL enum: skipped, not NULL.
         r = model.pasteText({model.index(0, 5)}, u"\n"_s);
         QCOMPARE(r.value(u"cells"_s).toInt(), 0);
+    }
+
+    // The value editor (M2.1b-2): JSON formatting that keeps key order.
+    void reformatJson()
+    {
+        QCOMPARE(ResultModel::reformatJson(
+                     u"{\"b\":1,\"a\":[1, {\"x\": \"{,}\"}],\"e\":{},\"f\":[]}"_s, false),
+                 u"{\n  \"b\": 1,\n  \"a\": [\n    1,\n    {\n      \"x\": \"{,}\"\n    }\n  ],\n"
+                 u"  \"e\": {},\n  \"f\": []\n}"_s);
+        QCOMPARE(ResultModel::reformatJson(u"{\n  \"b\": 1,\n  \"s\": \"a \\\" b\"\n}"_s, true),
+                 u"{\"b\":1,\"s\":\"a \\\" b\"}"_s);
+        QCOMPARE(ResultModel::reformatJson(u"42"_s, false), u"42"_s);
+        QCOMPARE(ResultModel::reformatJson(u"{oops"_s, false), u"{oops"_s); // invalid: as is
+    }
+
+    void fullValues()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"big"_s));
+        QVERIFY(idle(browser));
+        ResultModel *model = browser.model();
+        QTRY_VERIFY(model->isEditable());
+        QCOMPARE(model->cellState(0, 2).value(u"language"_s).toString(), u"json"_s);
+        QCOMPARE(model->cellState(0, 1).value(u"language"_s).toString(), QString());
+
+        // Row 2's body is cut short for the grid: not editable until fetched whole.
+        QVERIFY(model->cellState(1, 1).value(u"truncated"_s).toBool());
+        QCOMPARE(model->cellState(1, 1).value(u"fullSize"_s).toLongLong(), 100000);
+        QVERIFY(!model->isCellEditable(1, 1));
+        QSignalSpy loaded(&browser, &TableBrowser::fullValueLoaded);
+        QVERIFY(browser.loadFullValue(1, 1));
+        QVERIFY(loaded.wait(5000));
+        QCOMPARE(loaded.at(0).at(0).toInt(), 1);
+        QVERIFY(!model->cellState(1, 1).value(u"truncated"_s).toBool());
+        QCOMPARE(model->editText(1, 1).size(), 100000);
+        QVERIFY(model->isCellEditable(1, 1));
+        QCOMPARE(model->changeCount(), 0); // loading is not a change
+
+        // Edited and applied whole.
+        QVERIFY(model->setText(1, 1, model->editText(1, 1) + u"y"_s));
+        QSignalSpy applied(&browser, &TableBrowser::applied);
+        browser.apply();
+        QTRY_COMPARE(applied.count(), 1);
+        QCOMPARE(targetRows(u"SELECT length(body) FROM big WHERE id = 2"_s),
+                 QStringList{u"100001"_s});
+
+        // No key to fetch by: an inserted row.
+        QVERIFY(idle(browser));
+        const int row = model->insertRow();
+        QVERIFY(!browser.loadFullValue(row, 1));
+        model->discardChanges();
     }
 
     void readOnlyReasons()
