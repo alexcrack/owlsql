@@ -4,13 +4,18 @@
 #include "owl/core/dialect.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QSet>
+#include <QTimeZone>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <ranges>
@@ -310,8 +315,7 @@ void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &pri
     const bool wasEditable = isEditable();
     const bool hadChanges = !m_edits.isEmpty() || !m_undo.isEmpty() || !m_redo.isEmpty();
     m_keyColumns.clear();
-    m_readOnlyColumns.clear();
-    m_noCopyColumns.clear();
+    m_editColumns.clear();
     m_edits.clear();
     m_inserted = 0;
     m_undo.clear();
@@ -359,13 +363,11 @@ void ResultModel::clear()
 
 // --- Editing (specs/data-grid.md §5) ---
 
-void ResultModel::setEditing(const QList<int> &keyColumns, const QSet<int> &readOnlyColumns,
-                             const QSet<int> &noCopyColumns)
+void ResultModel::setEditing(const QList<int> &keyColumns, const QHash<int, EditColumn> &columns)
 {
     const bool was = isEditable();
     m_keyColumns = keyColumns;
-    m_readOnlyColumns = readOnlyColumns;
-    m_noCopyColumns = noCopyColumns;
+    m_editColumns = columns;
     if (rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {EditableRole});
     if (was != isEditable())
@@ -374,7 +376,8 @@ void ResultModel::setEditing(const QList<int> &keyColumns, const QSet<int> &read
 
 bool ResultModel::sourceEditable(int row, int src) const
 {
-    if (!isEditable() || src < 0 || row < 0 || row >= rowCount() || m_readOnlyColumns.contains(src))
+    if (!isEditable() || src < 0 || row < 0 || row >= rowCount()
+        || m_editColumns.value(src).readOnly)
         return false;
     const auto edit = m_edits.constFind(row);
     if (edit != m_edits.cend() && edit->deleted)
@@ -398,6 +401,376 @@ bool ResultModel::isCellEditable(int row, int column) const
     return sourceEditable(row, source(column));
 }
 
+bool ResultModel::sourceNullable(int src) const
+{
+    return src >= 0 && src < m_columns.size() && m_columns.at(src).nullable
+        && !m_editColumns.value(src).notNull;
+}
+
+bool ResultModel::sameValue(const Value &staged, const Value &original)
+{
+    if (staged == original && staged.kind() == original.kind())
+        return true;
+    // Typed text of a date, time, UUID… that prints the same as the loaded value.
+    return !staged.isNull() && !original.isNull() && staged.kind() == ValueKind::Text
+        && original.kind() != ValueKind::Text && original.kind() != ValueKind::Bytes
+        && plainText(original) == staged.toText();
+}
+
+namespace {
+
+// The kind cell editors go by: SQLite gives DATE / DATETIME / TIME columns NUMERIC affinity, so
+// their declared type says what they hold.
+ValueKind editKind(const ColumnInfo &c)
+{
+    if (c.kind != ValueKind::Decimal && c.kind != ValueKind::Unknown && c.kind != ValueKind::Text)
+        return c.kind;
+    const QString t = c.nativeType.trimmed().toUpper();
+    if (t == u"DATE")
+        return ValueKind::Date;
+    if (t.startsWith(u"DATETIME") || t.startsWith(u"TIMESTAMP"))
+        return t.contains(u"WITH TIME ZONE") || t.contains(u"TZ") ? ValueKind::TimestampTz
+                                                                  : ValueKind::Timestamp;
+    if (t == u"TIME")
+        return ValueKind::Time;
+    return c.kind;
+}
+
+bool isBoolColumn(const ColumnInfo &c)
+{
+    // MySQL has no boolean: BOOL is TINYINT(1).
+    return c.kind == ValueKind::Bool
+        || (c.kind == ValueKind::Int
+            && c.nativeType.startsWith(u"tinyint(1)", Qt::CaseInsensitive));
+}
+
+const QRegularExpression &pattern(int which)
+{
+    static const std::array patterns = {
+        // 0 date: 2026-12-03 (also 0000-00-00)
+        QRegularExpression(uR"(^(\d{4,})-(\d{2})-(\d{2})$)"_s),
+        // 1 time: 16:38[:12[.123456]], MySQL TIME up to ±838 hours, optional zone
+        QRegularExpression(uR"(^-?(\d{1,3}):([0-5]\d)(:([0-5]\d)(\.\d{1,9})?)?$)"_s),
+        // 2 zone: Z, +03, +0300, +03:00
+        QRegularExpression(uR"(^(Z|[+-]\d{2}(:?\d{2})?)$)"_s,
+                           QRegularExpression::CaseInsensitiveOption),
+        // 3 UUID
+        QRegularExpression(
+            uR"(^\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\}?$)"_s,
+            QRegularExpression::CaseInsensitiveOption),
+        // 4 number
+        QRegularExpression(uR"(^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$)"_s),
+    };
+    return patterns.at(static_cast<std::size_t>(which));
+}
+
+bool validDate(const QString &text)
+{
+    const QRegularExpressionMatch m = pattern(0).match(text);
+    if (!m.hasMatch())
+        return false;
+    if (text == u"0000-00-00")
+        return true; // MySQL zero date
+    return QDate(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt()).isValid();
+}
+
+// "16:38:12.5+03:00" → time and zone parts.
+bool validTime(const QString &text, bool zone)
+{
+    qsizetype split = -1;
+    for (qsizetype i = 1; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c == u'+' || c == u'-' || c == u'Z' || c == u'z') {
+            split = i;
+            break;
+        }
+    }
+    const QString time = split < 0 ? text : text.left(split).trimmed();
+    const QString tz = split < 0 ? QString() : text.mid(split).trimmed();
+    const QRegularExpressionMatch m = pattern(1).match(time);
+    if (!m.hasMatch())
+        return false;
+    if (!tz.isEmpty() && (!zone || !pattern(2).match(tz).hasMatch()))
+        return false;
+    return true;
+}
+
+bool isInfinity(const QString &text)
+{
+    return text.compare(u"infinity", Qt::CaseInsensitive) == 0
+        || text.compare(u"-infinity", Qt::CaseInsensitive) == 0;
+}
+
+} // namespace
+
+QVariantMap ResultModel::editorFor(int column) const
+{
+    const int src = source(column);
+    if (src < 0)
+        return {};
+    const ColumnInfo &c = m_columns.at(src);
+    const EditColumn e = m_editColumns.value(src);
+    const ValueKind kind = editKind(c);
+    QString type = u"text"_s;
+    if (!e.choices.isEmpty())
+        type = e.multiple ? u"set"_s : u"enum"_s;
+    else if (isBoolColumn(c))
+        type = u"bool"_s;
+    else if (kind == ValueKind::Date)
+        type = u"date"_s;
+    else if (kind == ValueKind::Time || kind == ValueKind::TimeTz)
+        type = u"time"_s;
+    else if (kind == ValueKind::Timestamp || kind == ValueKind::TimestampTz)
+        type = u"datetime"_s;
+    return {{u"type"_s, type},
+            {u"values"_s, e.choices},
+            {u"nullable"_s, sourceNullable(src)},
+            {u"timeZone"_s, kind == ValueKind::TimeTz || kind == ValueKind::TimestampTz}};
+}
+
+QString ResultModel::inputError(int column, const QString &text) const
+{
+    return sourceInputError(source(column), text);
+}
+
+QString ResultModel::sourceInputError(int src, const QString &text) const
+{
+    if (src < 0 || src >= m_columns.size())
+        return {};
+    const ColumnInfo &c = m_columns.at(src);
+    const EditColumn e = m_editColumns.value(src);
+    const QString t = text.trimmed();
+    if (!e.choices.isEmpty()) {
+        const QStringList shown = e.choices.mid(0, 8);
+        const QString list = shown.join(u", "_s) + (e.choices.size() > 8 ? u", …"_s : QString());
+        if (!e.multiple)
+            return e.choices.contains(text) ? QString() : tr("Choose one of: %1").arg(list);
+        if (text.isEmpty())
+            return {}; // the empty set
+        for (const QString &part : text.split(u',')) {
+            if (!e.choices.contains(part))
+                return tr("“%1” is not one of: %2").arg(part, list);
+        }
+        return {};
+    }
+    if (isBoolColumn(c)) {
+        ColumnInfo b;
+        b.kind = ValueKind::Bool;
+        return parseInput(b, t).kind() == ValueKind::Bool ? QString()
+                                                          : tr("Not a boolean: use true or false");
+    }
+    bool ok = false;
+    switch (editKind(c)) {
+    case ValueKind::Int:
+        t.toLongLong(&ok);
+        if (!ok)
+            return pattern(4).match(t).hasMatch() && !t.contains(u'.')
+                    && !t.contains(u'e', Qt::CaseInsensitive)
+                ? tr("Out of range for a 64-bit integer")
+                : tr("Not a whole number");
+        return {};
+    case ValueKind::UInt:
+        t.toULongLong(&ok);
+        return ok && !t.startsWith(u'-') ? QString() : tr("Not a whole number ≥ 0");
+    case ValueKind::Double:
+        if (t.compare(u"nan", Qt::CaseInsensitive) == 0 || isInfinity(t))
+            return {}; // PostgreSQL floats take them
+        [[fallthrough]];
+    case ValueKind::Decimal:
+        return pattern(4).match(t).hasMatch() ? QString() : tr("Not a number");
+    case ValueKind::Date:
+        return validDate(t) || isInfinity(t) ? QString() : tr("Not a valid date (YYYY-MM-DD)");
+    case ValueKind::Time:
+    case ValueKind::TimeTz:
+        return validTime(t, editKind(c) == ValueKind::TimeTz) ? QString()
+                                                              : tr("Not a valid time (HH:MM:SS)");
+    case ValueKind::Timestamp:
+    case ValueKind::TimestampTz: {
+        if (isInfinity(t))
+            return {};
+        const qsizetype sep = t.indexOf(QRegularExpression(u"[ T]"_s));
+        const QString date = sep < 0 ? t : t.left(sep);
+        const QString time = sep < 0 ? QString() : t.mid(sep + 1).trimmed();
+        if (validDate(date) && (time.isEmpty() || validTime(time, true)))
+            return {};
+        return tr("Not a valid date and time (YYYY-MM-DD HH:MM:SS)");
+    }
+    case ValueKind::Uuid:
+        return pattern(3).match(t).hasMatch() ? QString() : tr("Not a UUID");
+    case ValueKind::Json: {
+        // Wrapped, so scalars ("a", 1, null) are accepted like the server does.
+        QJsonParseError error{};
+        QJsonDocument::fromJson((u"["_s + text + u"]"_s).toUtf8(), &error);
+        if (t.isEmpty())
+            return tr("Not JSON: empty");
+        return error.error == QJsonParseError::NoError
+            ? QString()
+            : tr("Not JSON: %1").arg(error.errorString());
+    }
+    default:
+        return {};
+    }
+}
+
+QString ResultModel::nowText(int column) const
+{
+    const int src = source(column);
+    if (src < 0)
+        return {};
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString zone = now.timeZone().displayName(now, QTimeZone::OffsetName); // UTC+03:00
+    const QString offset = zone.startsWith(u"UTC"_s) ? zone.mid(3) : QString();
+    switch (editKind(m_columns.at(src))) {
+    case ValueKind::Date:
+        return now.date().toString(Qt::ISODate);
+    case ValueKind::Time:
+        return now.time().toString(u"HH:mm:ss"_s);
+    case ValueKind::TimeTz:
+        return now.time().toString(u"HH:mm:ss"_s) + (offset.isEmpty() ? u"+00:00"_s : offset);
+    case ValueKind::TimestampTz:
+        return now.toString(u"yyyy-MM-dd HH:mm:ss"_s) + (offset.isEmpty() ? u"+00:00"_s : offset);
+    default:
+        return now.toString(u"yyyy-MM-dd HH:mm:ss"_s);
+    }
+}
+
+void ResultModel::cycleBool(int row, int column)
+{
+    const int src = source(column);
+    if (!sourceEditable(row, src) || !isBoolColumn(m_columns.at(src)))
+        return;
+    const Value &v = value(row, column);
+    const bool mysqlInt = m_columns.at(src).kind == ValueKind::Int;
+    // NULL / default → true → false → NULL (when allowed) → true.
+    const bool isTrue = !v.isNull() && !isDefaultCell(row, src)
+        && (v.kind() == ValueKind::Bool ? v.toBool() : v.toInt() != 0);
+    const bool isFalse = !v.isNull() && !isDefaultCell(row, src) && !isTrue;
+    Value next;
+    if (isTrue)
+        next = mysqlInt ? Value::fromInt(0) : Value::fromBool(false);
+    else if (isFalse && sourceNullable(src))
+        next = Value::null();
+    else
+        next = mysqlInt ? Value::fromInt(1) : Value::fromBool(true);
+    snapshot();
+    stageValue(row, src, next);
+    changed(row, row);
+}
+
+QList<QStringList> ResultModel::parseTsv(const QString &text)
+{
+    QList<QStringList> rows;
+    QStringList row;
+    QString field;
+    bool quoted = false;
+    bool fieldStarted = false;
+    const auto endField = [&] {
+        row << std::exchange(field, {});
+        fieldStarted = false;
+    };
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (quoted) {
+            if (ch == u'"' && i + 1 < text.size() && text.at(i + 1) == u'"') {
+                field += u'"';
+                ++i;
+            } else if (ch == u'"') {
+                quoted = false;
+            } else {
+                field += ch;
+            }
+        } else if (ch == u'"' && !fieldStarted) {
+            quoted = true;
+            fieldStarted = true;
+        } else if (ch == u'\t') {
+            endField();
+        } else if (ch == u'\n' || ch == u'\r') {
+            if (ch == u'\r' && i + 1 < text.size() && text.at(i + 1) == u'\n')
+                ++i;
+            endField();
+            rows << std::exchange(row, {});
+        } else {
+            field += ch;
+            fieldStarted = true;
+        }
+    }
+    if (fieldStarted || !field.isEmpty() || !row.isEmpty()) {
+        endField();
+        rows << row;
+    }
+    return rows;
+}
+
+QVariantMap ResultModel::paste(const QModelIndexList &selection)
+{
+    return pasteText(selection, QGuiApplication::clipboard()->text());
+}
+
+QVariantMap ResultModel::pasteText(const QModelIndexList &selection, const QString &text)
+{
+    QList<int> rows;
+    QList<int> columns;
+    QSet<std::pair<int, int>> chosen;
+    bounds(selection, &rows, &columns, &chosen);
+    const QList<QStringList> block = parseTsv(text);
+    int cells = 0;
+    int skipped = 0;
+    if (!isEditable() || rows.isEmpty() || block.isEmpty())
+        return {{u"cells"_s, 0}, {u"skipped"_s, 0}};
+    // The cells to write: one value into every selected cell, else the block from the top-left.
+    QList<std::tuple<int, int, QString>> writes;
+    if (block.size() == 1 && block.first().size() == 1 && chosen.size() > 1) {
+        for (const auto &[r, c] : std::as_const(chosen))
+            writes.append({r, c, block.first().first()});
+    } else {
+        for (qsizetype i = 0; i < block.size(); ++i) {
+            const int r = rows.first() + static_cast<int>(i);
+            if (r >= rowCount()) {
+                skipped
+                    += static_cast<int>(block.size() - i) * static_cast<int>(block.first().size());
+                break;
+            }
+            for (qsizetype j = 0; j < block.at(i).size(); ++j) {
+                const int c = columns.first() + static_cast<int>(j);
+                if (c >= columnCount()) {
+                    skipped += static_cast<int>(block.at(i).size() - j);
+                    break;
+                }
+                writes.append({r, c, block.at(i).at(j)});
+            }
+        }
+    }
+    bool snapshotTaken = false;
+    int first = rowCount();
+    int last = -1;
+    for (const auto &[r, c, value] : std::as_const(writes)) {
+        const int src = source(c);
+        Value v;
+        bool ok = sourceEditable(r, src);
+        if (ok && value.isEmpty() && sourceNullable(src))
+            v = Value::null();
+        else if (ok && sourceInputError(src, value).isEmpty())
+            v = parseInput(m_columns.at(src), value);
+        else
+            ok = false;
+        if (!ok) {
+            ++skipped;
+            continue;
+        }
+        if (!snapshotTaken) {
+            snapshot();
+            snapshotTaken = true;
+        }
+        stageValue(r, src, v);
+        ++cells;
+        first = qMin(first, r);
+        last = qMax(last, r);
+    }
+    if (cells > 0)
+        changed(first, last);
+    return {{u"cells"_s, cells}, {u"skipped"_s, skipped}};
+}
+
 Qt::ItemFlags ResultModel::flags(const QModelIndex &index) const
 {
     Qt::ItemFlags f = QAbstractTableModel::flags(index);
@@ -417,6 +790,12 @@ QString ResultModel::editText(int row, int column) const
         return {};
     const Value &v = value(row, column);
     return v.isNull() ? QString() : plainText(v);
+}
+
+bool ResultModel::isNullAt(int row, int column) const
+{
+    return row >= 0 && row < rowCount() && source(column) >= 0 && value(row, column).isNull()
+        && !isDefaultCell(row, source(column));
 }
 
 Value ResultModel::parseInput(const ColumnInfo &column, const QString &text)
@@ -474,8 +853,7 @@ void ResultModel::changed(int firstRow, int lastRow)
 void ResultModel::stageValue(int row, int src, const Value &value)
 {
     RowEdit &edit = m_edits[row];
-    if (!edit.inserted && value == originalValue(row, src)
-        && value.kind() == originalValue(row, src).kind())
+    if (!edit.inserted && sameValue(value, originalValue(row, src)))
         edit.values.remove(src);
     else
         edit.values.insert(src, value);
@@ -488,9 +866,10 @@ bool ResultModel::setText(int row, int column, const QString &text)
     const int src = source(column);
     if (!sourceEditable(row, src))
         return false;
+    if (!sourceInputError(src, text).isEmpty())
+        return false;
     const Value v = parseInput(m_columns.at(src), text);
-    if (v == value(row, column) && v.kind() == value(row, column).kind()
-        && !isDefaultCell(row, src))
+    if (sameValue(v, value(row, column)) && !isDefaultCell(row, src))
         return true; // nothing changes
     snapshot();
     stageValue(row, src, v);
@@ -505,7 +884,7 @@ void ResultModel::setNull(const QModelIndexList &indexes)
     int last = -1;
     for (const QModelIndex &i : indexes) {
         const int src = source(i.column());
-        if (!sourceEditable(i.row(), src) || !m_columns.at(src).nullable)
+        if (!sourceEditable(i.row(), src) || !sourceNullable(src))
             continue;
         if (!any)
             snapshot();
@@ -545,7 +924,7 @@ int ResultModel::duplicateRows(const QModelIndexList &indexes)
     for (const int from : rows) {
         RowEdit edit{.values = {}, .inserted = true, .deleted = false};
         for (int src = 0; src < m_columns.size(); ++src) {
-            if (!m_noCopyColumns.contains(src) && !m_readOnlyColumns.contains(src)
+            if (!m_editColumns.value(src).noCopy && !m_editColumns.value(src).readOnly
                 && !isDefaultCell(from, src))
                 edit.values.insert(src, sourceValue(from, src));
         }

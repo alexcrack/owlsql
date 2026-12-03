@@ -87,11 +87,20 @@ public:
     // The cell's value with staged edits applied.
     const Value &value(int row, int column) const;
 
-    // Editing. `keyColumns` identify a row (primary or unique non-null key); `readOnlyColumns`
-    // (generated) cannot be edited; `noCopyColumns` (key, auto-increment) are left out when a
-    // row is duplicated. All are result (source) column indexes. reset() turns editing off.
-    void setEditing(const QList<int> &keyColumns, const QSet<int> &readOnlyColumns,
-                    const QSet<int> &noCopyColumns);
+    // What the table definition says about a column, for editing.
+    struct EditColumn
+    {
+        bool readOnly = false; // generated
+        bool noCopy = false; // key, auto-increment: left out when a row is duplicated
+        bool notNull = false;
+        QStringList choices; // enum / set members
+        bool multiple = false; // a set: any combination of `choices`
+
+        bool operator==(const EditColumn &) const = default;
+    };
+    // Editing. `keyColumns` identify a row (primary or unique non-null key); `columns` by result
+    // (source) column index. reset() turns editing off.
+    void setEditing(const QList<int> &keyColumns, const QHash<int, EditColumn> &columns = {});
     bool isEditable() const { return !m_keyColumns.isEmpty(); }
     Q_INVOKABLE bool isCellEditable(int row, int column) const;
     int changeCount() const;
@@ -99,10 +108,28 @@ public:
     bool canRedo() const { return !m_redo.isEmpty(); }
     // The text a cell editor starts with: the full value (NULL: empty).
     Q_INVOKABLE QString editText(int row, int column) const;
+    Q_INVOKABLE bool isNullAt(int row, int column) const;
     // Stages a typed value, converted for the column (numbers, booleans); back to the original
     // value un-stages the cell.
     Q_INVOKABLE bool setText(int row, int column, const QString &text);
     Q_INVOKABLE void setNull(const QModelIndexList &indexes);
+    // The cell editor for a column (specs/data-grid.md §6): { type: text | bool | enum | set |
+    // date | time | datetime, values: [enum / set members], nullable, timeZone }.
+    Q_INVOKABLE QVariantMap editorFor(int column) const;
+    // Why `text` can't be stored in the column (empty: it can): numbers, booleans, dates and
+    // times, UUIDs, JSON, enum / set members. The server has the last word.
+    Q_INVOKABLE QString inputError(int column, const QString &text) const;
+    // The current date / time as the column's editor text ("2026-12-03 16:38:12+03:00").
+    Q_INVOKABLE QString nowText(int column) const;
+    // Space on a boolean cell: true → false → NULL (when nullable) → true.
+    Q_INVOKABLE void cycleBool(int row, int column);
+    // Ctrl+V: tab-separated text (spreadsheet quoting) from the top-left of `selection`; one
+    // value fills every selected cell. Empty values are NULL where the column allows it. Stops
+    // at the last row; values a cell can't take are skipped. One undo step. Returns
+    // { cells, skipped }.
+    Q_INVOKABLE QVariantMap paste(const QModelIndexList &selection);
+    QVariantMap pasteText(const QModelIndexList &selection, const QString &text);
+    static QList<QStringList> parseTsv(const QString &text);
     // A new row at the end, every cell left to its default; returns its row.
     Q_INVOKABLE int insertRow();
     // New rows with the values of the given rows, without key and auto-increment columns;
@@ -182,6 +209,10 @@ private:
     const Value &sourceValue(int row, int src) const;
     const Value &originalValue(int row, int src) const;
     bool sourceEditable(int row, int src) const;
+    bool sourceNullable(int src) const;
+    QString sourceInputError(int src, const QString &text) const;
+    // Equal for the database: the same value, or text the original value prints as.
+    static bool sameValue(const Value &staged, const Value &original);
     // An unset cell of an inserted row: left to the column default.
     bool isDefaultCell(int row, int src) const;
     QList<int> rowsOf(const QModelIndexList &indexes) const; // distinct, ascending
@@ -200,8 +231,7 @@ private:
     QList<Value> m_cells; // row-major: the result's rows, then one null row per inserted row
     qint64 m_firstRowNumber = 1;
     QList<int> m_keyColumns;
-    QSet<int> m_readOnlyColumns;
-    QSet<int> m_noCopyColumns;
+    QHash<int, EditColumn> m_editColumns;
     QMap<int, RowEdit> m_edits;
     int m_inserted = 0;
     QList<EditState> m_undo;

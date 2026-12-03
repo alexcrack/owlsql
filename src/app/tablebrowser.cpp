@@ -173,8 +173,7 @@ void TableBrowser::withTableDef()
         // The row key for editing (decision 101): the primary key, else a unique key whose
         // columns are all NOT NULL; never ctid / rowid / all columns.
         m_rowKey = m_primaryKey;
-        m_generatedColumns.clear();
-        m_autoIncrementColumns.clear();
+        m_editColumns.clear();
         if (def) {
             const auto usable = [&def](const QStringList &columns) {
                 return !columns.isEmpty() && std::ranges::all_of(columns, [&](const QString &c) {
@@ -191,10 +190,12 @@ void TableBrowser::withTableDef()
                     m_rowKey = i.columns;
             }
             for (const ColumnDef &c : def->columns) {
-                if (!c.generatedExpr.isEmpty())
-                    m_generatedColumns << c.name;
-                if (c.autoIncrement)
-                    m_autoIncrementColumns << c.name;
+                m_editColumns.insert(c.name,
+                                     {.readOnly = !c.generatedExpr.isEmpty(),
+                                      .noCopy = c.autoIncrement,
+                                      .notNull = !c.nullable,
+                                      .choices = c.enumValues,
+                                      .multiple = c.isSet});
             }
         }
         QString reason;
@@ -440,17 +441,14 @@ void TableBrowser::setupEditing()
             return; // SELECT * always has it; a renamed column would not
         key << i;
     }
-    QSet<int> readOnly;
-    for (const QString &name : std::as_const(m_generatedColumns)) {
-        if (const int i = indexOf(name); i >= 0)
-            readOnly << i;
+    QHash<int, ResultModel::EditColumn> edit;
+    for (auto it = m_editColumns.cbegin(); it != m_editColumns.cend(); ++it) {
+        if (const int i = indexOf(it.key()); i >= 0)
+            edit.insert(i, it.value());
     }
-    QSet<int> noCopy(key.cbegin(), key.cend());
-    for (const QString &name : std::as_const(m_autoIncrementColumns)) {
-        if (const int i = indexOf(name); i >= 0)
-            noCopy << i;
-    }
-    m_model->setEditing(key, readOnly, noCopy);
+    for (const int i : std::as_const(key))
+        edit[i].noCopy = true;
+    m_model->setEditing(key, edit);
 }
 
 bool TableBrowser::deferForChanges(std::function<void()> action)

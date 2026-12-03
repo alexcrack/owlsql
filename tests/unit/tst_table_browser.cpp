@@ -576,7 +576,9 @@ private slots:
                                 Value::fromInt(2), Value::text(u"b"_s), Value::null()}});
         QVERIFY(!model.isEditable());
         QVERIFY(!model.setText(0, 1, u"x"_s));
-        model.setEditing({0}, {}, {0});
+        ResultModel::EditColumn keyColumn;
+        keyColumn.noCopy = true;
+        model.setEditing({0}, {{0, keyColumn}});
         QVERIFY(model.isEditable());
         QVERIFY(model.isCellEditable(0, 1));
         QVERIFY(!model.isCellEditable(0, 2)); // binary: 2.1b
@@ -643,6 +645,206 @@ private slots:
         QCOMPARE(model.changeCount(), 0);
         QCOMPARE(model.rowCount(), 2);
         QVERIFY(model.isEditable());
+    }
+
+    // Cell editors (M2.1b): the editor per column, input checks, Now, booleans, paste.
+    static void typedModel(ResultModel &model)
+    {
+        const auto column = [](const QString &name, ValueKind kind, const QString &type = {}) {
+            ColumnInfo c;
+            c.name = name;
+            c.kind = kind;
+            c.nativeType = type;
+            return c;
+        };
+        model.reset({column(u"id"_s, ValueKind::Int), column(u"name"_s, ValueKind::Text),
+                     column(u"flag"_s, ValueKind::Bool), column(u"day"_s, ValueKind::Date),
+                     column(u"at"_s, ValueKind::TimestampTz), column(u"size"_s, ValueKind::Text),
+                     column(u"tags"_s, ValueKind::Text),
+                     column(u"tiny"_s, ValueKind::Int, u"tinyint(1)"_s)});
+        QList<Value> cells;
+        for (int r = 1; r <= 3; ++r)
+            cells << Value::fromInt(r) << Value::text(u"n%1"_s.arg(r)) << Value::fromBool(r == 1)
+                  << Value::date(QDate(2026, 1, r)) << Value::null() << Value::text(u"small"_s)
+                  << Value::text(u"a"_s) << Value::fromInt(1);
+        model.append({.firstRow = 0, .columnCount = 8, .cells = cells});
+        ResultModel::EditColumn key;
+        key.noCopy = true;
+        key.notNull = true;
+        ResultModel::EditColumn size;
+        size.choices = {u"small"_s, u"large"_s};
+        size.notNull = true;
+        ResultModel::EditColumn tags;
+        tags.choices = {u"a"_s, u"b"_s, u"c"_s};
+        tags.multiple = true;
+        model.setEditing({0}, {{0, key}, {5, size}, {6, tags}});
+    }
+
+    void cellEditors()
+    {
+        ResultModel model;
+        typedModel(model);
+        const auto type = [&model](int c) {
+            return model.editorFor(c).value(u"type"_s).toString();
+        };
+        QCOMPARE(type(0), u"text"_s);
+        QCOMPARE(type(2), u"bool"_s);
+        QCOMPARE(type(3), u"date"_s);
+        QCOMPARE(type(4), u"datetime"_s);
+        QVERIFY(model.editorFor(4).value(u"timeZone"_s).toBool());
+        QCOMPARE(type(5), u"enum"_s);
+        QCOMPARE(model.editorFor(5).value(u"values"_s).toStringList(),
+                 (QStringList{u"small"_s, u"large"_s}));
+        QVERIFY(!model.editorFor(5).value(u"nullable"_s).toBool());
+        QCOMPARE(type(6), u"set"_s);
+        QCOMPARE(type(7), u"bool"_s); // MySQL BOOL = TINYINT(1)
+
+        // SQLite: DATE / DATETIME have NUMERIC affinity; the declared type decides.
+        ResultModel sqlite;
+        ColumnInfo id;
+        id.name = u"id"_s;
+        id.kind = ValueKind::Int;
+        ColumnInfo day;
+        day.name = u"day"_s;
+        day.kind = ValueKind::Decimal;
+        day.nativeType = u"DATE"_s;
+        ColumnInfo at = day;
+        at.name = u"at"_s;
+        at.nativeType = u"DATETIME"_s;
+        sqlite.reset({id, day, at});
+        sqlite.append({.firstRow = 0,
+                       .columnCount = 3,
+                       .cells = {Value::fromInt(1), Value::text(u"2026-01-01"_s), Value::null()}});
+        sqlite.setEditing({0});
+        QCOMPARE(sqlite.editorFor(1).value(u"type"_s).toString(), u"date"_s);
+        QCOMPARE(sqlite.editorFor(2).value(u"type"_s).toString(), u"datetime"_s);
+        QCOMPARE(sqlite.inputError(1, u"2026-07-04"_s), QString());
+        QVERIFY(!sqlite.inputError(1, u"7/4/2026"_s).isEmpty());
+        QVERIFY(sqlite.setText(0, 2, u"2026-07-04 10:00"_s));
+    }
+
+    void inputErrors_data()
+    {
+        QTest::addColumn<int>("column");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("ok");
+        const auto row = [](const char *name, int column, const QString &text, bool ok) {
+            QTest::newRow(name) << column << text << ok;
+        };
+        row("int", 0, u"-42"_s, true);
+        row("int with spaces", 0, u" 7 "_s, true);
+        row("not int", 0, u"4.5"_s, false);
+        row("int overflow", 0, u"99999999999999999999"_s, false);
+        row("text anything", 1, u"x'; --"_s, true);
+        row("bool yes", 2, u"yes"_s, true);
+        row("bool maybe", 2, u"maybe"_s, false);
+        row("date", 3, u"2026-02-28"_s, true);
+        row("date invalid day", 3, u"2026-02-30"_s, false);
+        row("mysql zero date", 3, u"0000-00-00"_s, true);
+        row("date infinity", 3, u"infinity"_s, true);
+        row("date words", 3, u"tomorrow"_s, false);
+        row("timestamp", 4, u"2026-12-03 16:38:12"_s, true);
+        row("timestamp T zone", 4, u"2026-12-03T16:38:12.123456+03:00"_s, true);
+        row("timestamp date only", 4, u"2026-12-03"_s, true);
+        row("timestamp bad time", 4, u"2026-12-03 25:61"_s, false);
+        row("enum member", 5, u"large"_s, true);
+        row("enum other", 5, u"huge"_s, false);
+        row("set members", 6, u"a,c"_s, true);
+        row("set empty", 6, QString(), true);
+        row("set other", 6, u"a,d"_s, false);
+        row("tinyint bool", 7, u"0"_s, true);
+    }
+
+    void inputErrors()
+    {
+        QFETCH(int, column);
+        QFETCH(QString, text);
+        QFETCH(bool, ok);
+        ResultModel model;
+        typedModel(model);
+        const QString error = model.inputError(column, text);
+        QVERIFY2(error.isEmpty() == ok, qPrintable(error));
+        // setText refuses what inputError rejects.
+        QCOMPARE(model.setText(1, column, text), ok);
+    }
+
+    void nowAndTypedDates()
+    {
+        ResultModel model;
+        typedModel(model);
+        for (const int c : {3, 4})
+            QVERIFY2(model.inputError(c, model.nowText(c)).isEmpty(), qPrintable(model.nowText(c)));
+        QVERIFY(model.nowText(4).contains(u'+') || model.nowText(4).contains(u'-'));
+        // Typing the date it already has stages nothing.
+        QVERIFY(model.setText(0, 3, u"2026-01-01"_s));
+        QCOMPARE(model.changeCount(), 0);
+        QVERIFY(model.setText(0, 3, u"2026-01-05"_s));
+        QCOMPARE(model.changeCount(), 1);
+        QVERIFY(model.setText(0, 3, u"2026-01-01"_s)); // back: un-staged
+        QCOMPARE(model.changeCount(), 0);
+    }
+
+    void cycleBool()
+    {
+        ResultModel model;
+        typedModel(model);
+        model.cycleBool(0, 2); // true → false
+        QCOMPARE(model.value(0, 2), Value::fromBool(false));
+        model.cycleBool(0, 2); // → NULL (nullable)
+        QVERIFY(model.value(0, 2).isNull());
+        model.cycleBool(0, 2); // → true: back to the original
+        QCOMPARE(model.changeCount(), 0);
+        model.cycleBool(0, 7); // MySQL: 1 → 0
+        QCOMPARE(model.value(0, 7), Value::fromInt(0));
+        model.cycleBool(0, 1); // not a boolean column
+        QCOMPARE(model.value(0, 1).toText(), u"n1"_s);
+    }
+
+    void parseTsv()
+    {
+        QCOMPARE(ResultModel::parseTsv(u"a\tb\nc\td\n"_s),
+                 (QList<QStringList>{{u"a"_s, u"b"_s}, {u"c"_s, u"d"_s}}));
+        QCOMPARE(ResultModel::parseTsv(u"x"_s), (QList<QStringList>{{u"x"_s}}));
+        QCOMPARE(ResultModel::parseTsv(u"\"two\nlines\"\t\"say \"\"hi\"\"\"\r\n\tlast"_s),
+                 (QList<QStringList>{{u"two\nlines"_s, u"say \"hi\""_s}, {QString(), u"last"_s}}));
+        QCOMPARE(ResultModel::parseTsv(QString()), QList<QStringList>());
+    }
+
+    void pasteBlocksAndFill()
+    {
+        ResultModel model;
+        typedModel(model);
+        // A 2×3 block from (row 1, name): text, bool, date; the bad date is skipped.
+        QVariantMap r
+            = model.pasteText({model.index(1, 1)}, u"p1\tno\t2026-05-01\np2\t\tnot a date\n"_s);
+        QCOMPARE(r.value(u"cells"_s).toInt(), 5);
+        QCOMPARE(r.value(u"skipped"_s).toInt(), 1);
+        QCOMPARE(model.value(1, 1).toText(), u"p1"_s);
+        QCOMPARE(model.value(1, 2), Value::fromBool(false));
+        QCOMPARE(model.index(1, 3).data().toString(), u"2026-05-01"_s);
+        QCOMPARE(model.value(2, 1).toText(), u"p2"_s);
+        QVERIFY(model.value(2, 2).isNull()); // empty = NULL where allowed
+        QCOMPARE(model.index(2, 3).data().toString(), u"2026-01-03"_s);
+        model.undo(); // one step
+        QCOMPARE(model.changeCount(), 0);
+
+        // Past the last row: the rest is skipped, no rows are added.
+        r = model.pasteText({model.index(2, 1)}, u"x\ny\nz"_s);
+        QCOMPARE(r.value(u"cells"_s).toInt(), 1);
+        QCOMPARE(r.value(u"skipped"_s).toInt(), 2);
+        QCOMPARE(model.rowCount(), 3);
+        model.discardChanges();
+
+        // One value fills every selected cell; the enum refuses what it doesn't have.
+        r = model.pasteText({model.index(0, 5), model.index(1, 5), model.index(2, 5)}, u"large"_s);
+        QCOMPARE(r.value(u"cells"_s).toInt(), 3);
+        QCOMPARE(model.value(2, 5).toText(), u"large"_s);
+        r = model.pasteText({model.index(0, 5), model.index(1, 5)}, u"huge\n"_s);
+        QCOMPARE(r.value(u"cells"_s).toInt(), 0);
+        QCOMPARE(r.value(u"skipped"_s).toInt(), 2);
+        // Empty into a NOT NULL enum: skipped, not NULL.
+        r = model.pasteText({model.index(0, 5)}, u"\n"_s);
+        QCOMPARE(r.value(u"cells"_s).toInt(), 0);
     }
 
     void readOnlyReasons()

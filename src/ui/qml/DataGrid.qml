@@ -27,6 +27,10 @@ Item {
 
     // Ctrl+S in the grid.
     signal applyRequested
+    // A short message for the owner to show (paste results).
+    signal notice(string text)
+    // A value the cell editor refused: the editor reopens with it (row, column, text).
+    property var _retry: null
     // Value colour per type family (ResultModel.family; design-system.md §3.5): the theme's,
     // replaced by grid.colors.dark / grid.colors.light entries.
     readonly property var familyColors: {
@@ -192,6 +196,55 @@ Item {
     function revertSelection() {
         if (root.editable)
             root.model.revertRows(root._selection());
+    }
+
+    // Enter / Tab in a cell editor: a value the column can't take reopens the editor with it.
+    function _commit(row: int, column: int, text: string) {
+        if (root.model.setText(row, column, text) || root.model.inputError(column, text) === "")
+            return;
+        root._retry = {
+            row: row,
+            column: column,
+            text: text
+        };
+        Qt.callLater(() => table.edit(table.index(row, column)));
+    }
+
+    // Boolean, enum and set cells pick from a list; dates from a calendar.
+    function openPicker(row: int, column: int, text: var) {
+        const spec = root.model.editorFor(column);
+        const current = text ?? root.model.editText(row, column);
+        if (spec.type === "date" || spec.type === "datetime")
+            datePicker.openFor(row, column, spec, current);
+        else
+            choicePicker.openFor(row, column, spec, current);
+    }
+
+    function _placePopup(popup: T.Popup, row: int, column: int) {
+        const item = table.itemAtIndex(table.index(row, column));
+        const p = item ? item.mapToItem(root, 0, item.height) : Qt.point(root.width / 3,
+                                                                         root.height / 3);
+        popup.x = Math.max(0, Math.min(p.x, root.width - popup.width));
+        const below = p.y + popup.height <= root.height;
+        popup.y = below ? p.y : Math.max(0, p.y - (item ? item.height : 0) - popup.height);
+    }
+
+    function setNowSelection() {
+        const index = table.selectionModel.currentIndex;
+        if (root.editable && index.valid)
+            root.model.setText(index.row, index.column, root.model.nowText(index.column));
+    }
+
+    function pasteSelection() {
+        if (!root.editable)
+            return;
+        const result = root.model.paste(root._selection());
+        if (result.skipped > 0)
+            root.notice(qsTr("Pasted %n value(s)", "", result.cells) + " · " + qsTr(
+                            "%n skipped: read-only, past the last row, or not valid for the column",
+                            "", result.skipped));
+        else if (result.cells > 0)
+            root.notice(qsTr("Pasted %n value(s)", "", result.cells));
     }
 
     function _updateStats() {
@@ -523,6 +576,13 @@ Item {
                 return;
             } else if (event.key === Qt.Key_F2) {
                 root.editCurrent();
+            } else if (event.matches(StandardKey.Paste)) {
+                root.pasteSelection();
+            } else if (event.key === Qt.Key_Space && !ctrl && !shift
+                       && table.selectionModel.currentIndex.valid && root.model.editorFor(
+                           table.selectionModel.currentIndex.column).type === "bool") {
+                const index = table.selectionModel.currentIndex;
+                root.model.cycleBool(index.row, index.column);
             } else if (event.key === Qt.Key_Delete && ctrl) {
                 root.deleteSelection();
             } else if (event.key === Qt.Key_Delete && !shift) {
@@ -645,13 +705,96 @@ Item {
 
             // Typing replaces the value (the key that started editing goes in); Enter / Tab
             // stage it, Esc drops it.
+            // Text, numbers, dates and times are typed (checked as you type, red when the column
+            // can't take it); booleans, enums and sets open a list instead.
             TableView.editDelegate: TextField {
-                anchors.fill: parent
-                text: root.model.editText(cell.row, cell.column)
+                id: editField
+
+                readonly property var spec: root.model.editorFor(cell.column)
+                readonly property bool picksFromList: spec.type === "bool" || spec.type === "enum"
+                                                      || spec.type === "set"
+                readonly property bool hasCalendar: spec.type === "date" || spec.type === "datetime"
+                readonly property string initial: root.model.editText(cell.row, cell.column)
+                readonly property string problem: text === initial ? "" : root.model.inputError(
+                                                                         cell.column, text)
+
+                function openCalendar() {
+                    const typed = editField.text;
+                    table.closeEditor();
+                    root.openPicker(cell.row, cell.column, typed);
+                }
+
+                objectName: "cellEditor"
+                // Wider than a narrow cell while the text needs it.
+                width: Math.max(parent.width, Math.min(480, contentWidth + leftPadding
+                                                       + rightPadding + Theme.space.s))
+                height: parent.height
+                z: 1
+                text: initial
                 font: Theme.font.grid
                 horizontalAlignment: cell.alignRight ? Text.AlignRight : Text.AlignLeft
-                Component.onCompleted: selectAll()
-                TableView.onCommit: root.model.setText(cell.row, cell.column, text)
+                error: problem !== ""
+                rightPadding: hasCalendar ? calendarButton.width + Theme.space.xs : leftPadding
+                Component.onCompleted: {
+                    if (picksFromList) {
+                        Qt.callLater(() => {
+                            table.closeEditor();
+                            root.openPicker(cell.row, cell.column, undefined);
+                        });
+                        return;
+                    }
+                    const retry = root._retry;
+                    if (retry && retry.row === cell.row && retry.column === cell.column)
+                        text = retry.text;
+                    root._retry = null;
+                    selectAll();
+                }
+                Keys.onPressed: event => {
+                    if (hasCalendar && ((event.key === Qt.Key_Down && (event.modifiers
+                                                                       & Qt.AltModifier)) || (
+                                            event.key === Qt.Key_Space && (event.modifiers
+                                                                           & Qt.ControlModifier)))) {
+                        openCalendar();
+                        event.accepted = true;
+                    }
+                }
+                TableView.onCommit: root._commit(cell.row, cell.column, text)
+
+                // Why the column can't take the text, under the editor.
+                Rectangle {
+                    objectName: "cellEditorError"
+                    anchors.top: parent.bottom
+                    anchors.left: parent.left
+                    visible: editField.error
+                    width: errorLabel.implicitWidth + 2 * Theme.space.s
+                    height: errorLabel.implicitHeight + 2 * Theme.space.xs
+                    radius: Theme.radius.control
+                    color: Theme.color.bgRaised // opaque over the cells below
+                    border.color: Theme.color.danger
+
+                    Label {
+                        id: errorLabel
+
+                        anchors.centerIn: parent
+                        text: editField.problem
+                        font: Theme.font.uiSmall
+                        color: Theme.color.danger
+                    }
+                }
+
+                ToolButton {
+                    id: calendarButton
+
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: parent.height
+                    width: height
+                    visible: editField.hasCalendar
+                    focusPolicy: Qt.NoFocus
+                    icon.name: "calendar-event"
+                    ToolTip.text: qsTr("Pick a date (Alt+Down)")
+                    onClicked: editField.openCalendar()
+                }
             }
         }
     }
@@ -769,6 +912,21 @@ Item {
             visible: root.editable
             height: visible ? implicitHeight : 0
             onTriggered: root.deleteSelection()
+        }
+        MenuItem {
+            text: qsTr("Paste")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            onTriggered: root.pasteSelection()
+        }
+        MenuItem {
+            readonly property string type: cellMenu.column >= 0 ? root.model.editorFor(
+                                                                      cellMenu.column).type : ""
+
+            text: qsTr("Set to Now")
+            visible: root.editable && (type === "date" || type === "time" || type === "datetime")
+            height: visible ? implicitHeight : 0
+            onTriggered: root.setNowSelection()
         }
         MenuItem {
             text: qsTr("Revert Rows")
@@ -1114,6 +1272,409 @@ Item {
             cellMenu.row = index.valid ? cellPos.y : -1;
             cellMenu.column = index.valid ? cellPos.x : -1;
             cellMenu.popup(root, point.position);
+        }
+    }
+
+    // Boolean / enum: pick one (Enter, click); set: tick any (Space), then OK.
+    Popup {
+        id: choicePicker
+
+        property int row: -1
+        property int column: -1
+        property var spec: ({
+                                type: "enum",
+                                values: [],
+                                nullable: false
+                            })
+        property var options: []
+        property var ticked: ({})
+        readonly property bool multiple: spec.type === "set"
+
+        function openFor(row: int, column: int, spec: var, current: string) {
+            choicePicker.row = row;
+            choicePicker.column = column;
+            choicePicker.spec = spec;
+            const isNull = root.model.isNullAt(row, column);
+            const options = [];
+            if (spec.type === "bool")
+                options.push({
+                                 label: "true",
+                                 value: spec.values.length ? spec.values[0] : "true"
+                             }, {
+                                 label: "false",
+                                 value: spec.values.length ? spec.values[1] : "false"
+                             });
+            else
+                for (const v of spec.values)
+                    options.push({
+                                     label: v === "" ? qsTr("(empty)") : v,
+                                     value: v
+                                 });
+            if (spec.nullable && spec.type !== "set")
+                options.push({
+                                 label: "NULL",
+                                 value: null
+                             });
+            choicePicker.options = options;
+            const ticked = {};
+            if (choicePicker.multiple && current !== "")
+                for (const part of current.split(","))
+                    ticked[part] = true;
+            choicePicker.ticked = ticked;
+            let index = options.findIndex(o => isNull ? o.value === null : o.value === current || (
+                                                            spec.type === "bool" && o.label
+                                                            === current));
+            choiceList.currentIndex = Math.max(0, index);
+            width = Math.max(180, Math.min(320, choiceList.implicitContentWidth + 2
+                                           * Theme.space.m));
+
+
+            root._placePopup(choicePicker, row, column);
+            open();
+            choiceList.forceActiveFocus();
+        }
+
+        function choose(index: int) {
+            const option = options[index];
+            if (!option)
+                return;
+            if (multiple) {
+                const ticked = Object.assign({}, choicePicker.ticked);
+                ticked[option.value] = !ticked[option.value];
+                choicePicker.ticked = ticked;
+                return;
+            }
+            if (option.value === null)
+                root.model.setNull([root.model.index(row, column)]);
+            else
+                root.model.setText(row, column, option.value);
+            close();
+        }
+
+        function acceptSet() {
+            root.model.setText(row, column, spec.values.filter(v => ticked[v]).join(","));
+            close();
+        }
+
+        objectName: "choicePicker"
+        padding: Theme.space.xs
+        modal: false
+        focus: true
+        onClosed: root.focusGrid()
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.xs
+
+            ListView {
+                id: choiceList
+
+                property real implicitContentWidth: 160
+
+                objectName: "choiceList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, 8 * Theme.size.row)
+                clip: true
+                model: choicePicker.options
+                keyNavigationEnabled: true
+                boundsBehavior: Flickable.StopAtBounds
+                Keys.onReturnPressed: choicePicker.multiple ? choicePicker.acceptSet() :
+                                                              choicePicker.choose(currentIndex)
+                Keys.onEnterPressed: choicePicker.multiple ? choicePicker.acceptSet() :
+                                                             choicePicker.choose(currentIndex)
+                Keys.onSpacePressed: choicePicker.choose(currentIndex)
+                Keys.onEscapePressed: choicePicker.close()
+
+                delegate: ItemDelegate {
+                    id: option
+
+                    required property var modelData
+                    required property int index
+
+                    width: ListView.view.width
+                    height: Theme.size.row
+                    highlighted: ListView.isCurrentItem
+                    onClicked: {
+                        choiceList.currentIndex = index;
+                        choicePicker.choose(index);
+                    }
+                    Component.onCompleted: choiceList.implicitContentWidth = Math.max(
+                                               choiceList.implicitContentWidth,
+                                               optionText.implicitWidth + 3 * Theme.space.l)
+
+                    contentItem: RowLayout {
+                        spacing: Theme.space.s
+
+                        CheckBox {
+                            visible: choicePicker.multiple
+                            checked: choicePicker.ticked[option.modelData.value] === true
+                            focusPolicy: Qt.NoFocus
+                            onClicked: choicePicker.choose(option.index)
+                        }
+
+                        Label {
+                            id: optionText
+
+                            Layout.fillWidth: true
+                            text: option.modelData.label
+                            font.family: Theme.font.grid.family
+                            font.pixelSize: Theme.font.grid.pixelSize
+                            font.italic: option.modelData.value === null || option.modelData.value
+                                         === ""
+                            color: option.modelData.value === null ? Theme.color.textMuted :
+                                                                     Theme.color.textPrimary
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                visible: choicePicker.multiple
+                spacing: Theme.space.xs
+
+                Button {
+                    text: qsTr("NULL")
+                    small: true
+                    variant: "ghost"
+                    visible: choicePicker.spec.nullable === true
+                    onClicked: {
+                        root.model.setNull([root.model.index(choicePicker.row,
+                                                             choicePicker.column)]);
+                        choicePicker.close();
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    text: qsTr("Cancel")
+                    small: true
+                    onClicked: choicePicker.close()
+                }
+
+                Button {
+                    objectName: "choiceOk"
+                    text: qsTr("OK")
+                    small: true
+                    variant: "primary"
+                    onClicked: choicePicker.acceptSet()
+                }
+            }
+        }
+    }
+
+    // Date / date-time: a month calendar, the time for timestamps, Now and NULL.
+    Popup {
+        id: datePicker
+
+        property int row: -1
+        property int column: -1
+        property var spec: ({
+                                type: "date",
+                                nullable: false
+                            })
+        property string datePart
+        property string timePart
+        property int month: 0
+        property int year: 2000
+        readonly property bool withTime: spec.type === "datetime"
+        readonly property string value: datePart === "" ? "" : withTime && timePart.trim() !== ""
+                                                          ? datePart + " " + timePart.trim() :
+                                                            datePart
+        readonly property string problem: value === "" ? qsTr("Pick a day") : root.model.inputError(column,
+                                                                                                    value)
+
+        function setText(text: string) {
+            const t = text.trim();
+            const sep = t.search(/[ T]/);
+            datePart = sep < 0 ? t : t.substring(0, sep);
+            timePart = sep < 0 ? "" : t.substring(sep + 1).trim();
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+            const shown = m && m[2] !== "00" ? new Date(Number(m[1]), Number(m[2]) - 1, 1) :
+                                               new Date();
+            month = shown.getMonth();
+            year = shown.getFullYear();
+        }
+
+        function openFor(row: int, column: int, spec: var, current: string) {
+            datePicker.row = row;
+            datePicker.column = column;
+            datePicker.spec = spec;
+            setText(current);
+            root._placePopup(datePicker, row, column);
+            open();
+            monthGrid.forceActiveFocus();
+        }
+
+        function step(months: int) {
+            const d = new Date(year, month + months, 1);
+            month = d.getMonth();
+            year = d.getFullYear();
+        }
+
+        function accept() {
+            if (problem !== "")
+                return;
+            root.model.setText(row, column, value);
+            close();
+        }
+
+        objectName: "datePicker"
+        width: 300
+        modal: false
+        focus: true
+        onClosed: root.focusGrid()
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.s
+
+            Keys.onReturnPressed: datePicker.accept()
+            Keys.onEnterPressed: datePicker.accept()
+            Keys.onEscapePressed: datePicker.close()
+
+            RowLayout {
+                ToolButton {
+                    icon.name: "chevron-left"
+                    ToolTip.text: qsTr("Previous month")
+                    onClicked: datePicker.step(-1)
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: Qt.locale().standaloneMonthName(datePicker.month) + " " + datePicker.year
+                    font.bold: true
+                }
+
+                ToolButton {
+                    icon.name: "chevron-right"
+                    ToolTip.text: qsTr("Next month")
+                    onClicked: datePicker.step(1)
+                }
+            }
+
+            DayOfWeekRow {
+                Layout.fillWidth: true
+                locale: Qt.locale()
+                font: Theme.font.uiSmall
+
+                delegate: Label {
+                    required property string shortName
+
+                    text: shortName
+                    horizontalAlignment: Text.AlignHCenter
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textMuted
+                }
+            }
+
+            MonthGrid {
+                id: monthGrid
+
+                Layout.fillWidth: true
+                // MonthGrid sizes its days from its own size: six weeks of rows.
+                Layout.preferredHeight: 6 * Theme.size.row
+                month: datePicker.month
+                year: datePicker.year
+                locale: Qt.locale()
+                onClicked: date => datePicker.datePart = Qt.formatDate(date, "yyyy-MM-dd")
+
+                delegate: Rectangle {
+                    id: day
+
+                    required property var model
+
+                    readonly property string iso: Qt.formatDate(model.date, "yyyy-MM-dd")
+                    readonly property bool chosen: iso === datePicker.datePart
+
+                    implicitHeight: Theme.size.row
+                    radius: Theme.radius.control
+                    color: chosen ? Theme.color.accentFill : "transparent"
+                    border.width: model.today && !chosen ? 1 : 0
+                    border.color: Theme.color.accentLine
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: day.model.day
+                        font: Theme.font.uiSmall
+                        color: day.chosen ? Theme.color.accentOnFill : day.model.month
+                                            === datePicker.month ? Theme.color.textPrimary :
+                                                                   Theme.color.textMuted
+                    }
+                }
+            }
+
+            RowLayout {
+                visible: datePicker.withTime
+                spacing: Theme.space.s
+
+                Label {
+                    text: qsTr("Time")
+                    color: Theme.color.textSecondary
+                }
+
+                TextField {
+                    objectName: "dateTimeField"
+                    Layout.fillWidth: true
+                    text: datePicker.timePart
+                    placeholderText: "00:00:00"
+                    font: Theme.font.code
+                    onTextEdited: datePicker.timePart = text
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: datePicker.problem !== "" && datePicker.value !== "" ? datePicker.problem :
+                                                                             datePicker.value
+                font: Theme.font.code
+                color: datePicker.problem !== "" && datePicker.value !== "" ? Theme.color.danger :
+                                                                              Theme.color.textSecondary
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                spacing: Theme.space.xs
+
+                Button {
+                    text: qsTr("Now")
+                    small: true
+                    variant: "ghost"
+                    onClicked: datePicker.setText(root.model.nowText(datePicker.column))
+                }
+
+                Button {
+                    text: qsTr("NULL")
+                    small: true
+                    variant: "ghost"
+                    visible: datePicker.spec.nullable === true
+                    onClicked: {
+                        root.model.setNull([root.model.index(datePicker.row, datePicker.column)]);
+                        datePicker.close();
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    text: qsTr("Cancel")
+                    small: true
+                    onClicked: datePicker.close()
+                }
+
+                Button {
+                    objectName: "dateOk"
+                    text: qsTr("OK")
+                    small: true
+                    variant: "primary"
+                    enabled: datePicker.problem === ""
+                    onClicked: datePicker.accept()
+                }
+            }
         }
     }
 }

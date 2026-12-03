@@ -62,6 +62,42 @@ bool isSystemDatabase(const QString &name)
         || name == u"sys";
 }
 
+} // namespace
+
+QStringList enumMembers(QStringView columnType)
+{
+    QStringList out;
+    const qsizetype open = columnType.indexOf(u'(');
+    if (open < 0)
+        return out;
+    QString current;
+    bool quoted = false;
+    for (qsizetype i = open + 1; i < columnType.size(); ++i) {
+        const QChar ch = columnType.at(i);
+        if (!quoted) {
+            if (ch == u'\'')
+                quoted = true;
+            else if (ch == u')')
+                break;
+            continue;
+        }
+        if (ch == u'\'' && i + 1 < columnType.size() && columnType.at(i + 1) == u'\'') {
+            current += ch; // '' inside a member
+            ++i;
+        } else if (ch == u'\\' && i + 1 < columnType.size()) {
+            current += columnType.at(++i);
+        } else if (ch == u'\'') {
+            out << std::exchange(current, {});
+            quoted = false;
+        } else {
+            current += ch;
+        }
+    }
+    return out;
+}
+
+namespace {
+
 ValueKind kindForDataType(const QString &dataType, const QString &columnType)
 {
     static const QHash<QString, ValueKind> kinds{
@@ -372,6 +408,11 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
         c.autoIncrement = extra.contains(u"auto_increment", Qt::CaseInsensitive);
         c.collation = text(r.at(6));
         c.comment = text(r.at(7));
+        if (dataType.compare(u"enum", Qt::CaseInsensitive) == 0
+            || dataType.compare(u"set", Qt::CaseInsensitive) == 0) {
+            c.enumValues = enumMembers(c.type);
+            c.isSet = dataType.compare(u"set", Qt::CaseInsensitive) == 0;
+        }
         const bool generated = extra.contains(u"GENERATED", Qt::CaseInsensitive) // MySQL
             || extra.contains(u"VIRTUAL", Qt::CaseInsensitive) // MariaDB
             || extra.contains(u"PERSISTENT", Qt::CaseInsensitive) || extra.contains(u"STORED");

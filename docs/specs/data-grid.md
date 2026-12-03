@@ -96,7 +96,9 @@ rows with *Load more / Fetch all* (decision 045).
 | Ctrl+S | Apply staged changes |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo staged edits |
 | Ctrl+C / Ctrl+Shift+C | Copy / Copy as… |
-| Ctrl+V | Paste |
+| Ctrl+V | Paste (tab-separated; one value fills the selection) |
+| Space on a boolean cell | true → false → NULL |
+| Alt+Down / Ctrl+Space in a date editor | Calendar |
 | Ctrl+Click on FK cell | Jump to referenced row |
 | Ctrl+R | Toggle record (transposed) view |
 
@@ -168,6 +170,18 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 | Array (PG) | text literal `{a,b}` | Large text popup |
 
 Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default).
+
+> **Implemented (M2.1b-1, decision 205):** booleans pick from a list (true / false / NULL) and
+> Space cycles them; enums pick one member, MySQL SETs tick any; dates and timestamps are typed
+> with a calendar button (Alt+Down / Ctrl+Space) that also offers Now and NULL; times are typed.
+> Typed values are checked as you type (numbers, booleans, dates, times, UUIDs, JSON, members),
+> shown red with the reason under the cell, and Enter on a bad value keeps the editor open.
+> SQLite DATE / DATETIME / TIME columns (NUMERIC affinity) get the date editors from their
+> declared type; MySQL `TINYINT(1)` is a boolean. Ctrl+V pastes tab-separated text (spreadsheet
+> quoting) from the selection's top-left, or fills every selected cell with a single value;
+> empty values are NULL where allowed, nothing is pasted past the last row, and values a cell
+> can't take are skipped and counted. Cell menu: Paste, Set to Now. Not yet: Set DEFAULT, the
+> popups (large text, JSON, BLOB), the FK picker, time pickers.
 
 ---
 

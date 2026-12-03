@@ -398,6 +398,44 @@ private slots:
         QTRY_COMPARE(grid->property("rows").toInt(), 40);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
+        // Cell editors (M2.1b): a list for booleans, the typed editor flags a bad date, the
+        // calendar picks one.
+        QQuickItem *dataGrid = grid->parentItem();
+        const auto popup = [dataGrid](const QString &name) {
+            return dataGrid->findChild<QObject *>(name);
+        };
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openPicker", Q_ARG(int, 2), Q_ARG(int, 4),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(popup(u"choicePicker"_s)->property("opened").toBool());
+        QTest::qWait(200);
+        saveShot(window, u"cell-editor-bool-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(popup(u"choicePicker"_s), "choose", Q_ARG(int, 1)));
+        QTRY_VERIFY(!popup(u"choicePicker"_s)->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 1); // id 3: true → false
+
+        QVERIFY(QMetaObject::invokeMethod(grid, "edit", Q_ARG(QModelIndex, rows->index(1, 5))));
+        QTRY_VERIFY(findItem(grid, u"cellEditor"_s));
+        QQuickItem *editor = findItem(grid, u"cellEditor"_s);
+        editor->setProperty("text", u"2026-02-30"_s);
+        QVERIFY(editor->property("error").toBool());
+        QTest::qWait(700); // the tooltip
+        saveShot(window, u"cell-editor-invalid-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(grid, "closeEditor"));
+
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openPicker", Q_ARG(int, 3), Q_ARG(int, 5),
+                                          Q_ARG(QVariant, QVariant())));
+        QObject *calendar = popup(u"datePicker"_s);
+        QTRY_VERIFY(calendar->property("opened").toBool());
+        QTest::qWait(200);
+        saveShot(window, u"cell-editor-date-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(calendar, "setText", Q_ARG(QString, u"2026-07-04"_s)));
+        QVERIFY(QMetaObject::invokeMethod(calendar, "accept"));
+        QTRY_VERIFY(!calendar->property("visible").toBool());
+        QCOMPARE(rows->index(3, 5).data().toString(), u"2026-07-04"_s);
+        QCOMPARE(rows->changeCount(), 2);
+        browser->discardChanges();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
         QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);

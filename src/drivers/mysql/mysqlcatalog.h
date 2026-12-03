@@ -6,6 +6,10 @@
 
 namespace owl::mysql {
 
+// The members of an ENUM / SET column type as information_schema.COLUMNS.COLUMN_TYPE shows it:
+// enum('a','it''s') → a, it's. Empty when `columnType` is not one.
+QStringList enumMembers(QStringView columnType);
+
 // MySQL / MariaDB catalog over information_schema and SHOW CREATE (decision 163). Tree:
 //   database → tables / views / functions / procedures / triggers / events
 //     table → columns / indexes / constraints / triggers;  view → columns

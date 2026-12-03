@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The MySQL / MariaDB dialect: DELIMITER scripts, stored-program bodies, MySQL lexing ("x" strings,
 // backslash escapes, # and "-- " comments), ? placeholders, quoting, INTO OUTFILE.
+#include "mysqlcatalog.h"
 #include "mysqldialect.h"
 
 #include <QTest>
@@ -73,6 +74,18 @@ private slots:
         change.values.clear();
         QCOMPARE(m_dialect.rowChangeSql(change), u"INSERT INTO `shop`.`item` () VALUES ()"_s);
         QCOMPARE(m_dialect.beginTransactionSql(), u"START TRANSACTION"_s);
+    }
+
+    // ENUM / SET members from information_schema.COLUMNS.COLUMN_TYPE (M2.1b).
+    void enumMembers()
+    {
+        QCOMPARE(owl::mysql::enumMembers(u"enum('small','medium','large')"),
+                 (QStringList{u"small"_s, u"medium"_s, u"large"_s}));
+        QCOMPARE(owl::mysql::enumMembers(u"set('a,b','it''s','')"),
+                 (QStringList{u"a,b"_s, u"it's"_s, QString()}));
+        QCOMPARE(owl::mysql::enumMembers(u"enum('x)y','z')"), (QStringList{u"x)y"_s, u"z"_s}));
+        QCOMPARE(owl::mysql::enumMembers(u"enum('a\\\\b')"), QStringList{u"a\\b"_s}); // a\b
+        QCOMPARE(owl::mysql::enumMembers(u"varchar(20)"), QStringList());
     }
 
     void split_data()

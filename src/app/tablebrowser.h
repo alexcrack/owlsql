@@ -4,6 +4,7 @@
 #include "owl/core/catalog.h"
 #include "owl/core/dialect.h"
 #include "owl/core/queryjob.h"
+#include "resultmodel.h"
 
 #include <QModelIndexList>
 #include <QObject>
@@ -15,7 +16,6 @@
 
 namespace owl::app {
 
-class ResultModel;
 class Session;
 class SessionManager;
 
@@ -168,8 +168,7 @@ private:
     QString m_sql;
     QStringList m_primaryKey;
     QStringList m_rowKey; // primary key, else a unique key of NOT NULL columns
-    QStringList m_generatedColumns;
-    QStringList m_autoIncrementColumns;
+    QHash<QString, ResultModel::EditColumn> m_editColumns; // by column name
     QString m_readOnlyReason;
     bool m_applying = false;
     QString m_applyError;

@@ -110,8 +110,10 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 ## M2 — Editing
 - [x] 2.1a Grid editing in object tabs: staged edits / NULL / insert / duplicate / delete, undo,
   preview SQL, apply in one transaction (#34).
-- [ ] 2.1b Type-specific cell editors (date / time, bool, enum / set, binary); JSON editor
-  (code / constructor).
+- [x] 2.1b-1 Cell editors: booleans, enum / set pickers, dates with a calendar, input checks,
+  paste (#35).
+- [ ] 2.1b-2 Binary editor (hex, image preview, load / save file); large text and JSON popups
+  (code / constructor); editing values cut short for display.
 - [ ] 2.1c Editing query results (columns mapped to a base table with its row key).
 - [ ] FK jump + lookup picker.
 - [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.

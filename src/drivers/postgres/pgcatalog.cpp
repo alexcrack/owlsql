@@ -5,6 +5,8 @@
 #include "pgdialect.h"
 #include "pgvalues.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
 
 #include <array>
@@ -472,7 +474,10 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
         m_conn,
         QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.atttypid, "
                        "a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity, "
-                       "a.attgenerated, co.collname, col_description(a.attrelid, a.attnum) "
+                       "a.attgenerated, co.collname, col_description(a.attrelid, a.attnum), "
+                       // Enum labels in their order, as a JSON array (NULL for other types).
+                       "(SELECT json_agg(e.enumlabel ORDER BY e.enumsortorder) "
+                       "FROM pg_catalog.pg_enum e WHERE e.enumtypid = a.atttypid) "
                        "FROM pg_catalog.pg_attribute a "
                        "LEFT JOIN pg_catalog.pg_attrdef d "
                        "ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
@@ -499,6 +504,11 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
         c.autoIncrement = !identity.isEmpty() || c.defaultExpr.startsWith(u"nextval(");
         c.collation = text(r.at(7));
         c.comment = text(r.at(8));
+        if (!r.at(9).isNull()) {
+            const QJsonArray labels = QJsonDocument::fromJson(text(r.at(9)).toUtf8()).array();
+            for (const auto &label : labels)
+                c.enumValues << label.toString();
+        }
         t.columns.append(c);
     }
     if (t.kind == kind::View)
