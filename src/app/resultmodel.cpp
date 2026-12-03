@@ -634,6 +634,118 @@ QString ResultModel::nowText(int column) const
     }
 }
 
+QVariantMap ResultModel::cellState(int row, int column) const
+{
+    const int src = source(column);
+    if (src < 0 || row < 0 || row >= rowCount())
+        return {};
+    const Value &v = value(row, column);
+    const ColumnInfo &c = m_columns.at(src);
+    QString language;
+    if (c.kind == ValueKind::Json)
+        language = u"json"_s;
+    else if (c.nativeType.compare(u"xml", Qt::CaseInsensitive) == 0)
+        language = u"xml"_s;
+    return {{u"truncated"_s, v.isTruncated()},
+            {u"fullSize"_s, v.fullSize()},
+            {u"editable"_s, sourceEditable(row, src)},
+            {u"nullable"_s, sourceNullable(src)},
+            {u"language"_s, language},
+            {u"type"_s, c.nativeType}};
+}
+
+QString ResultModel::reformatJson(const QString &text, bool compact)
+{
+    QJsonParseError error{};
+    QJsonDocument::fromJson((u"["_s + text + u"]"_s).toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || text.trimmed().isEmpty())
+        return text;
+    // A token walk rather than QJsonDocument, which would sort object keys.
+    QString out;
+    out.reserve(text.size() * 2);
+    int depth = 0;
+    bool inString = false;
+    const auto newline = [&out, &depth] {
+        out += u'\n';
+        out += QString(static_cast<qsizetype>(depth) * 2, u' ');
+    };
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (inString) {
+            out += ch;
+            if (ch == u'\\' && i + 1 < text.size())
+                out += text.at(++i);
+            else if (ch == u'"')
+                inString = false;
+            continue;
+        }
+        if (ch.isSpace())
+            continue;
+        switch (ch.unicode()) {
+        case u'"':
+            inString = true;
+            out += ch;
+            break;
+        case u'{':
+        case u'[': {
+            out += ch;
+            // Empty {} / []: kept on one line.
+            qsizetype next = i + 1;
+            while (next < text.size() && text.at(next).isSpace())
+                ++next;
+            if (next < text.size() && (text.at(next) == u'}' || text.at(next) == u']')) {
+                out += text.at(next);
+                i = next;
+                break;
+            }
+            ++depth;
+            if (!compact)
+                newline();
+            break;
+        }
+        case u'}':
+        case u']':
+            --depth;
+            if (!compact)
+                newline();
+            out += ch;
+            break;
+        case u',':
+            out += ch;
+            if (!compact)
+                newline();
+            break;
+        case u':':
+            out += compact ? u":"_s : u": "_s;
+            break;
+        default:
+            out += ch;
+        }
+    }
+    return out;
+}
+
+QList<RowChange::Column> ResultModel::keyOf(int row) const
+{
+    QList<RowChange::Column> out;
+    if (row < 0 || row >= baseRows())
+        return out;
+    for (const int src : m_keyColumns) {
+        const ColumnInfo &c = m_columns.at(src);
+        out.append({c.tableColumn.isEmpty() ? c.name : c.tableColumn, originalValue(row, src)});
+    }
+    return out;
+}
+
+void ResultModel::setFullValue(int row, int column, const Value &value)
+{
+    const int src = source(column);
+    if (src < 0 || row < 0 || row >= baseRows())
+        return;
+    m_cells[(static_cast<qsizetype>(row) * m_columns.size()) + src] = value;
+    emit dataChanged(index(row, column), index(row, column));
+}
+
 void ResultModel::cycleBool(int row, int column)
 {
     const int src = source(column);

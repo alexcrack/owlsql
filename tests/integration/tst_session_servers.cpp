@@ -168,6 +168,12 @@ class TestSessionServers : public QObject
             exec(*conn,
                  u"INSERT INTO edit_t VALUES (1, 'one', 'sad', NULL), "
                  u"(2, 'two', NULL, NULL), (3, 'three', 'happy', NULL)"_s);
+            // A value larger than the grid preview (M2.1b-2).
+            exec(*conn,
+                 driver->id() == u"postgres"
+                     ? u"CREATE TABLE big_t (id INTEGER PRIMARY KEY, body TEXT)"_s
+                     : u"CREATE TABLE big_t (id INTEGER PRIMARY KEY, body MEDIUMTEXT)"_s);
+            exec(*conn, u"INSERT INTO big_t VALUES (1, '%1')"_s.arg(QString(70000, u'z')));
         }
 
         QTemporaryDir dir;
@@ -304,6 +310,23 @@ class TestSessionServers : public QObject
             QCOMPARE(rowsOf(*other, u"SELECT label FROM edit_t ORDER BY id"_s),
                      (QStringList{u"same"_s, u"two"_s}));
             editor.discardChanges();
+        }
+
+        // A value cut short for the grid, fetched whole by key (M2.1b-2).
+        {
+            const QModelIndex bigTable = childNamed(model, tables, u"big_t"_s);
+            QVERIFY(bigTable.isValid());
+            TableBrowser big(&manager);
+            big.setSessionId(info.id);
+            big.setPath(model.pathOf(bigTable).toVariant());
+            QVERIFY(QTest::qWaitFor([&] { return !big.isLoading(); }, 15000));
+            QTRY_VERIFY_WITH_TIMEOUT(big.model()->isEditable(), 15000);
+            QVERIFY(big.model()->cellState(0, 1).value(u"truncated"_s).toBool());
+            QSignalSpy loaded(&big, &TableBrowser::fullValueLoaded);
+            QVERIFY(big.loadFullValue(0, 1));
+            QVERIFY(loaded.wait(15000));
+            QCOMPARE(big.model()->editText(0, 1).size(), 70000);
+            QVERIFY(big.model()->isCellEditable(0, 1));
         }
 
         // A query tab's statements on its own connection (M1.12a); errors carry their place.

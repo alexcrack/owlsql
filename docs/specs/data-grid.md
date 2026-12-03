@@ -181,7 +181,17 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 > quoting) from the selection's top-left, or fills every selected cell with a single value;
 > empty values are NULL where allowed, nothing is pasted past the last row, and values a cell
 > can't take are skipped and counted. Cell menu: Paste, Set to Now. Not yet: Set DEFAULT, the
-> popups (large text, JSON, BLOB), the FK picker, time pickers.
+> BLOB editor, the JSON constructor, the FK picker, time pickers.
+>
+> **Implemented (M2.1b-2, decision 206):** Ctrl+Enter (grid or cell editor) or the cell menu's
+> *Open in Editor… / View Value…* opens the value in a popup: wrap toggle, line and character
+> counts, input checks as in the cell editor, NULL, Copy; Ctrl+Enter stages, Esc cancels.
+> JSON and XML are coloured with the SQL editor's palette (KSyntaxHighlighting); JSON opens
+> formatted (keys in their order) with Format / Compact, and reformatting alone stages nothing.
+> Read-only cells (query results, views, keyless tables) open read-only. A value cut short for
+> the grid (§6.3 of the driver API) is fetched whole by the row key when its editor opens (F2,
+> Ctrl+Enter) and is editable from then on; without a key the preview is shown read-only with
+> its full size.
 
 ---
 

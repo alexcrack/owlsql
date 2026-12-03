@@ -112,8 +112,10 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   preview SQL, apply in one transaction (#34).
 - [x] 2.1b-1 Cell editors: booleans, enum / set pickers, dates with a calendar, input checks,
   paste (#35).
-- [ ] 2.1b-2 Binary editor (hex, image preview, load / save file); large text and JSON popups
-  (code / constructor); editing values cut short for display.
+- [x] 2.1b-2 Value editor popup (Ctrl+Enter): large text, JSON / XML coloured, JSON format /
+  compact; values cut short for the grid fetched whole by key and editable (#36).
+- [ ] 2.1b-3 JSON tree-style constructor mode (decision 022).
+- [ ] 2.1b-4 Binary editor (hex, image preview, text view, load / save file).
 - [ ] 2.1c Editing query results (columns mapped to a base table with its row key).
 - [ ] FK jump + lookup picker.
 - [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.

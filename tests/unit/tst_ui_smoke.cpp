@@ -258,12 +258,13 @@ private slots:
                       u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s,
                       u"CREATE TABLE product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                       u"price NUMERIC, weight REAL, in_stock BOOLEAN, added DATE, note TEXT, "
-                      u"image BLOB)"_s})
+                      u"image BLOB, spec JSON)"_s})
                     QVERIFY2(q.exec(sql), qPrintable(sql));
                 for (int i = 1; i <= 40; ++i) {
                     QVERIFY(q.exec(
                         u"INSERT INTO product VALUES (%1, 'Product %1', %2, %3, %4, "
-                        u"'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011')"_s.arg(i)
+                        u"'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011', "
+                        u"'{\"color\":\"red\",\"sizes\":[1,2,3],\"tags\":{\"new\":true}}')"_s.arg(i)
                             .arg(i * 3.25)
                             .arg(i * 0.1)
                             .arg(i % 2)
@@ -433,6 +434,34 @@ private slots:
         QTRY_VERIFY(!calendar->property("visible").toBool());
         QCOMPARE(rows->index(3, 5).data().toString(), u"2026-07-04"_s);
         QCOMPARE(rows->changeCount(), 2);
+        browser->discardChanges();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // The value editor (M2.1b-2): JSON formatted and coloured; long text edited and staged.
+        QObject *valueEditor = popup(u"valueEditor"_s);
+        QVERIFY(valueEditor);
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 8),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(valueEditor->property("opened").toBool());
+        auto *valueArea = valueEditor->findChild<QQuickItem *>(u"valueArea"_s);
+        QVERIFY(valueArea);
+        QVERIFY(valueArea->property("text").toString().startsWith(u"{\n  \"color\": \"red\""_s));
+        QTest::qWait(250);
+        saveShot(window, u"value-editor-json-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept")); // unchanged: nothing staged
+        QTRY_VERIFY(!valueEditor->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 0);
+
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 6),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(valueEditor->property("opened").toBool());
+        valueArea->setProperty("text", u"First line\nSecond line\n\nA longer third paragraph."_s);
+        QTest::qWait(250);
+        saveShot(window, u"value-editor-text-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept"));
+        QTRY_VERIFY(!valueEditor->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 1);
+        QCOMPARE(rows->editText(0, 6), u"First line\nSecond line\n\nA longer third paragraph."_s);
         browser->discardChanges();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 

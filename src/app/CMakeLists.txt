@@ -11,6 +11,7 @@ qt_add_qml_module(owlsql_app
         appcontext.h appcontext.cpp
         appdatabase.h appdatabase.cpp
         bufferstore.h bufferstore.cpp
+        codehighlighter.h codehighlighter.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
         editorcontroller.h editorcontroller.cpp
