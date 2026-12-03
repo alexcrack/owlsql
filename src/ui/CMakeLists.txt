@@ -23,6 +23,7 @@ qt_add_qml_module(owlsql_ui
         qml/ConfirmDialog.qml
         qml/ConnectionField.qml
         qml/DataGrid.qml
+        qml/JsonConstructor.qml
         qml/ImportDialog.qml
         qml/NameDialog.qml
         qml/ObjectTab.qml
