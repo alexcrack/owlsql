@@ -667,7 +667,7 @@ QString ResultModel::reformatJson(const QString &text, bool compact)
     bool inString = false;
     const auto newline = [&out, &depth] {
         out += u'\n';
-        out += QString(depth * 2, u' ');
+        out += QString(static_cast<qsizetype>(depth) * 2, u' ');
     };
     for (qsizetype i = 0; i < text.size(); ++i) {
         const QChar ch = text.at(i);
