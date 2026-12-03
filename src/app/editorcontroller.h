@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QQmlEngine>
 #include <QQuickTextDocument>
+#include <QTextCursor>
 #include <QTimer>
 
 #include <memory>
@@ -35,6 +36,14 @@ class EditorController : public QObject
     Q_PROPERTY(int statementStart READ statementStart NOTIFY currentStatementChanged FINAL)
     Q_PROPERTY(int statementEnd READ statementEnd NOTIFY currentStatementChanged FINAL)
     Q_PROPERTY(int statementCount READ statementCount NOTIFY statementsChanged FINAL)
+    // A server error marked in the document (sql-editor.md §6, decision 096): the underlined
+    // range [errorStart, errorEnd) (-1 without a position), the gutter line and the message.
+    // Edits elsewhere move it; editing its statement clears it.
+    Q_PROPERTY(bool hasError READ hasError NOTIFY errorChanged FINAL)
+    Q_PROPERTY(int errorStart READ errorStart NOTIFY errorChanged FINAL)
+    Q_PROPERTY(int errorEnd READ errorEnd NOTIFY errorChanged FINAL)
+    Q_PROPERTY(int errorLine READ errorLine NOTIFY errorChanged FINAL)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged FINAL)
 
 public:
     explicit EditorController(QObject *parent = nullptr);
@@ -54,6 +63,16 @@ public:
         return m_current.start >= 0 ? int(m_current.start + m_current.length) : -1;
     }
     int statementCount() const;
+    bool hasError() const { return !m_errorMessage.isEmpty(); }
+    int errorStart() const;
+    int errorEnd() const;
+    int errorLine() const;
+    QString errorMessage() const { return m_errorMessage; }
+
+    // Marks the statement [statementStart, statementEnd) as failed at `position` (-1: no place).
+    Q_INVOKABLE void markError(int position, int statementStart, int statementEnd,
+                               const QString &message);
+    Q_INVOKABLE void clearError();
 
     // For tests and other owners: the document and dialect without QML.
     void setDocument(QTextDocument *document);
@@ -77,9 +96,11 @@ signals:
     void cursorPositionChanged();
     void currentStatementChanged();
     void statementsChanged();
+    void errorChanged();
 
 private:
     void contentsChanged();
+    void contentsChange(int position, int removed, int added);
     void reindex(); // splits now when stale (before a run)
     void reindexInBackground(); // after edits: off the main thread
     void applyIndex(const QString &text, const QList<StatementSpan> &spans, int revision);
@@ -89,6 +110,10 @@ private:
     QPointer<QQuickTextDocument> m_textDocument;
     QPointer<QTextDocument> m_document;
     QMetaObject::Connection m_connection;
+    QMetaObject::Connection m_changeConnection;
+    QTextCursor m_errorStatement; // its selection follows edits
+    QTextCursor m_errorRange;
+    QString m_errorMessage;
     std::unique_ptr<EditorHighlighter> m_highlighter;
     QString m_driverId;
     const IDialect *m_dialect = nullptr; // set directly (tests)

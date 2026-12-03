@@ -671,3 +671,26 @@ QVariantMap SessionManager::info(const QString &sessionId) const
 }
 
 } // namespace owl::app
+
+namespace owl::app {
+
+const IDialect *SessionManager::dialectOf(const QString &sessionId) const
+{
+    if (const Session *s = session(sessionId))
+        return &s->driver()->dialect();
+    if (!m_store)
+        return nullptr;
+    const std::optional<SessionInfo> info = m_store->session(sessionId);
+    const IDriver *driver = info ? driverFor(info->driverId) : nullptr;
+    return driver ? &driver->dialect() : nullptr;
+}
+
+SafetyLevel SessionManager::safetyLevelOf(const QString &sessionId) const
+{
+    if (const Session *s = session(sessionId))
+        return s->info().safetyLevel;
+    const std::optional<SessionInfo> info = m_store ? m_store->session(sessionId) : std::nullopt;
+    return info ? info->safetyLevel : SafetyLevel::Dev;
+}
+
+} // namespace owl::app

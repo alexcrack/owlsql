@@ -71,9 +71,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   own connection; TextArea editor with `EditorHighlighter` (decisions 129–131), line numbers,
   statement index and tint, run keys (current / all / selection, cancel), the last result in the
   grid with Fetch more (decisions 186–190). — #23
-- [ ] **1.12b SQL editor: results and guards** — result tabs (one per statement), Messages, error
-  positions marked in the editor, placeholder prompt, safety guards, Copy as… for query results.
-  _needs: 1.12a_
+- [x] **1.12b SQL editor: results and guards** — result tabs (one per statement), Messages, error
+  positions marked in the editor, placeholder prompt, safety guards, Copy as… for query results
+  (decisions 191–195). — #24
 - [ ] **1.13 Log + history** — Log panel (all statements, filters), `history.db` with FTS5 search
   and retention. _needs: 1.4_
 - [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;

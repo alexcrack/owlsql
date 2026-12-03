@@ -55,7 +55,8 @@ SQLite driver — this is OwlSql's own local storage, not a user-database driver
 > **M1.9a:** `0002_sessions.sql` adds `folder` and `session` (+ index on folder/position), used by
 > `SessionStore` (decision 168). `params` holds `toJson(ConnectionParams)` without the password.
 > **M1.12a:** `0003_buffers.sql` adds `buffer`, used by `BufferStore` for query tabs (decision 187);
-> `file_path`, `schema`, `scroll_y` and `param_values` are not used yet.
+> `file_path`, `schema` and `scroll_y` are not used yet; `param_values` keeps placeholder values
+> since M1.12b (decision 193).
 
 ```sql
 CREATE TABLE folder (

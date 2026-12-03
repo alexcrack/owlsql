@@ -7,10 +7,11 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// A query tab (roadmap 1.12a, specs/sql-editor.md): the SQL editor over an autosaved buffer
-// (decision 087) and, below it, the rows of the last statement that returned some, with a status
-// line. Statements run on the tab's own connection (decision 043), one after another; a failed
-// one stops the run and puts the cursor where the server says the error is.
+// A query tab (roadmap 1.12, specs/sql-editor.md): the SQL editor over an autosaved buffer
+// (decision 087) and, below it, one result tab per statement that returned rows plus Messages.
+// Statements run on the tab's own connection (decision 043), one after another. Before a run
+// the tab asks for placeholder values and has risky statements confirmed (driver-api.md §6.4,
+// §9); a failed statement is marked in the editor where the server says the error is.
 Rectangle {
     id: root
 
@@ -21,11 +22,41 @@ Rectangle {
     property string sessionState: Sessions.state(sessionId)
     readonly property bool connected: sessionState === "connected"
     property var pendingRun: null // statements waiting for the session to connect
+    property var pendingAsk: null // statements waiting in the parameter or guard dialog
+    // The entries of runner.results with rows, one result tab each; the tab after them is
+    // Messages.
+    property var resultTabs: []
+    readonly property int shownResult: resultBar.currentIndex < resultTabs.length ? (
+                                                                                        resultTabs[resultBar.currentIndex]
+                                                                                        ?? -1) : -1
 
+    // Run flow: placeholder values → safety guard → connect → run.
     function run(scope: string) {
         const statements = editor.statements(scope);
-        if (statements.length === 0 || runner.running)
+        if (statements.length === 0 || runner.running || pendingAsk !== null)
             return;
+        const placeholders = runner.placeholders(statements);
+        if (placeholders.length > 0) {
+            pendingAsk = statements;
+            paramsDialog.ask(placeholders, rememberedValues());
+            return;
+        }
+        guard(statements);
+    }
+
+    function guard(statements: var) {
+        const review = runner.review(statements);
+        if (review.confirm) {
+            pendingAsk = statements;
+            guardDialog.ask(review, session.name ?? "");
+            return;
+        }
+        start(statements);
+    }
+
+    function start(statements: var) {
+        pendingAsk = null;
+        editor.clearError();
         if (!connected) {
             pendingRun = statements;
             Sessions.open(sessionId);
@@ -37,6 +68,46 @@ Rectangle {
     function cancel() {
         pendingRun = null;
         runner.cancel();
+    }
+
+    // Placeholder values are kept with the buffer (app-store.md §7) for the next run.
+    function rememberedValues(): var {
+        try {
+            return JSON.parse(Buffers.load(bufferId).paramValues || "{}");
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function rememberValues(values: var) {
+        const all = rememberedValues();
+        for (const key in values) {
+            if (!key.startsWith("?") || !key.includes("."))
+                all[key] = values[key]; // bare `?`s are positional: not worth keeping
+        }
+        Buffers.save(bufferId, {
+                         paramValues: JSON.stringify(all)
+                     });
+    }
+
+    function updateResultTabs() {
+        const tabs = [];
+        runner.results.forEach((r, i) => {
+            if (r.hasRows)
+                tabs.push(i);
+        });
+        if (tabs.join() !== resultTabs.join())
+            resultTabs = tabs;
+    }
+
+    function showMessages() {
+        resultBar.setCurrentIndex(resultTabs.length);
+    }
+
+    function showEntry(index: int) {
+        const entry = runner.results[index];
+        if (entry)
+            editor.goTo(entry.start);
     }
 
     function release() {
@@ -70,8 +141,8 @@ Rectangle {
         if (failed)
             return failed.state === "cancelled" ? qsTr("Cancelled") : failed.error;
         const ms = results.reduce((sum, r) => sum + r.ms, 0);
-        const shown = runner.shownResult >= 0 ? results[runner.shownResult] : null;
-        let text = shown ? qsTr("%n row(s)", "", shown.rows) + (runner.hasMore ? "+" : "") : "";
+        const shown = root.shownResult >= 0 ? results[root.shownResult] : null;
+        let text = shown ? qsTr("%n row(s)", "", shown.rows) + (shown.complete ? "" : "+") : "";
         const affected = results.reduce((sum, r) => sum + Math.max(0, r.affected), 0);
         if (!shown && results.some(r => r.affected >= 0))
             text = qsTr("%n row(s) affected", "", affected);
@@ -80,6 +151,39 @@ Rectangle {
         if (text === "")
             text = qsTr("Done");
         return text + " · " + qsTr("%1 ms").arg(ms);
+    }
+
+    function stateIcon(state: string): string {
+        switch (state) {
+        case "done":
+            return "circle-check";
+        case "failed":
+            return "alert-circle";
+        case "running":
+            return "player-play";
+        default:
+            return "minus";
+        }
+    }
+
+    // What came of one statement, for Messages.
+    function outcome(entry: var): string {
+        switch (entry.state) {
+        case "queued":
+            return qsTr("Queued");
+        case "running":
+            return qsTr("Running…");
+        case "skipped":
+            return qsTr("Skipped");
+        case "cancelled":
+            return qsTr("Cancelled");
+        case "failed":
+            return entry.error;
+        }
+        let text = entry.hasRows ? qsTr("%n row(s)", "", entry.rows) + (entry.complete ? "" : "+") :
+                                   entry.affected >= 0 ? qsTr("%n row(s) affected", "",
+                                                              entry.affected) : qsTr("Done");
+        return text + " · " + qsTr("%1 ms").arg(entry.ms);
     }
 
     color: Theme.color.bgCanvas
@@ -104,11 +208,42 @@ Rectangle {
         tabId: root.bufferId
         stopOnError: Settings.value("editor.stopOnError")
 
+        onResultsChanged: root.updateResultTabs()
         onFinished: {
+            root.updateResultTabs();
             const failed = results.find(r => r.state === "failed");
-            if (failed && failed.errorPosition >= 0)
-                editor.goTo(failed.errorPosition);
+            if (failed) {
+                editor.markError(failed.errorPosition, failed.start, failed.start
+                                 + failed.sql.length, failed.error);
+                editor.goTo(failed.errorPosition >= 0 ? failed.errorPosition : failed.start);
+                root.showMessages();
+            } else if (lastResult >= 0) {
+                resultBar.setCurrentIndex(root.resultTabs.indexOf(lastResult));
+            } else {
+                root.showMessages();
+            }
         }
+    }
+
+    ParamsDialog {
+        id: paramsDialog
+
+        objectName: "paramsDialog"
+        onConfirmed: values => {
+            root.rememberValues(values);
+            const statements = runner.bind(root.pendingAsk, values);
+            root.pendingAsk = null;
+            root.guard(statements);
+        }
+        onRejected: root.pendingAsk = null
+    }
+
+    RunGuardDialog {
+        id: guardDialog
+
+        objectName: "runGuardDialog"
+        onConfirmed: root.start(root.pendingAsk)
+        onRejected: root.pendingAsk = null
     }
 
     Connections {
@@ -225,7 +360,7 @@ Rectangle {
                 SplitView.minimumHeight: Theme.size.toolbar * 2
                 spacing: 0
 
-                // The run's outcome.
+                // Result tabs, Messages and the run's outcome.
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.size.toolbar
@@ -239,9 +374,33 @@ Rectangle {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.space.m
+                        anchors.leftMargin: Theme.space.s
                         anchors.rightMargin: Theme.space.s
                         spacing: Theme.space.s
+
+                        TabBar {
+                            id: resultBar
+
+                            objectName: "resultTabs"
+                            visible: runner.results.length > 0
+                            Layout.maximumWidth: parent.width / 2
+
+                            Repeater {
+                                model: root.resultTabs.length + 1
+
+                                delegate: TabButton {
+                                    required property int index
+
+                                    width: implicitWidth
+                                    text: index < root.resultTabs.length ? (root.resultTabs.length
+                                                                            > 1 ? qsTr(
+                                                                                      "Result %1").arg(
+                                                                                      index + 1) :
+                                                                                  qsTr("Result")) :
+                                                                           qsTr("Messages")
+                                }
+                            }
+                        }
 
                         BusyIndicator {
                             visible: runner.running
@@ -269,7 +428,8 @@ Rectangle {
                         }
 
                         Button {
-                            visible: runner.hasMore
+                            visible: runner.hasMore && root.shownResult === runner.results.length
+                                     - 1
                             text: qsTr("Fetch more")
                             small: true
                             variant: "ghost"
@@ -277,10 +437,13 @@ Rectangle {
                         }
 
                         Label {
-                            visible: grid.visible && grid.stats.count > 1
-                            text: grid.stats.numeric ? qsTr("Sel %1 · Σ %2").arg(
-                                                           grid.stats.count).arg(grid.stats.sum) :
-                                                       qsTr("Sel %1").arg(grid.stats.count)
+                            readonly property var stats: (gridLoader.item as DataGrid)?.stats
+                                                         ?? null
+
+                            visible: stats !== null && stats.count > 1
+                            text: !stats ? "" : stats.numeric ? qsTr("Sel %1 · Σ %2").arg(
+                                                                    stats.count).arg(stats.sum) :
+                                                                qsTr("Sel %1").arg(stats.count)
                             font: Theme.font.uiSmall
                             color: Theme.color.textSecondary
                         }
@@ -291,30 +454,100 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    DataGrid {
-                        id: grid
+                    Loader {
+                        id: gridLoader
 
                         anchors.fill: parent
-                        model: runner.model
-                        visible: runner.model.columnCount > 0
+                        active: root.shownResult >= 0 && runner.resultModel(root.shownResult)
+                                !== null
+                        sourceComponent: DataGrid {
+                            objectName: "queryGrid"
+                            model: runner.resultModel(root.shownResult)
+                            copier: (indexes, format) => runner.copyAs(model, indexes, format)
+                        }
+                    }
+
+                    // Messages: every statement of the run, what came of it and what the server
+                    // said; a click puts the cursor on the statement.
+                    ListView {
+                        id: messages
+
+                        objectName: "runMessages"
+                        anchors.fill: parent
+                        visible: root.shownResult < 0 && runner.results.length > 0
+                        clip: true
+                        model: runner.results
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+
+                        delegate: ItemDelegate {
+                            id: message
+
+                            required property var modelData
+                            required property int index
+
+                            width: ListView.view.width
+                            onClicked: root.showEntry(index)
+
+                            contentItem: RowLayout {
+                                spacing: Theme.space.s
+
+                                OwlIcon {
+                                    Layout.alignment: Qt.AlignTop
+                                    name: root.stateIcon(message.modelData.state)
+                                    size: Theme.size.iconSmall
+                                    color: message.modelData.state === "failed"
+                                           ? Theme.color.danger : message.modelData.state
+                                             === "done" ? Theme.color.success :
+                                                          Theme.color.textMuted
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space.xxs
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: message.modelData.sql.split("\n")[0]
+                                        font: Theme.font.code
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: root.outcome(message.modelData)
+                                        font: Theme.font.uiSmall
+                                        color: message.modelData.state === "failed"
+                                               ? Theme.color.danger : Theme.color.textSecondary
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Repeater {
+                                        model: message.modelData.messages
+
+                                        delegate: Label {
+                                            required property var modelData
+
+                                            Layout.fillWidth: true
+                                            text: modelData.severity + ": " + modelData.text
+                                            font: Theme.font.uiSmall
+                                            color: Theme.color.textMuted
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     EmptyState {
-                        readonly property var failed: runner.results.find(r => r.state === "failed")
-
                         anchors.fill: parent
-                        visible: !grid.visible && !runner.running
-                        iconName: failed ? "alert-circle" : runner.results.length === 0
-                                           ? "player-play" : "circle-check"
-                        title: failed ? qsTr("The statement failed") : runner.results.length === 0
-                                        ? qsTr("Run a statement") : qsTr("No rows returned")
-                        text: failed ? failed.error : runner.results.length === 0 ? qsTr(
-                                                                                        "%1 runs the statement at the cursor, %2 runs them all.").arg(
-                                                                                        Commands.shortcutText(
-                                                                                            "query.runStatement")).arg(
-                                                                                        Commands.shortcutText(
-                                                                                            "query.runAll")) :
-                                                                                    ""
+                        visible: runner.results.length === 0 && !runner.running
+                        iconName: "player-play"
+                        title: qsTr("Run a statement")
+                        text: qsTr("%1 runs the statement at the cursor, %2 runs them all.").arg(
+                                  Commands.shortcutText("query.runStatement")).arg(
+                                  Commands.shortcutText("query.runAll"))
                     }
                 }
             }

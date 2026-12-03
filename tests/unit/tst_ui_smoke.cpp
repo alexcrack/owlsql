@@ -3,6 +3,7 @@
 // Set OWL_SCREENSHOT_DIR to also save <window>-<theme>.png screenshots there.
 #include "appcontext.h"
 #include "commandregistry.h"
+#include "editorcontroller.h"
 #include "iconprovider.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
@@ -395,7 +396,50 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
         QTRY_VERIFY(summary->property("text").toString().contains(u"missing_table"_s));
         QTest::qWait(150);
+        auto *editorController = findItem(queryTab, u"sqlEditor"_s)
+                                     ->property("controller")
+                                     .value<owl::app::EditorController *>();
+        QVERIFY(editorController);
+        QTRY_VERIFY(editorController->hasError());
+        QTRY_VERIFY(findItem(queryTab, u"runMessages"_s)->isVisible());
+        QTest::qWait(150);
         saveShot(window, u"query-tab-error-"_s + theme);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // A placeholder asks for its value; two statements with rows give two result tabs.
+        area->setProperty("text",
+                          u"SELECT id, name FROM product WHERE id <= :max;\n\n"
+                          u"SELECT count(*) AS n FROM product;\n"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        auto *paramsDialog = queryTab->findChild<QObject *>(u"paramsDialog"_s);
+        QVERIFY(paramsDialog);
+        QTRY_VERIFY(paramsDialog->property("opened").toBool());
+        QTRY_VERIFY(findItem(window->contentItem(), u"paramValue"_s));
+        findItem(window->contentItem(), u"paramValue"_s)->setProperty("text", u"3"_s);
+        QTest::qWait(250);
+        saveShot(window, u"query-tab-params-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(paramsDialog, "accept"));
+        QTRY_COMPARE(queryTab->property("resultTabs").toList().size(), 2);
+        QTRY_VERIFY(!editorController->hasError());
+        QTRY_COMPARE(queryRows(), 1); // the last result: count(*)
+        QQuickItem *resultTabs = findItem(queryTab, u"resultTabs"_s);
+        QVERIFY(resultTabs);
+        QVERIFY(QMetaObject::invokeMethod(resultTabs, "setCurrentIndex", Q_ARG(int, 0)));
+        QTRY_COMPARE(queryRows(), 3);
+        QTest::qWait(150);
+        saveShot(window, u"query-tab-results-"_s + theme);
+
+        // An unbounded write asks first; cancelled, nothing runs.
+        area->setProperty("text", u"DELETE FROM product;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        auto *guardDialog = queryTab->findChild<QObject *>(u"runGuardDialog"_s);
+        QVERIFY(guardDialog);
+        QTRY_VERIFY(guardDialog->property("opened").toBool());
+        QTest::qWait(250);
+        saveShot(window, u"query-tab-guard-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(guardDialog, "reject"));
+        QTRY_VERIFY(!guardDialog->property("visible").toBool());
+        QCOMPARE(queryTab->property("resultTabs").toList().size(), 2);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
         QVERIFY(
             QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 2), Q_ARG(QVariant, true)));

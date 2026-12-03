@@ -71,8 +71,8 @@ QVariantMap BufferStore::load(const QString &id) const
     if (!m_db.isValid() || !m_db.isOpen())
         return m_memory.value(id);
     QSqlQuery q(m_db);
-    q.prepare(
-        u"SELECT title, content, session_id, database, cursor_pos FROM buffer WHERE id = ?"_s);
+    q.prepare(u"SELECT title, content, session_id, database, cursor_pos, param_values "
+              u"FROM buffer WHERE id = ?"_s);
     q.addBindValue(id);
     if (!q.exec() || !q.next())
         return {};
@@ -81,16 +81,16 @@ QVariantMap BufferStore::load(const QString &id) const
             {u"content"_s, q.value(1).toString()},
             {u"sessionId"_s, q.value(2).toString()},
             {u"database"_s, q.value(3).toString()},
-            {u"cursorPos"_s, q.value(4).toInt()}};
+            {u"cursorPos"_s, q.value(4).toInt()},
+            {u"paramValues"_s, q.value(5).toString()}};
 }
 
 bool BufferStore::save(const QString &id, const QVariantMap &fields)
 {
-    static const QHash<QString, QString> columns{{u"content"_s, u"content"_s},
-                                                 {u"title"_s, u"title"_s},
-                                                 {u"sessionId"_s, u"session_id"_s},
-                                                 {u"database"_s, u"database"_s},
-                                                 {u"cursorPos"_s, u"cursor_pos"_s}};
+    static const QHash<QString, QString> columns{
+        {u"content"_s, u"content"_s},      {u"title"_s, u"title"_s},
+        {u"sessionId"_s, u"session_id"_s}, {u"database"_s, u"database"_s},
+        {u"cursorPos"_s, u"cursor_pos"_s}, {u"paramValues"_s, u"param_values"_s}};
     if (!m_db.isValid() || !m_db.isOpen()) {
         auto it = m_memory.find(id);
         if (it == m_memory.end())

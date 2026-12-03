@@ -29,9 +29,10 @@ public:
 
     // A new empty buffer; returns its id.
     Q_INVOKABLE QString create(const QString &sessionId, const QString &title);
-    // { id, title, content, sessionId, database, cursorPos }; empty when it doesn't exist.
+    // { id, title, content, sessionId, database, cursorPos, paramValues (JSON text) }; empty
+    // when it doesn't exist.
     Q_INVOKABLE QVariantMap load(const QString &id) const;
-    // Updates the given fields: content, title, sessionId, database, cursorPos.
+    // Updates the given fields: content, title, sessionId, database, cursorPos, paramValues.
     Q_INVOKABLE bool save(const QString &id, const QVariantMap &fields);
     Q_INVOKABLE void remove(const QString &id);
     // "Query N" with the lowest N no buffer uses.

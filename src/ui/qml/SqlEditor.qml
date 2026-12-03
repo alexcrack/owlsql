@@ -39,6 +39,15 @@ Item {
         area.forceActiveFocus();
     }
 
+    // A server error (sql-editor.md §6): underlined at `position` (-1: the gutter only).
+    function markError(position: int, statementStart: int, statementEnd: int, message: string) {
+        editorController.markError(position, statementStart, statementEnd, message);
+    }
+
+    function clearError() {
+        editorController.clearError();
+    }
+
     EditorController {
         id: editorController
 
@@ -96,13 +105,22 @@ Item {
                 visible: line < area.lineCount
 
                 OwlIcon {
+                    readonly property bool error: lineNumber.line === editorController.errorLine
+
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.space.xs
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: lineNumber.line === gutter.statementLine
-                    name: "player-play"
+                    visible: error || lineNumber.line === gutter.statementLine
+                    name: error ? "alert-circle" : "player-play"
                     size: Theme.size.iconSmall
-                    color: Theme.color.accentText
+                    color: error ? Theme.color.danger : Theme.color.accentText
+
+                    ToolTip.visible: error && gutterHover.hovered
+                    ToolTip.text: editorController.errorMessage
+
+                    HoverHandler {
+                        id: gutterHover
+                    }
                 }
 
                 Text {
@@ -157,6 +175,49 @@ Item {
             height: last.y + last.height - first.y
             color: Theme.color.accentSubtle
             opacity: 0.5
+        }
+
+        // The server error's place: a red underline with the message on hover.
+        Item {
+            id: errorMark
+
+            readonly property rect first: editorController.errorStart >= 0 && area.length >= 0
+                                          ? area.positionToRectangle(editorController.errorStart) :
+                                            Qt.rect(0, 0, 0, 0)
+            readonly property rect last: editorController.errorEnd >= 0 && area.length >= 0 ? area.positionToRectangle(
+                                                                                                  editorController.errorEnd) :
+                                                                                              Qt.rect(0,
+                                                                                                      0, 0, 0)
+
+            objectName: "errorMark"
+            visible: editorController.errorStart >= 0
+            x: first.x
+            y: first.y
+            z: 1
+            width: Math.max(metrics.averageCharacterWidth, last.y === first.y ? last.x - first.x :
+                                                                                metrics.averageCharacterWidth
+                                                                                * 4)
+            height: first.height
+
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.color.dangerSubtle
+                opacity: 0.6
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 2
+                color: Theme.color.danger
+            }
+
+            ToolTip.visible: errorHover.hovered
+            ToolTip.text: editorController.errorMessage
+
+            HoverHandler {
+                id: errorHover
+            }
         }
 
         T.TextArea.flickable: T.TextArea {

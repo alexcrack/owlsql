@@ -435,7 +435,7 @@ the `meta` worker. Values without a PK origin cannot be re-fetched → the edito
 ### 6.4 Placeholders
 
 Before running, the app asks `dialect.placeholders()`. If any, a dialog prompts for values
-(remembered per query text hash) and the statement runs with bound `params`
+(remembered with the query buffer, decision 193) and the statement runs with bound `params`
 (real prepared/extended-protocol execution, never string interpolation).
 
 ---
@@ -473,7 +473,8 @@ The Log panel shows **everything**, filterable by kind (decision 053).
 
 ## 9. Safety guards (prod sessions)
 
-Enforced by the app layer using `dialect.classify()` before a job is queued:
+Enforced by the app layer using `dialect.classify()` before a job is queued (`QueryRunner::review`,
+decision 194):
 - `Write` / `Ddl` → confirmation dialog on prod sessions.
 - `WriteUnbounded` → blocked on prod (explicit override in dialog), warning elsewhere.
 - Optional per-session **read-only** → `ExecOptions.readOnly` → driver sets
