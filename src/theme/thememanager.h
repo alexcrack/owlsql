@@ -26,6 +26,8 @@ class ThemeManager : public QObject
     Q_PROPERTY(QString editorTheme READ editorTheme NOTIFY themeChanged FINAL)
     Q_PROPERTY(
         bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY reduceMotionChanged FINAL)
+    // Percent (minZoom..maxZoom): scales fonts, sizes, spacing and radii from metrics.json.
+    Q_PROPERTY(int zoom READ zoom WRITE setZoom NOTIFY zoomChanged FINAL)
     Q_PROPERTY(owl::theme::ThemeColors *color READ color CONSTANT FINAL)
     Q_PROPERTY(owl::theme::ThemeFonts *font READ font CONSTANT FINAL)
     Q_PROPERTY(owl::theme::ThemeSizes *size READ size CONSTANT FINAL)
@@ -36,6 +38,10 @@ class ThemeManager : public QObject
 public:
     enum class Mode : quint8 { System, Light, Dark };
     Q_ENUM(Mode)
+
+    static constexpr int minZoom = 50;
+    static constexpr int maxZoom = 200;
+    static constexpr int zoomStep = 10;
 
     struct Paths
     {
@@ -63,6 +69,9 @@ public:
     QString editorTheme() const { return m_editorTheme; }
     bool reduceMotion() const { return m_motion->m_reduced; }
     void setReduceMotion(bool reduce);
+    int zoom() const { return m_zoom; }
+    // Clamped to minZoom..maxZoom.
+    void setZoom(int percent);
 
     ThemeColors *color() const { return m_colors; }
     ThemeFonts *font() const { return m_fonts; }
@@ -88,10 +97,12 @@ signals:
     void modeChanged();
     void themeChanged();
     void reduceMotionChanged();
+    void zoomChanged();
 
 private:
     void loadMetrics(const QString &path);
     void applyColors(bool dark);
+    void applyZoom();
     void updateEffectiveTheme();
     void error(const QString &message);
 
@@ -101,6 +112,12 @@ private:
     QString m_name;
     QString m_editorTheme;
     QStringList m_errors;
+    int m_zoom = 100;
+    // metrics.json values at 100%.
+    QHash<QString, int> m_basePixelSizes;
+    QHash<QString, int> m_baseSizes;
+    QHash<QString, int> m_baseSpace;
+    QHash<QString, int> m_baseRadius;
 
     ThemeColors *m_colors;
     ThemeFonts *m_fonts;

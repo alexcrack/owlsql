@@ -27,7 +27,8 @@ class ThemeManager;
     X(danger) X(dangerSubtle) X(warning) X(warningSubtle) X(success) X(successSubtle)              \
     X(info) X(infoSubtle)                                                                          \
     X(tagRed) X(tagOrange) X(tagAmber) X(tagGreen) X(tagTeal) X(tagBlue) X(tagViolet) X(tagPink)   \
-    X(gridNumber) X(gridDate) X(gridBoolean) X(gridJson) X(gridBinary)                             \
+    X(gridInteger) X(gridReal) X(gridText) X(gridBinary) X(gridDate) X(gridSpatial) X(gridBoolean)  \
+    X(gridJson) X(gridUuid) X(gridNetwork)                                                         \
     X(objectDatabase) X(objectSchema) X(objectTable) X(objectView) X(objectRoutine)                \
     X(objectSequence) X(objectType) X(objectExtension) X(objectEvent) X(objectColumn) X(objectKey) \
     X(objectIndex) X(objectTrigger) X(objectConstraint) X(objectQuery)                             \
@@ -103,11 +104,16 @@ class ThemeColors : public QObject
     Q_PROPERTY(QColor tagBlue READ tagBlue NOTIFY changed FINAL)
     Q_PROPERTY(QColor tagViolet READ tagViolet NOTIFY changed FINAL)
     Q_PROPERTY(QColor tagPink READ tagPink NOTIFY changed FINAL)
-    Q_PROPERTY(QColor gridNumber READ gridNumber NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridInteger READ gridInteger NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridReal READ gridReal NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridText READ gridText NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridBinary READ gridBinary NOTIFY changed FINAL)
     Q_PROPERTY(QColor gridDate READ gridDate NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridSpatial READ gridSpatial NOTIFY changed FINAL)
     Q_PROPERTY(QColor gridBoolean READ gridBoolean NOTIFY changed FINAL)
     Q_PROPERTY(QColor gridJson READ gridJson NOTIFY changed FINAL)
-    Q_PROPERTY(QColor gridBinary READ gridBinary NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridUuid READ gridUuid NOTIFY changed FINAL)
+    Q_PROPERTY(QColor gridNetwork READ gridNetwork NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectDatabase READ objectDatabase NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectSchema READ objectSchema NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectTable READ objectTable NOTIFY changed FINAL)

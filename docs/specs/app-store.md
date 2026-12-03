@@ -193,8 +193,9 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
 - Strict JSON (no comments). Only **non-default** values are written; defaults are compiled in
   (`Settings::schema()`), so the file stays small and readable.
 - Implemented keys: `theme.mode` (`system` | `light` | `dark`), `ui.reduceMotion` (M0),
-  `grid.pageSize`, `grid.colorByType`, `editor.stopOnError`, `history.retentionDays` (0 = keep
-  forever), `history.skipProd`. The example below shows the planned set.
+  `ui.zoom` (percent, 50–200), `grid.pageSize`, `grid.colorByType`, `grid.colors.dark` /
+  `grid.colors.light` (type family → colour, design-system §3.5), `editor.stopOnError`,
+  `history.retentionDays` (0 = keep forever), `history.skipProd`. The example below shows the planned set.
 - Schema-driven: each key has type, default, description, allowed values. The Settings UI and
   validation are generated from it; `Help → Open settings.json` opens the file in an OwlSql tab.
 - Unknown keys are kept and reported as warnings; invalid values fall back to defaults with a
