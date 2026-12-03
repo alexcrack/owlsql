@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -447,7 +448,7 @@ QModelIndex JsonTreeModel::indexOf(const Node *node) const
 QModelIndex JsonTreeModel::index(int row, int column, const QModelIndex &parent) const
 {
     const Node *p = parent.isValid() ? nodeOf(parent) : m_root.get();
-    if (!p || column != 0 || row < 0 || row >= static_cast<int>(p->children.size()))
+    if (!p || column != 0 || row < 0 || std::cmp_greater_equal(row, p->children.size()))
         return {};
     return createIndex(row, 0, p->children.at(static_cast<std::size_t>(row)).get());
 }
@@ -673,7 +674,7 @@ void JsonTreeModel::move(const QModelIndex &index, int delta)
     Node *parent = node->parent;
     const int from = index.row();
     const int to = from + delta;
-    if (to < 0 || to >= static_cast<int>(parent->children.size()))
+    if (to < 0 || std::cmp_greater_equal(to, parent->children.size()))
         return;
     const QModelIndex parentIndex = index.parent();
     // beginMoveRows wants the destination row as it is before the move.

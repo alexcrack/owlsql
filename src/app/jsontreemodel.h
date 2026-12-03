@@ -27,7 +27,7 @@ class JsonTreeModel : public QAbstractItemModel
     Q_PROPERTY(int nodeCount READ nodeCount NOTIFY structureChanged FINAL)
 
 public:
-    enum Role {
+    enum Role : quint16 {
         KeyRole = Qt::UserRole + 1,
         TypeRole,
         ValueRole,
