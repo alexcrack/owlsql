@@ -5,6 +5,7 @@
 #include "commandregistry.h"
 #include "editorcontroller.h"
 #include "iconprovider.h"
+#include "logmodel.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
 #include "resultmodel.h"
@@ -441,6 +442,47 @@ private slots:
         QTRY_VERIFY(!guardDialog->property("visible").toBool());
         QCOMPARE(queryTab->property("resultTabs").toList().size(), 2);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // The Log: every statement sent, catalog queries included; an entry opens in a new tab.
+        window->setProperty("bottomPanelVisible", true);
+        auto *log = owl::app::AppContext::current()->log();
+        QVERIFY(log);
+        QQuickItem *logList = findItem(window->contentItem(), u"logList"_s);
+        QVERIFY(logList);
+        QTRY_VERIFY(logList->property("count").toInt() > 0);
+        const auto logRow = [log](const QString &sql) {
+            for (int row = 0; row < log->rowCount(); ++row) {
+                if (log->data(log->index(row), owl::app::LogModel::SqlRole).toString() == sql)
+                    return row;
+            }
+            return -1;
+        };
+        const QString counted = u"SELECT count(*) AS n FROM product"_s;
+        QVERIFY(logRow(counted) >= 0);
+        QCOMPARE(log->data(log->index(logRow(counted)), owl::app::LogModel::KindRole).toString(),
+                 u"user"_s);
+        const int all = log->rowCount();
+        log->setShowInternal(false);
+        QVERIFY(log->rowCount() < all);
+        QTest::qWait(250);
+        saveShot(window, u"log-panel-"_s + theme);
+        QQuickItem *logView = findItem(window->contentItem(), u"logView"_s);
+        QVERIFY(logView);
+        QVERIFY(QMetaObject::invokeMethod(logView, "openEntry", Q_ARG(int, logRow(counted))));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 4);
+        const auto currentEditorText = [window] {
+            QVariant tab;
+            QMetaObject::invokeMethod(window, "currentQueryTab", Q_RETURN_ARG(QVariant, tab));
+            auto *item = tab.value<QQuickItem *>();
+            QQuickItem *editorArea = item ? findItem(item, u"sqlEditorArea"_s) : nullptr;
+            return editorArea ? editorArea->property("text").toString() : QString();
+        };
+        QTRY_COMPARE(currentEditorText(), counted);
+        log->setShowInternal(true);
+        window->setProperty("bottomPanelVisible", false);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        QVERIFY(
+            QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 3), Q_ARG(QVariant, true)));
         QVERIFY(
             QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 2), Q_ARG(QVariant, true)));
         QCOMPARE(window->property("tabCount").toInt(), 2);

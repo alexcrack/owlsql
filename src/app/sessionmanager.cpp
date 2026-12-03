@@ -600,6 +600,14 @@ void SessionManager::open(const QString &sessionId)
     connect(s, &Session::failed, this, [this, sessionId](const DbError &error) {
         emit sessionFailed(sessionId, error.toString());
     });
+    connect(s, &Session::statementLogged, this,
+            [this, sessionId](const LogEvent &event, const QString &connection) {
+                emit statementLogged(sessionId, connection, event);
+            });
+    connect(s, &Session::noticeLogged, this,
+            [this, sessionId](const ServerMessage &message, const QString &connection) {
+                emit noticeLogged(sessionId, connection, message);
+            });
     connect(s, &Session::infoChanged, this, [this, s] {
         if (m_store)
             (void)m_store->saveSession(s->info());

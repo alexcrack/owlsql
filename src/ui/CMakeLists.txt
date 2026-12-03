@@ -14,6 +14,7 @@ qt_add_qml_module(owlsql_ui
         qml/BottomPanel.qml
         qml/EmptyState.qml
         qml/KeyChip.qml
+        qml/LogView.qml
         qml/Sidebar.qml
         qml/StatusBar.qml
         qml/WelcomePage.qml

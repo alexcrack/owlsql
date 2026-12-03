@@ -16,6 +16,7 @@ qt_add_qml_module(owlsql_app
         editorcontroller.h editorcontroller.cpp
         editorhighlighter.h editorhighlighter.cpp
         keybindings.h keybindings.cpp
+        logmodel.h logmodel.cpp
         objecttree.h objecttree.cpp
         objecttreemodel.h objecttreemodel.cpp
         queryrunner.h queryrunner.cpp

@@ -274,8 +274,8 @@ public:
         return std::make_shared<SqliteCancel>(m_handle);
     }
 
-    Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
-                                                   const ExecOptions &options) override
+    Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
+                                                     const ExecOptions &options) override
     {
         sqlite3 *conn = db();
         if (!conn)

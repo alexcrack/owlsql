@@ -478,8 +478,8 @@ public:
     {
         return std::make_shared<MySqlCancel>(m_cancel);
     }
-    Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
-                                                   const ExecOptions &options) override;
+    Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
+                                                     const ExecOptions &options) override;
     Result<void> setAutocommit(bool on) override;
     TxState txState() const override;
     QList<ServerMessage> takeMessages() override { return std::exchange(m_messages, {}); }
@@ -641,8 +641,8 @@ bool MySqlConnection::isEmptyStatement(const QString &sql) const
     return true;
 }
 
-Result<std::unique_ptr<IResultCursor>> MySqlConnection::execute(const Statement &statement,
-                                                                const ExecOptions &options)
+Result<std::unique_ptr<IResultCursor>> MySqlConnection::doExecute(const Statement &statement,
+                                                                  const ExecOptions &options)
 {
     if (!m_mysql)
         return fail(DbError::Category::Connection, QStringLiteral("Not connected"));

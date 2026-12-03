@@ -14,6 +14,43 @@ namespace {
 constexpr qsizetype batchRows = 256;
 } // namespace
 
+// Reports the statements of the worker's connection to the main thread (runs on the worker
+// thread; a deleted worker drops the queued calls).
+class ConnectionWorker::Observer final : public IStatementObserver
+{
+public:
+    explicit Observer(ConnectionWorker *owner)
+        : m_owner(owner)
+    { }
+
+    void statementStarted(quint64 id, const Statement &statement) override
+    {
+        QMetaObject::invokeMethod(
+            m_owner,
+            [o = m_owner, id, at = QDateTime::currentDateTime(), statement] {
+                o->logStarted(id, at, statement);
+            },
+            Qt::QueuedConnection);
+    }
+
+    void statementFinished(quint64 id, qint64 durationMs, qint64 rows, qint64 affected,
+                           const DbError *error) override
+    {
+        std::optional<DbError> e;
+        if (error)
+            e = *error;
+        QMetaObject::invokeMethod(
+            m_owner,
+            [o = m_owner, id, durationMs, rows, affected, e] {
+                o->logFinished(id, durationMs, rows, affected, e);
+            },
+            Qt::QueuedConnection);
+    }
+
+private:
+    ConnectionWorker *m_owner;
+};
+
 // Runs on the worker thread. Talks back to the main thread only through queued calls on
 // `owner` (which lives there), so a deleted QueryJob or worker simply drops the updates.
 class ConnectionWorker::Executor : public QObject
@@ -28,6 +65,7 @@ public:
     {
         closeAll(/*reportClosed=*/false);
         m_connection = m_driver->createConnection();
+        m_connection->setObserver(std::make_shared<Observer>(m_owner));
         Result<void> result = m_connection->open(params);
         for (qsizetype i = 0; result && i < startupStatements.size(); ++i)
             result = runStartup(startupStatements.at(i));
@@ -429,8 +467,35 @@ void ConnectionWorker::jobRows(quint64 id, const RowBatch &batch)
 
 void ConnectionWorker::jobMessage(quint64 id, const ServerMessage &message)
 {
+    emit noticeLogged(message);
     if (QueryJob *j = job(id))
         j->onMessage(message);
+}
+
+void ConnectionWorker::logStarted(quint64 id, const QDateTime &at, const Statement &statement)
+{
+    LogEvent &event = m_running[id];
+    event.id = id;
+    event.at = at;
+    event.sql = statement.sql;
+    event.origin = statement.origin;
+    emit statementLogged(event);
+}
+
+void ConnectionWorker::logFinished(quint64 id, qint64 durationMs, qint64 rows, qint64 affected,
+                                   const std::optional<DbError> &error)
+{
+    auto it = m_running.find(id);
+    if (it == m_running.end())
+        return;
+    LogEvent event = *it;
+    m_running.erase(it);
+    event.done = true;
+    event.durationMs = durationMs;
+    event.rows = rows;
+    event.affected = affected;
+    event.error = error;
+    emit statementLogged(event);
 }
 
 void ConnectionWorker::jobResultFinished(quint64 id, int resultIndex, qint64 affectedRows)

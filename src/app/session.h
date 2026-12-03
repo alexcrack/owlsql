@@ -78,6 +78,10 @@ signals:
     void connected();
     void failed(const owl::DbError &error);
     void disconnected();
+    // A statement or notice on one of the session's connections (driver-api.md §8);
+    // `connection`: "main", "db:<database>" or "tab:<tab id>".
+    void statementLogged(const owl::LogEvent &event, const QString &connection);
+    void noticeLogged(const owl::ServerMessage &message, const QString &connection);
     void infoChanged(); // the session now stores its password in the keychain: save info()
 
 private:
@@ -89,6 +93,7 @@ private:
 
     void setState(State state);
     void openMeta();
+    void watch(ConnectionWorker *worker, const QString &connection);
     ConnectionParams paramsFor(const QString &database) const;
 
     SessionInfo m_info;

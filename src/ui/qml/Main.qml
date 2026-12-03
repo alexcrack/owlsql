@@ -117,6 +117,11 @@ ApplicationWindow {
 
     // A query tab on a session (decisions 043, 087): its buffer is created now and autosaved.
     function newQuery(sessionId: string) {
+        newQueryWith(sessionId, "");
+    }
+
+    // A query tab that starts with `text` (e.g. a statement from the Log).
+    function newQueryWith(sessionId: string, text: string) {
         if (sessionId === "" || Sessions.info(sessionId).id === undefined) {
             showWelcome();
             return;
@@ -125,6 +130,10 @@ ApplicationWindow {
         const bufferId = Buffers.create(sessionId, title);
         if (bufferId === "")
             return;
+        if (text !== "")
+            Buffers.save(bufferId, {
+                             content: text
+                         });
         tabsModel.append({
                              kind: "query",
                              title: title,
@@ -639,6 +648,7 @@ ApplicationWindow {
                 visible: window.bottomPanelVisible
                 SplitView.preferredHeight: UiState.value("layout.bottomPanelHeight", 200)
                 SplitView.minimumHeight: 120
+                onOpenInQueryRequested: (sessionId, sql) => window.newQueryWith(sessionId, sql)
             }
         }
     }

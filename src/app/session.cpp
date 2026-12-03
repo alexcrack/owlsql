@@ -100,6 +100,7 @@ void Session::openMeta()
     m_meta = std::make_unique<ConnectionWorker>(m_driver);
     m_metaCatalog = std::make_unique<CatalogCache>(m_meta.get());
     ConnectionWorker *worker = m_meta.get();
+    watch(worker, QStringLiteral("main"));
     connect(worker, &ConnectionWorker::opened, this, [this] {
         setState(State::Connected);
         emit connected();
@@ -148,6 +149,7 @@ ConnectionWorker *Session::workerFor(const QString &database)
     if (!db.worker) {
         db.worker = std::make_unique<ConnectionWorker>(m_driver);
         db.catalog = std::make_unique<CatalogCache>(db.worker.get());
+        watch(db.worker.get(), QStringLiteral("db:") + database);
         db.worker->open(paramsFor(database), startupStatements());
     }
     return db.worker.get();
@@ -162,6 +164,7 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
     std::unique_ptr<ConnectionWorker> &worker = m_tabs[tabId];
     if (!worker) {
         worker = std::make_unique<ConnectionWorker>(m_driver);
+        watch(worker.get(), QStringLiteral("tab:") + tabId);
         worker->open(paramsFor(database.isEmpty() ? m_info.params.database : database),
                      startupStatements());
     }
@@ -171,6 +174,16 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
 void Session::releaseTab(const QString &tabId)
 {
     m_tabs.erase(tabId);
+}
+
+void Session::watch(ConnectionWorker *worker, const QString &connection)
+{
+    connect(worker, &ConnectionWorker::statementLogged, this,
+            [this, connection](const LogEvent &event) { emit statementLogged(event, connection); });
+    connect(worker, &ConnectionWorker::noticeLogged, this,
+            [this, connection](const ServerMessage &message) {
+                emit noticeLogged(message, connection);
+            });
 }
 
 CatalogCache *Session::catalogFor(const QString &database)

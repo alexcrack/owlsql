@@ -456,18 +456,24 @@ Optional keepalive: `ping()` on idle workers every N minutes (per-session settin
 
 ## 8. Logging
 
-Every statement sent by any worker emits a `LogEvent`:
+Every statement sent by any worker emits a `LogEvent` — twice: when it starts and when its
+cursor is closed (decision 197):
 
 ```cpp
-struct LogEvent {
-    QDateTime at; QUuid sessionId; QString workerRole;
-    enum Kind { User, Internal, Browse, Notice, Error } kind;
-    QString sql; std::chrono::milliseconds duration; qint64 rows; std::optional<DbError> error;
+struct LogEvent {                          // owl/core/connectionworker.h
+    quint64 id; QDateTime at; QString sql; StatementOrigin origin;   // User | Internal | Browse
+    bool done; qint64 durationMs, rows, affected; std::optional<DbError> error;
 };
 ```
 
-The Log panel shows **everything**, filterable by kind (decision 053).
-`User` events are also written to persistent History (decision 037).
+`IConnection::execute()` is non-virtual: it reports to the connection's `IStatementObserver` and
+calls the driver's `doExecute()`, so jobs, catalog queries and startup scripts are all seen. The
+session and connection ("main", "db:<name>", "tab:<id>") are added by `Session` /
+`SessionManager`; server notices arrive separately (`noticeLogged`). A driver's own protocol
+traffic outside `execute()` (PostgreSQL's `SET DateStyle` on connect, pings) is not logged.
+
+The Log panel shows **everything**, filterable by kind (decision 053); errors are a filter, not a
+kind (decision 198). `User` events are also written to persistent History (decision 037, 1.13b).
 
 ---
 

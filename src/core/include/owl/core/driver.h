@@ -144,6 +144,21 @@ public:
     virtual Result<void> cancel() = 0;
 };
 
+// Sees every statement a connection executes (the Log panel, driver-api.md §8). Called on the
+// connection's thread; `id` is unique in the process.
+class IStatementObserver
+{
+public:
+    virtual ~IStatementObserver() = default;
+    virtual void statementStarted(quint64 id, const Statement &statement) = 0;
+    // When the statement's cursor is closed (or it failed). `durationMs` is the time spent in the
+    // driver (execute + fetches), not the time a paused cursor waited; `rows` are those fetched.
+    // `error` is null on success.
+    virtual void statementFinished(quint64 id, qint64 durationMs, qint64 rows, qint64 affected,
+                                   const DbError *error)
+        = 0;
+};
+
 class IConnection
 {
 public:
@@ -158,9 +173,14 @@ public:
     // A thread-safe handle; valid for the lifetime of the connection.
     virtual std::shared_ptr<ICancelHandle> cancelHandle() = 0;
 
-    virtual Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
-                                                           const ExecOptions &options)
-        = 0;
+    // Runs `statement` through doExecute(), reporting it to the observer if one is set — every
+    // caller (jobs, catalog queries, startup scripts) goes through here.
+    Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
+                                                   const ExecOptions &options);
+    void setObserver(std::shared_ptr<IStatementObserver> observer)
+    {
+        m_observer = std::move(observer);
+    }
 
     virtual Result<void> setAutocommit(bool on) = 0;
     virtual TxState txState() const = 0;
@@ -170,6 +190,14 @@ public:
 
     // Introspection over this connection; valid while the connection object lives.
     virtual ICatalog &catalog() = 0;
+
+protected:
+    virtual Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
+                                                             const ExecOptions &options)
+        = 0;
+
+private:
+    std::shared_ptr<IStatementObserver> m_observer;
 };
 
 class IDriver

@@ -177,8 +177,8 @@ public:
         return std::make_shared<FakeCancel>(m_cancel);
     }
 
-    Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
-                                                   const ExecOptions &) override
+    Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
+                                                     const ExecOptions &) override
     {
         *m_cancel = false;
         const QStringList words = statement.sql.split(QLatin1Char(' '), Qt::SkipEmptyParts);

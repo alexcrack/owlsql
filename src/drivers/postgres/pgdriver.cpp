@@ -247,8 +247,8 @@ public:
     {
         return std::make_shared<PgCancel>(m_cancel);
     }
-    Result<std::unique_ptr<IResultCursor>> execute(const Statement &statement,
-                                                   const ExecOptions &options) override;
+    Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
+                                                     const ExecOptions &options) override;
     Result<void> setAutocommit(bool on) override;
     TxState txState() const override;
     QList<ServerMessage> takeMessages() override { return std::exchange(m_messages, {}); }
@@ -560,8 +560,8 @@ void PgConnection::drain()
     }
 }
 
-Result<std::unique_ptr<IResultCursor>> PgConnection::execute(const Statement &statement,
-                                                             const ExecOptions &options)
+Result<std::unique_ptr<IResultCursor>> PgConnection::doExecute(const Statement &statement,
+                                                               const ExecOptions &options)
 {
     if (!m_conn)
         return fail(DbError::Category::Connection, QStringLiteral("Not connected"));
