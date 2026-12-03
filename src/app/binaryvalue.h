@@ -32,7 +32,7 @@ class BinaryValue : public QObject
 public:
     static constexpr int BytesPerLine = 16;
     static constexpr qint64 MaxFileSize = qint64(64) * 1024 * 1024;
-    static constexpr qsizetype MaxTextChars = 1024 * 1024;
+    static constexpr qsizetype MaxTextChars = qsizetype(1024) * 1024;
 
     explicit BinaryValue(QObject *parent = nullptr);
 

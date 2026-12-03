@@ -59,7 +59,7 @@ private slots:
         v.setBytes(QByteArray("a\x00b", 3)); // valid UTF-8, but not text
         QVERIFY(v.isUtf8());
         QVERIFY(!v.isTextLike());
-        v.setBytes(QByteArray(3 * 1024 * 1024, 'a'));
+        v.setBytes(QByteArray(qsizetype(3) * 1024 * 1024, 'a'));
         QCOMPARE(v.text().size(), BinaryValue::MaxTextChars);
         v.setBytes({});
         QCOMPARE(v.suggestedSuffix(), u"bin"_s);
