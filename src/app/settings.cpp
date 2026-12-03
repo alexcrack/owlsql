@@ -26,6 +26,12 @@ QList<Settings::Key> Settings::schema()
          .defaultValue = false,
          .allowed = {},
          .description = QStringLiteral("Turn off UI animations.")},
+        {.name = QStringLiteral("ui.zoom"),
+         .type = QMetaType::Int,
+         .defaultValue = 100,
+         .allowed = {},
+         .description = QStringLiteral("Zoom of text and UI elements, in percent (50-200; View → "
+                                       "Zoom In / Zoom Out / Default Zoom).")},
         {.name = QStringLiteral("grid.pageSize"),
          .type = QMetaType::Int,
          .defaultValue = 1000,

@@ -51,6 +51,15 @@ ApplicationWindow {
         case "view.themeDark":
             Settings.setValue("theme.mode", "dark");
             break;
+        case "view.zoomIn":
+            Settings.setValue("ui.zoom", Math.min(Theme.zoom + 10, 200));
+            break;
+        case "view.zoomOut":
+            Settings.setValue("ui.zoom", Math.max(Theme.zoom - 10, 50));
+            break;
+        case "view.zoomReset":
+            Settings.setValue("ui.zoom", 100);
+            break;
         case "workspace.showWelcome":
             showWelcome();
             break;
@@ -364,6 +373,29 @@ ApplicationWindow {
         checked: Theme.mode === Theme.Dark
     }
     CommandAction {
+        id: zoomInAction
+
+        command: "view.zoomIn"
+        enabled: Theme.zoom < 200
+    }
+    CommandAction {
+        id: zoomOutAction
+
+        command: "view.zoomOut"
+        enabled: Theme.zoom > 50
+    }
+    CommandAction {
+        id: zoomResetAction
+
+        command: "view.zoomReset"
+        enabled: Theme.zoom !== 100
+    }
+    // Ctrl++ (Shift on most layouts, or the keypad) zooms in too.
+    Shortcut {
+        sequences: ["Ctrl++"]
+        onActivated: window.handleCommand("view.zoomIn")
+    }
+    CommandAction {
         id: showWelcomeAction
 
         command: "workspace.showWelcome"
@@ -500,6 +532,16 @@ ApplicationWindow {
                 MenuItem {
                     action: toggleThemeAction
                 }
+            }
+            MenuSeparator {}
+            MenuItem {
+                action: zoomInAction
+            }
+            MenuItem {
+                action: zoomOutAction
+            }
+            MenuItem {
+                action: zoomResetAction
             }
             MenuSeparator {}
             MenuItem {

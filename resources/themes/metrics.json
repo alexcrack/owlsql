@@ -12,7 +12,7 @@
   },
   "size": {
     "row": 24, "control": 28, "controlSmall": 22, "tabBar": 34, "toolbar": 36,
-    "statusBar": 24, "icon": 16, "iconSmall": 14, "treeIndent": 16, "splitterHit": 6
+    "statusBar": 24, "icon": 16, "iconSmall": 14, "treeIndent": 16, "splitterHit": 10
   },
   "space": { "xxs": 2, "xs": 4, "s": 6, "m": 8, "l": 12, "xl": 16, "xxl": 24, "xxxl": 32 },
   "radius": { "control": 4, "popup": 8, "pill": 999 },
