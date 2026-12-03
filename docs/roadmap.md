@@ -17,7 +17,7 @@ Items that move to another milestone stay unticked with a note pointing to where
 - [x] i18n plumbing; placeholder logo — #6, #5
 - [x] **Exit:** themed empty shell runs on all 3 OSes with CI green
 
-## M1 — Read-only client
+## M1 — Read-only client ✅ (2026-12-03)
 Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQLite. PRs in order;
 "needs" lists the PRs that must land first.
 
@@ -89,8 +89,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] **1.14c Grid type colours** — type families integer, real, text, binary, date/time,
     spatial, boolean, JSON, UUID, network with per-theme tokens, overridable in `settings.json`
     (`grid.colors.dark` / `.light`) (decision 203). — #31
-- [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;
-  CI runs the server integration tests; no known crash or data-loss bug.
+- [x] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;
+  CI runs the server integration tests; no known crash or data-loss bug. Manually tested on all
+  3 OSes (2026-12-03); bugs found later go to GitHub issues.
 
 ### Decisions made for M1 (2026-11-26)
 - **D1 → decision 124:** vcpkg only for C libraries (libpq, sqlite3, later libmariadb, libssh2).
