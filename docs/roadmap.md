@@ -83,8 +83,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] **1.14a Icons and colours** — sessions show a server icon in their tag colour; tree groups
     show their children's plural icon or a stacked copy of it; object and tab icons take theme
     colours (`object.*` tokens); green Run, red Stop (decision 201). — #29
-  - [ ] **1.14b Zoom and pane dividers** — View → Zoom In / Out / Default zoom (saved); easier
-    to grab dividers.
+  - [x] **1.14b Zoom and pane dividers** — View → Zoom In / Out / Default Zoom (`ui.zoom`, kept
+    across runs) scales all theme metrics; dividers grabbed over 10px with a 3px accent line on
+    hover / drag (decision 202). — #30
   - [ ] **1.14c Grid type colours** — more type families (real, text, binary, date/time,
     spatial, …), per-theme, configurable in `settings.json`.
 - [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;

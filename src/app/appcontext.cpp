@@ -141,6 +141,7 @@ void AppContext::applyThemeSettings()
                        : mode == QLatin1String("dark") ? theme::ThemeManager::Mode::Dark
                                                        : theme::ThemeManager::Mode::System);
     theme->setReduceMotion(m_settings->value(QStringLiteral("ui.reduceMotion")).toBool());
+    theme->setZoom(m_settings->value(QStringLiteral("ui.zoom")).toInt());
 }
 
 } // namespace owl::app

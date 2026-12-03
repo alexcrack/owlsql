@@ -152,6 +152,10 @@ Numbers in the UI use Inter's tabular figures (`font.features: { "tnum": 1 }`).
 
 ## 5. Size, spacing, radius, elevation, motion
 
+**Zoom** (`Theme.zoom`, 50–200 %, setting `ui.zoom`; View → Zoom In `Ctrl+=` / Zoom Out `Ctrl+-` /
+Default Zoom `Ctrl+0`, decision 202): font pixel sizes, sizes, spacing and radii below are the
+100 % values and are scaled together; motion is not.
+
 **Spacing scale** (`Theme.space.*`): 2, 4, 6, 8, 12, 16, 24, 32.
 
 | Size token | Value |
@@ -164,7 +168,7 @@ Numbers in the UI use Inter's tabular figures (`font.features: { "tnum": 1 }`).
 | `size.statusBar` | 24 |
 | `size.icon` | 16 (14 in dense spots) |
 | `size.treeIndent` | 16 |
-| `size.splitterHit` | 6 (1px visible line) |
+| `size.splitterHit` | 10 (1px visible line; 3px `accent.line` while hovered or dragged) |
 
 **Radius**: `radius.control` 4, `radius.popup` 8, `radius.pill` 999.
 

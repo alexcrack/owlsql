@@ -13,6 +13,9 @@
 #include <QSet>
 #include <QStyleHints>
 
+#include <algorithm>
+#include <cmath>
+
 Q_STATIC_LOGGING_CATEGORY(lcTheme, "owlsql.theme")
 
 namespace owl::theme {
@@ -275,6 +278,53 @@ void ThemeManager::loadMetrics(const QString &path)
                            toInt);
     for (const QString &message : std::as_const(m_errors))
         qCWarning(lcTheme).noquote() << message;
+
+    const auto capture = [](const QHash<QString, int *> &targets) {
+        QHash<QString, int> base;
+        for (auto it = targets.constBegin(); it != targets.constEnd(); ++it)
+            base.insert(it.key(), *it.value());
+        return base;
+    };
+    m_baseSizes = capture(m_sizes->tokenSlots());
+    m_baseSpace = capture(m_space->tokenSlots());
+    m_baseRadius = capture(m_radius->tokenSlots());
+    const QHash<QString, QFont *> fonts = m_fonts->tokenSlots();
+    for (auto it = fonts.constBegin(); it != fonts.constEnd(); ++it)
+        m_basePixelSizes.insert(it.key(), it.value()->pixelSize());
+}
+
+void ThemeManager::setZoom(int percent)
+{
+    percent = std::clamp(percent, minZoom, maxZoom);
+    if (percent == m_zoom)
+        return;
+    m_zoom = percent;
+    applyZoom();
+    emit zoomChanged();
+}
+
+void ThemeManager::applyZoom()
+{
+    const auto scaled = [this](int value) {
+        return value >= 999 ? value : std::max(1, int(std::lround(value * m_zoom / 100.0)));
+    };
+    const auto apply
+        = [&scaled](const QHash<QString, int *> &targets, const QHash<QString, int> &base) {
+              for (auto it = targets.constBegin(); it != targets.constEnd(); ++it)
+                  *it.value() = scaled(base.value(it.key()));
+          };
+    apply(m_sizes->tokenSlots(), m_baseSizes);
+    apply(m_space->tokenSlots(), m_baseSpace);
+    apply(m_radius->tokenSlots(), m_baseRadius);
+    const QHash<QString, QFont *> fonts = m_fonts->tokenSlots();
+    for (auto it = fonts.constBegin(); it != fonts.constEnd(); ++it) {
+        if (const int base = m_basePixelSizes.value(it.key()); base > 0)
+            it.value()->setPixelSize(scaled(base));
+    }
+    emit m_fonts->changed();
+    emit m_sizes->changed();
+    emit m_space->changed();
+    emit m_radius->changed();
 }
 
 void ThemeManager::applyColors(bool dark)

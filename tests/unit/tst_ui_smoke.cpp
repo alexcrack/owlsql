@@ -431,6 +431,13 @@ private slots:
         QTest::qWait(150);
         saveShot(window, u"query-tab-results-"_s + theme);
 
+        // Zoom scales the whole window and comes back.
+        ThemeManager::instance()->setZoom(150);
+        QTest::qWait(150);
+        saveShot(window, u"zoom-150-"_s + theme);
+        ThemeManager::instance()->setZoom(100);
+        QTest::qWait(50);
+
         // An unbounded write asks first; cancelled, nothing runs.
         area->setProperty("text", u"DELETE FROM product;"_s);
         QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));

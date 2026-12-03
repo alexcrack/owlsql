@@ -54,6 +54,32 @@ private slots:
         QCOMPARE(theme.font()->code().family(), QStringLiteral("JetBrains Mono"));
     }
 
+    void zoomScalesMetrics()
+    {
+        ThemeManager theme(ThemeManager::Paths{}, nullptr);
+        QSignalSpy fonts(theme.font(), &owl::theme::ThemeFonts::changed);
+        QSignalSpy zoom(&theme, &ThemeManager::zoomChanged);
+        theme.setZoom(150);
+        QCOMPARE(theme.zoom(), 150);
+        QCOMPARE(zoom.size(), 1);
+        QCOMPARE(fonts.size(), 1);
+        QCOMPARE(theme.size()->row(), 36);
+        QCOMPARE(theme.space()->xxl(), 36);
+        QCOMPARE(theme.radius()->control(), 6);
+        QCOMPARE(theme.radius()->pill(), 999);
+        QCOMPARE(theme.font()->ui().pixelSize(), 20); // 13 * 1.5 = 19.5
+        QCOMPARE(theme.motion()->fast(), 100); // not scaled
+
+        theme.setZoom(1000);
+        QCOMPARE(theme.zoom(), ThemeManager::maxZoom);
+        theme.setZoom(0);
+        QCOMPARE(theme.zoom(), ThemeManager::minZoom);
+        QCOMPARE(theme.size()->row(), 12);
+        theme.setZoom(100);
+        QCOMPARE(theme.size()->row(), 24);
+        QCOMPARE(theme.font()->ui().pixelSize(), 13);
+    }
+
     void explicitModesSwitchPalettes()
     {
         ThemeManager theme(ThemeManager::Paths{}, nullptr);

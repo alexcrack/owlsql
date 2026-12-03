@@ -5,7 +5,8 @@ import QtQuick
 import QtQuick.Templates as T
 import OwlSql.Theme
 
-// 1px divider with a wider invisible grab area (Theme.size.splitterHit).
+// 1px divider with a wider invisible grab area (Theme.size.splitterHit); while hovered or dragged
+// it shows as a 3px accent line.
 T.SplitView {
     id: control
 
@@ -19,8 +20,17 @@ T.SplitView {
 
         implicitWidth: control.orientation === Qt.Horizontal ? 1 : control.width
         implicitHeight: control.orientation === Qt.Horizontal ? control.height : 1
-        color: T.SplitHandle.pressed || T.SplitHandle.hovered ? Theme.color.accentLine :
-                                                                Theme.color.borderDefault
+        readonly property bool active: T.SplitHandle.pressed || T.SplitHandle.hovered
+
+        color: Theme.color.borderDefault
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: control.orientation === Qt.Horizontal ? 3 : parent.width
+            height: control.orientation === Qt.Horizontal ? parent.height : 3
+            visible: handleDelegate.active
+            color: Theme.color.accentLine
+        }
 
         containmentMask: Item {
             x: control.orientation === Qt.Horizontal ? (handleDelegate.width - width) / 2 : 0
