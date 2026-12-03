@@ -136,13 +136,31 @@ jobs:
       - name: Set up dependencies (vcpkg, Qt-based libraries)
         uses: ./.github/actions/setup-deps
 
-      - name: Configure & build (generates moc and compile_commands.json)
+      # clang-tidy needs compile_commands.json and the generated moc / autogen sources, not a full
+      # build (which took ~7 min).
+      - name: Configure & generate sources (compile_commands.json, moc)
         run: |
-          cmake --preset ci
-          cmake --build --preset ci
+          cmake --preset ci -DCMAKE_GLOBAL_AUTOGEN_TARGET=ON
+          cmake --build --preset ci --target autogen
+
+      # Files whose preprocessed source, flags, .clang-tidy and clang-tidy version are unchanged
+      # since a passing run are skipped (tools/clang-tidy-cached.py). PRs restore master's cache.
+      - name: Restore clang-tidy cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .clang-tidy-cache
+          key: clang-tidy-${{ env.CLANG_TIDY_VERSION }}-${{ github.run_id }}
+          restore-keys: clang-tidy-${{ env.CLANG_TIDY_VERSION }}-
 
       - name: clang-tidy
-        run: clang-tidy -p build/ci --quiet --warnings-as-errors='*' $(git ls-files '*.cpp')
+        run: tools/clang-tidy-cached.py -p build/ci --cache-dir .clang-tidy-cache -j "$(nproc)" $(git ls-files '*.cpp')
+
+      - name: Save clang-tidy cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .clang-tidy-cache
+          key: clang-tidy-${{ env.CLANG_TIDY_VERSION }}-${{ github.run_id }}
 
       - name: qmllint
         run: cmake --build --preset ci --target all_qmllint
