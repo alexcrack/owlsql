@@ -184,7 +184,10 @@ private slots:
             // M2.1b-2: a value larger than the grid preview (64 KB), and JSON.
             << u"CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT, doc JSON)"_s
             << u"INSERT INTO big VALUES (1, 'short', '{\"b\":1,\"a\":[1,2]}'), "
-               u"(2, printf('%.*c', 100000, 'x'), NULL)"_s;
+               u"(2, printf('%.*c', 100000, 'x'), NULL)"_s
+            // M2.1b-4: bytes, one larger than the preview.
+            << u"CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)"_s
+            << u"INSERT INTO blobs VALUES (1, X'00FF'), (2, zeroblob(100000)), (3, NULL)"_s;
         execInTarget(sql);
 
         m_db = std::make_unique<AppDatabase>(u"browser"_s);
@@ -585,7 +588,7 @@ private slots:
         model.setEditing({0}, {{0, keyColumn}});
         QVERIFY(model.isEditable());
         QVERIFY(model.isCellEditable(0, 1));
-        QVERIFY(!model.isCellEditable(0, 2)); // binary: 2.1b
+        QVERIFY(model.isCellEditable(0, 2)); // binary: 0x hex or a file (2.1b-4)
 
         QSignalSpy changed(&model, &ResultModel::changesChanged);
         QVERIFY(model.setText(0, 1, u"x"_s));
@@ -901,6 +904,57 @@ private slots:
         const int row = model->insertRow();
         QVERIFY(!browser.loadFullValue(row, 1));
         model->discardChanges();
+    }
+
+    // The binary editor (M2.1b-4): bytes typed as 0x hex or set whole (a file), applied as
+    // the dialect's byte literal; a value cut short is fetched whole first.
+    void binaryValues()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"blobs"_s));
+        QVERIFY(idle(browser));
+        ResultModel *model = browser.model();
+        QTRY_VERIFY(model->isEditable());
+        QCOMPARE(model->editorFor(1).value(u"type"_s).toString(), u"binary"_s);
+        QVERIFY(model->cellState(0, 1).value(u"binary"_s).toBool());
+        QVERIFY(!model->cellState(0, 0).value(u"binary"_s).toBool());
+        QCOMPARE(model->bytesAt(0, 1), QByteArray::fromHex("00ff"));
+        QCOMPARE(model->editText(0, 1), u"0x00ff"_s);
+
+        QVERIFY(model->inputError(1, u"0x0102"_s).isEmpty());
+        QVERIFY(model->inputError(1, u"\\x0a0B"_s).isEmpty());
+        QVERIFY(model->inputError(1, u"0x"_s).isEmpty()); // empty bytes
+        QVERIFY(!model->inputError(1, u"0x123"_s).isEmpty());
+        QVERIFY(!model->inputError(1, u"0xzz"_s).isEmpty());
+        QVERIFY(!model->inputError(1, u"hello"_s).isEmpty());
+        QVERIFY(model->setText(0, 1, u"0x00FF"_s)); // the same bytes: no change
+        QCOMPARE(model->changeCount(), 0);
+
+        QVERIFY(model->setText(0, 1, u"0xCAFE"_s));
+        QVERIFY(model->setBytes(2, 1, QByteArray("\x01\x02\x03", 3)));
+        QCOMPARE(model->changeCount(), 2);
+        QCOMPARE(model->bytesAt(2, 1), QByteArray("\x01\x02\x03", 3));
+
+        // Cut short for the grid: read-only until fetched whole.
+        QVERIFY(model->cellState(1, 1).value(u"truncated"_s).toBool());
+        QVERIFY(!model->isCellEditable(1, 1));
+        QSignalSpy loaded(&browser, &TableBrowser::fullValueLoaded);
+        QVERIFY(browser.loadFullValue(1, 1));
+        QVERIFY(loaded.wait(5000));
+        QCOMPARE(model->bytesAt(1, 1).size(), 100000);
+        QByteArray changed = model->bytesAt(1, 1);
+        changed[99999] = 'z';
+        QVERIFY(model->setBytes(1, 1, changed));
+
+        QSignalSpy applied(&browser, &TableBrowser::applied);
+        browser.apply();
+        QTRY_COMPARE(applied.count(), 1);
+        QCOMPARE(targetRows(u"SELECT hex(data) FROM blobs WHERE id IN (1, 3) ORDER BY id"_s),
+                 (QStringList{u"CAFE"_s, u"010203"_s}));
+        QCOMPARE(targetRows(u"SELECT length(data) || ':' || hex(substr(data, 99999)) FROM blobs "
+                            u"WHERE id = 2"_s),
+                 QStringList{u"100000:007A"_s});
     }
 
     void readOnlyReasons()

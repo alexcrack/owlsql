@@ -115,7 +115,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] 2.1b-2 Value editor popup (Ctrl+Enter): large text, JSON / XML coloured, JSON format /
   compact; values cut short for the grid fetched whole by key and editable (#36).
 - [x] 2.1b-3 JSON tree-style constructor mode (decisions 022, 207) (#37).
-- [ ] 2.1b-4 Binary editor (hex, image preview, text view, load / save file).
+- [x] 2.1b-4 Binary editor (hex, image preview, text view, load / save file; decision 208) (#38).
 - [ ] 2.1c Editing query results (columns mapped to a base table with its row key).
 - [ ] FK jump + lookup picker.
 - [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.

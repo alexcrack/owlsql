@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <ranges>
 
 using namespace Qt::StringLiterals;
@@ -383,9 +384,6 @@ bool ResultModel::sourceEditable(int row, int src) const
     if (edit != m_edits.cend() && edit->deleted)
         return false;
     const bool inserted = edit != m_edits.cend() && edit->inserted;
-    const ColumnInfo &c = m_columns.at(src);
-    if (c.kind == ValueKind::Bytes) // a byte editor comes with the cell editors (2.1b)
-        return false;
     // A value cut short for display would be saved cut short.
     return inserted || !originalValue(row, src).isTruncated();
 }
@@ -418,6 +416,22 @@ bool ResultModel::sameValue(const Value &staged, const Value &original)
 }
 
 namespace {
+
+// "0x48656c6c6f" or PostgreSQL's "\x48656c6c6f" (any case; "0x" alone is empty) as bytes.
+std::optional<QByteArray> hexBytes(QStringView text)
+{
+    if (!text.startsWith(u"0x", Qt::CaseInsensitive) && !text.startsWith(u"\\x"))
+        return std::nullopt;
+    const QStringView digits = text.mid(2);
+    if (digits.size() % 2 != 0)
+        return std::nullopt;
+    const auto isHex = [](QChar c) {
+        return (c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F');
+    };
+    if (!std::ranges::all_of(digits, isHex))
+        return std::nullopt;
+    return QByteArray::fromHex(digits.toLatin1());
+}
 
 // The kind cell editors go by: SQLite gives DATE / DATETIME / TIME columns NUMERIC affinity, so
 // their declared type says what they hold.
@@ -516,6 +530,8 @@ QVariantMap ResultModel::editorFor(int column) const
         type = e.multiple ? u"set"_s : u"enum"_s;
     else if (isBoolColumn(c))
         type = u"bool"_s;
+    else if (kind == ValueKind::Bytes)
+        type = u"binary"_s;
     else if (kind == ValueKind::Date)
         type = u"date"_s;
     else if (kind == ValueKind::Time || kind == ValueKind::TimeTz)
@@ -597,6 +613,8 @@ QString ResultModel::sourceInputError(int src, const QString &text) const
     }
     case ValueKind::Uuid:
         return pattern(3).match(t).hasMatch() ? QString() : tr("Not a UUID");
+    case ValueKind::Bytes:
+        return hexBytes(t) ? QString() : tr("Not binary: use 0x and hex digits, or load a file");
     case ValueKind::Json: {
         // Wrapped, so scalars ("a", 1, null) are accepted like the server does.
         QJsonParseError error{};
@@ -651,6 +669,7 @@ QVariantMap ResultModel::cellState(int row, int column) const
             {u"editable"_s, sourceEditable(row, src)},
             {u"nullable"_s, sourceNullable(src)},
             {u"language"_s, language},
+            {u"binary"_s, c.kind == ValueKind::Bytes},
             {u"type"_s, c.nativeType}};
 }
 
@@ -938,6 +957,10 @@ Value ResultModel::parseInput(const ColumnInfo &column, const QString &text)
             return Value::fromBool(false);
         break;
     }
+    case ValueKind::Bytes:
+        if (const std::optional<QByteArray> bytes = hexBytes(t))
+            return Value::bytes(*bytes);
+        break;
     default:
         break;
     }
@@ -971,6 +994,28 @@ void ResultModel::stageValue(int row, int src, const Value &value)
         edit.values.insert(src, value);
     if (edit == RowEdit())
         m_edits.remove(row);
+}
+
+QByteArray ResultModel::bytesAt(int row, int column) const
+{
+    if (row < 0 || row >= rowCount() || source(column) < 0)
+        return {};
+    const Value &v = value(row, column);
+    return v.kind() == ValueKind::Bytes ? v.toBytes() : plainText(v).toUtf8();
+}
+
+bool ResultModel::setBytes(int row, int column, const QByteArray &bytes)
+{
+    const int src = source(column);
+    if (!sourceEditable(row, src))
+        return false;
+    const Value v = Value::bytes(bytes);
+    if (sameValue(v, value(row, column)) && !isDefaultCell(row, src))
+        return true;
+    snapshot();
+    stageValue(row, src, v);
+    changed(row, row);
+    return true;
 }
 
 bool ResultModel::setText(int row, int column, const QString &text)

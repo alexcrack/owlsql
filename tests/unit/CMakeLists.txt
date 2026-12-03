@@ -32,5 +32,6 @@ owl_add_unit_test(tst_session_manager SOURCES tst_session_manager.cpp
 owl_add_unit_test(tst_object_tree SOURCES tst_object_tree.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)
 owl_add_unit_test(tst_table_browser SOURCES tst_table_browser.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)
 owl_add_unit_test(tst_json_tree SOURCES tst_json_tree.cpp LIBS owlsql_app)
+owl_add_unit_test(tst_binary_value SOURCES tst_binary_value.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_query_editor SOURCES tst_query_editor.cpp
     LIBS owlsql_app owl_sqlite Qt6::Sql Qt6::Quick KF6::SyntaxHighlighting)

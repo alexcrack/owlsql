@@ -13,6 +13,7 @@ qt_add_qml_module(owlsql_app
         bufferstore.h bufferstore.cpp
         codehighlighter.h codehighlighter.cpp
         jsontreemodel.h jsontreemodel.cpp
+        binaryvalue.h binaryvalue.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
         editorcontroller.h editorcontroller.cpp

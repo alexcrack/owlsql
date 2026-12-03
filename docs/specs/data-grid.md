@@ -149,8 +149,8 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 > with undo / redo; `TableBrowser` finds the row key and the read-only reason, renders the changes
 > with `IDialect::rowChangeSql()` and applies them. Inline editing is a text field for every
 > column kind (typed values: integers, decimals and booleans when they parse, else text the server
-> converts); binary columns and values cut short for display are not editable until the cell
-> editors (2.1b). After Apply the page is reloaded rather than refreshed with `RETURNING`. Not yet:
+> converts); values cut short for display are fetched whole before they can be edited, and
+> binary columns use the binary editor (2.1b-4). After Apply the page is reloaded rather than refreshed with `RETURNING`. Not yet:
 > editing query results (rule 2 of §5.1), "Apply rows immediately", Ctrl+Enter popup editors,
 > paste into cells, the confirmation for setting many cells to NULL.
 
@@ -197,6 +197,13 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 > (design-system.md §8.5): a tree with key, type and value per row, add key / item, move up /
 > down and remove; key order and number digits are kept. The last mode chosen is reused; text
 > that is not JSON stays in Code with the parse error.
+>
+> **Implemented (M2.1b-4, decision 208):** binary columns open in the value editor (F2, Enter,
+> Ctrl+Enter or typing) with *Hex | Text | Image*: hex lines (offset, 16 bytes, ASCII), the bytes
+> as text (UTF-8, else Latin-1; first 1 M characters), or the picture (PNG, JPEG, GIF, WebP, SVG,
+> BMP, ICO) fitted and never enlarged. It opens on the image or text when the bytes are one.
+> *Load from File…* (up to 64 MB) replaces the value, staged on OK; *Save to File…* writes the
+> bytes. `0x…` hex (or PostgreSQL's `\x…`) typed or pasted into a cell is taken as bytes.
 
 ---
 

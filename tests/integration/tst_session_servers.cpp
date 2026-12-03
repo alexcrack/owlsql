@@ -174,6 +174,14 @@ class TestSessionServers : public QObject
                      ? u"CREATE TABLE big_t (id INTEGER PRIMARY KEY, body TEXT)"_s
                      : u"CREATE TABLE big_t (id INTEGER PRIMARY KEY, body MEDIUMTEXT)"_s);
             exec(*conn, u"INSERT INTO big_t VALUES (1, '%1')"_s.arg(QString(70000, u'z')));
+            // Bytes (M2.1b-4).
+            if (driver->id() == u"postgres") {
+                exec(*conn, u"CREATE TABLE bin_t (id INTEGER PRIMARY KEY, data BYTEA)"_s);
+                exec(*conn, u"INSERT INTO bin_t VALUES (1, '\\x00ff'::bytea), (2, NULL)"_s);
+            } else {
+                exec(*conn, u"CREATE TABLE bin_t (id INTEGER PRIMARY KEY, data BLOB)"_s);
+                exec(*conn, u"INSERT INTO bin_t VALUES (1, X'00FF'), (2, NULL)"_s);
+            }
         }
 
         QTemporaryDir dir;
@@ -327,6 +335,34 @@ class TestSessionServers : public QObject
             QVERIFY(loaded.wait(15000));
             QCOMPARE(big.model()->editText(0, 1).size(), 70000);
             QVERIFY(big.model()->isCellEditable(0, 1));
+        }
+
+        // Bytes staged whole and applied as the dialect's literal (M2.1b-4): NUL, quote,
+        // backslash and high bytes survive.
+        {
+            const QModelIndex binTable = childNamed(model, tables, u"bin_t"_s);
+            QVERIFY(binTable.isValid());
+            TableBrowser bin(&manager);
+            bin.setSessionId(info.id);
+            bin.setPath(model.pathOf(binTable).toVariant());
+            QVERIFY(QTest::qWaitFor([&] { return !bin.isLoading(); }, 15000));
+            QTRY_VERIFY_WITH_TIMEOUT(bin.model()->isEditable(), 15000);
+            QCOMPARE(bin.model()->editorFor(1).value(u"type"_s).toString(), u"binary"_s);
+            QCOMPARE(bin.model()->bytesAt(0, 1), QByteArray::fromHex("00ff"));
+            const QByteArray bytes = QByteArray::fromHex("00275c22ff80");
+            QVERIFY(bin.model()->setBytes(0, 1, bytes));
+            QVERIFY(bin.model()->setText(1, 1, u"0xCAFE"_s));
+            QSignalSpy applied(&bin, &TableBrowser::applied);
+            bin.apply();
+            QVERIFY2(applied.wait(15000), qPrintable(bin.applyError()));
+            const QString hex
+                = info.driverId == u"postgres" ? u"encode(data, 'hex')"_s : u"LOWER(HEX(data))"_s;
+            ConnectionParams params = server.params;
+            params.database = u"owl_tree_db"_s;
+            std::unique_ptr<IConnection> reader = driver->createConnection();
+            QVERIFY(reader->open(params));
+            QCOMPARE(rowsOf(*reader, u"SELECT %1 FROM bin_t ORDER BY id"_s.arg(hex)),
+                     (QStringList{u"00275c22ff80"_s, u"cafe"_s}));
         }
 
         // A query tab's statements on its own connection (M1.12a); errors carry their place.
