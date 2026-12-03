@@ -34,6 +34,7 @@ public:
         IsTruncatedRole,
         CategoryRole, // "text" | "number" | "boolean" | "date" | "json" | "binary"
         AlignRightRole,
+        FamilyRole, // colour family, see familyOf()
         // Header (headerData) roles
         TypeRole, // horizontal: the column's native type
         PrimaryKeyRole, // horizontal: part of the primary key
@@ -65,6 +66,10 @@ public:
     const ColumnInfo &columnInfo(int column) const;
     // "text", "number", "boolean", "date", "json" or "binary" (CategoryRole).
     static QString categoryOf(ValueKind kind);
+    // The family a column's values are coloured by (FamilyRole, design-system.md §3.5):
+    // "integer", "real", "text", "binary", "datetime", "spatial", "boolean", "json", "uuid",
+    // "network" or "other". Cells of an "other" column without a declared type use their value's.
+    static QString familyOf(const ColumnInfo &column);
     const Value &value(int row, int column) const;
     Q_INVOKABLE QString columnName(int column) const;
     Q_INVOKABLE void copyColumnName(int column) const; // to the clipboard
@@ -109,6 +114,7 @@ private:
     void applyColumnState(); // m_order / m_hidden → m_view, inside a model reset
 
     QList<ColumnInfo> m_columns;
+    QStringList m_families; // familyOf() of each of m_columns
     QList<int> m_view; // shown column → source column
     QStringList m_order; // every name, in display order
     QSet<QString> m_hidden;

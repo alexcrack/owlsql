@@ -34,9 +34,11 @@ public:
     struct Key
     {
         QString name;
-        QMetaType::Type type = QMetaType::UnknownType; // Bool, Int or QString
+        // Bool, Int, QString, or QVariantMap: an object of colours ("#rrggbb", "#aarrggbb" or a
+        // colour name) keyed by `allowed` names — every entry must be valid
+        QMetaType::Type type = QMetaType::UnknownType;
         QVariant defaultValue;
-        QStringList allowed; // for strings: allowed values (empty = any)
+        QStringList allowed; // strings: allowed values; colour maps: allowed keys (empty = any)
         QString description;
     };
 

@@ -86,6 +86,31 @@ private slots:
         QCOMPARE(settings.value(u"theme.mode"_s).toString(), u"system"_s);
     }
 
+    void gridColourMaps()
+    {
+        Settings settings(settingsPath(), nullptr);
+        QCOMPARE(settings.value(u"grid.colors.dark"_s).toMap(), QVariantMap());
+        const QVariantMap colors{{u"text"_s, u"#00ff00"_s}, {u"real"_s, u"navy"_s}};
+        QVERIFY(settings.setValue(u"grid.colors.dark"_s, colors));
+        QCOMPARE(settings.value(u"grid.colors.dark"_s).toMap(), colors);
+        QCOMPARE(readJson(settingsPath()).value(u"grid.colors.dark"_s).toObject().value(u"text"_s),
+                 u"#00ff00"_s);
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
+        QVERIFY(!settings.setValue(u"grid.colors.light"_s,
+                                   QVariantMap{{u"text"_s, u"not a colour"_s}}));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
+        QVERIFY(!settings.setValue(u"grid.colors.light"_s, QVariantMap{{u"strings"_s, u"#000"_s}}));
+        QVERIFY(settings.setValue(u"grid.colors.dark"_s, QVariantMap())); // back to default
+        QVERIFY(!readJson(settingsPath()).contains(u"grid.colors.dark"_s));
+
+        writeFile(settingsPath(), R"({ "grid.colors.light": { "binary": 5 } })");
+        QTest::ignoreMessage(
+            QtWarningMsg,
+            QRegularExpression(u"grid.colors.light: invalid value.*default \\{\\}"_s));
+        settings.reload();
+        QCOMPARE(settings.value(u"grid.colors.light"_s).toMap(), QVariantMap());
+    }
+
     void reportsProblemsAndKeepsUnknownKeys()
     {
         writeFile(settingsPath(), R"({ "theme.mode": "purple", "future.option": 3 })");

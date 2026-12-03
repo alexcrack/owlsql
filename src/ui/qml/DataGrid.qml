@@ -21,6 +21,27 @@ Item {
     // Copy as… without a browser (query results): (indexes, format) => bool.
     property var copier: null
     property bool colorByType: Settings.value("grid.colorByType")
+    // Value colour per type family (ResultModel.family; design-system.md §3.5): the theme's,
+    // replaced by grid.colors.dark / grid.colors.light entries.
+    readonly property var familyColors: {
+        const custom = (Theme.dark ? _darkColors : _lightColors) ?? {};
+        const colors = {
+            integer: Theme.color.gridInteger,
+            real: Theme.color.gridReal,
+            text: Theme.color.gridText,
+            binary: Theme.color.gridBinary,
+            datetime: Theme.color.gridDate,
+            spatial: Theme.color.gridSpatial,
+            boolean: Theme.color.gridBoolean,
+            json: Theme.color.gridJson,
+            uuid: Theme.color.gridUuid,
+            network: Theme.color.gridNetwork,
+            other: Theme.color.textPrimary
+        };
+        for (const family in custom)
+            colors[family] = custom[family];
+        return colors;
+    }
     // { count, numeric, sum, avg, min, max } of the selected cells.
     readonly property var stats: _stats
     // Column widths the user set, by name: { name: px }; kept across pages and reloads.
@@ -29,6 +50,8 @@ Item {
     property var _stats: ({
                               count: 0
                           })
+    property var _darkColors: Settings.value("grid.colors.dark")
+    property var _lightColors: Settings.value("grid.colors.light")
 
     function _selection(): list<var> {
         const indexes = table.selectionModel.selectedIndexes;
@@ -128,6 +151,20 @@ Item {
     }
 
     clip: true
+
+    // settings.json edits apply live.
+    Connections {
+        target: Settings
+
+        function onValueChanged(key: string, value: var) {
+            if (key === "grid.colorByType")
+                root.colorByType = value;
+            else if (key === "grid.colors.dark")
+                root._darkColors = value;
+            else if (key === "grid.colors.light")
+                root._lightColors = value;
+        }
+    }
 
     Connections {
         target: root.model
@@ -430,6 +467,7 @@ Item {
             required property bool isNull
             required property bool isTruncated
             required property string category
+            required property string family
             required property bool alignRight
 
             implicitWidth: 80
@@ -474,26 +512,9 @@ Item {
                 horizontalAlignment: cell.alignRight ? Text.AlignRight : cell.category
                                                        === "boolean" ? Text.AlignHCenter :
                                                                        Text.AlignLeft
-                color: {
-                    if (cell.isNull)
-                        return Theme.color.textMuted;
-                    if (!root.colorByType)
-                        return Theme.color.textPrimary;
-                    switch (cell.category) {
-                    case "number":
-                        return Theme.color.gridNumber;
-                    case "date":
-                        return Theme.color.gridDate;
-                    case "boolean":
-                        return Theme.color.gridBoolean;
-                    case "json":
-                        return Theme.color.gridJson;
-                    case "binary":
-                        return Theme.color.gridBinary;
-                    default:
-                        return Theme.color.textPrimary;
-                    }
-                }
+                color: cell.isNull ? Theme.color.textMuted : root.colorByType
+                                     ? root.familyColors[cell.family] ?? Theme.color.textPrimary :
+                                       Theme.color.textPrimary
             }
         }
     }

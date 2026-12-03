@@ -4,6 +4,7 @@
 #include "appcontext.h"
 #include "watchedfile.h"
 
+#include <QColor>
 #include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +16,12 @@ namespace owl::app {
 
 QList<Settings::Key> Settings::schema()
 {
+    // ResultModel::familyOf()
+    const QStringList gridFamilies{
+        QStringLiteral("integer"), QStringLiteral("real"),     QStringLiteral("text"),
+        QStringLiteral("binary"),  QStringLiteral("datetime"), QStringLiteral("spatial"),
+        QStringLiteral("boolean"), QStringLiteral("json"),     QStringLiteral("uuid"),
+        QStringLiteral("network"), QStringLiteral("other")};
     return {
         {.name = QStringLiteral("theme.mode"),
          .type = QMetaType::QString,
@@ -42,8 +49,21 @@ QList<Settings::Key> Settings::schema()
          .type = QMetaType::Bool,
          .defaultValue = true,
          .allowed = {},
-         .description = QStringLiteral("Colour grid values by type (numbers, dates, booleans, "
-                                       "JSON, binary).")},
+         .description = QStringLiteral("Colour grid values by type (numbers, text, dates, "
+                                       "binary, spatial, JSON, …).")},
+        {.name = QStringLiteral("grid.colors.dark"),
+         .type = QMetaType::QVariantMap,
+         .defaultValue = QVariantMap(),
+         .allowed = gridFamilies,
+         .description = QStringLiteral("Grid value colours for the dark theme, by type family: "
+                                       "{\"text\": \"#8CCB8F\"}. Unset families use the "
+                                       "theme's.")},
+        {.name = QStringLiteral("grid.colors.light"),
+         .type = QMetaType::QVariantMap,
+         .defaultValue = QVariantMap(),
+         .allowed = gridFamilies,
+         .description = QStringLiteral("Grid value colours for the light theme, by type family "
+                                       "(as grid.colors.dark).")},
         {.name = QStringLiteral("editor.stopOnError"),
          .type = QMetaType::Bool,
          .defaultValue = true,
@@ -111,6 +131,20 @@ std::optional<QVariant> Settings::validate(const Key &key, const QJsonValue &val
         if (value.isString() && (key.allowed.isEmpty() || key.allowed.contains(value.toString())))
             return value.toString();
         break;
+    case QMetaType::QVariantMap: {
+        if (!value.isObject())
+            break;
+        const QJsonObject object = value.toObject();
+        QVariantMap colors;
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (!key.allowed.isEmpty() && !key.allowed.contains(it.key()))
+                return std::nullopt;
+            if (!it.value().isString() || !QColor::fromString(it.value().toString()).isValid())
+                return std::nullopt;
+            colors.insert(it.key(), it.value().toString());
+        }
+        return colors;
+    }
     default:
         break;
     }
@@ -140,13 +174,17 @@ void Settings::reload()
         if (const auto valid = validate(key, m_raw.value(key.name))) {
             values.insert(key.name, *valid);
         } else {
+            const auto json = [](const QJsonValue &v) {
+                return QString::fromUtf8(
+                           QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact))
+                    .mid(1)
+                    .chopped(1);
+            };
             problems << tr("%1: invalid value %2; using the default %3.")
-                            .arg(key.name,
-                                 QString::fromUtf8(QJsonDocument(QJsonArray{m_raw.value(key.name)})
-                                                       .toJson(QJsonDocument::Compact))
-                                     .mid(1)
-                                     .chopped(1),
-                                 key.defaultValue.toString());
+                            .arg(key.name, json(m_raw.value(key.name)),
+                                 key.type == QMetaType::QVariantMap
+                                     ? json(QJsonValue::fromVariant(key.defaultValue))
+                                     : key.defaultValue.toString());
         }
     }
     for (auto it = m_raw.constBegin(); it != m_raw.constEnd(); ++it) {

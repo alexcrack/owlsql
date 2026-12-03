@@ -72,6 +72,72 @@ class TestTableBrowser : public QObject
     }
 
 private slots:
+    void colourFamilies_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<QString>("nativeType");
+        QTest::addColumn<QString>("family");
+        const auto row
+            = [](const char *name, ValueKind kind, const QString &type, const QString &family) {
+                  QTest::newRow(name) << int(kind) << type << family;
+              };
+        row("int", ValueKind::Int, u"int4"_s, u"integer"_s);
+        row("unsigned", ValueKind::UInt, u"bigint unsigned"_s, u"integer"_s);
+        row("double", ValueKind::Double, u"float8"_s, u"real"_s);
+        row("decimal", ValueKind::Decimal, u"numeric(10,2)"_s, u"real"_s);
+        row("varchar", ValueKind::Text, u"varchar(255)"_s, u"text"_s);
+        row("mysql enum", ValueKind::Text, u"enum"_s, u"text"_s);
+        row("bytea", ValueKind::Bytes, u"bytea"_s, u"binary"_s);
+        row("date", ValueKind::Date, u"date"_s, u"datetime"_s);
+        row("interval", ValueKind::Interval, u"interval"_s, u"datetime"_s);
+        row("timestamptz", ValueKind::TimestampTz, u"timestamptz"_s, u"datetime"_s);
+        row("bool", ValueKind::Bool, u"bool"_s, u"boolean"_s);
+        row("jsonb", ValueKind::Json, u"jsonb"_s, u"json"_s);
+        row("array", ValueKind::Array, u"_int4"_s, u"json"_s);
+        row("uuid", ValueKind::Uuid, u"uuid"_s, u"uuid"_s);
+        row("mariadb uuid", ValueKind::Text, u"uuid"_s, u"uuid"_s);
+        row("pg point", ValueKind::Unknown, u"point"_s, u"spatial"_s);
+        row("postgis", ValueKind::Unknown, u"public.geometry(Point,4326)"_s, u"spatial"_s);
+        row("mysql geometry", ValueKind::Bytes, u"geometry"_s, u"spatial"_s);
+        row("sqlite decl", ValueKind::Bytes, u"MULTIPOLYGON"_s, u"spatial"_s);
+        row("inet", ValueKind::Unknown, u"inet"_s, u"network"_s);
+        row("mariadb inet6", ValueKind::Text, u"inet6"_s, u"network"_s);
+        row("money", ValueKind::Unknown, u"money"_s, u"other"_s);
+    }
+
+    void colourFamilies()
+    {
+        QFETCH(int, kind);
+        QFETCH(QString, nativeType);
+        QFETCH(QString, family);
+        ColumnInfo c;
+        c.kind = static_cast<ValueKind>(kind);
+        c.nativeType = nativeType;
+        QCOMPARE(ResultModel::familyOf(c), family);
+    }
+
+    void untypedColumnsUseTheValueKind()
+    {
+        ResultModel model;
+        ColumnInfo untyped;
+        untyped.name = u"x"_s; // SQLite expression: no declared type
+        ColumnInfo typed;
+        typed.name = u"t"_s;
+        typed.kind = ValueKind::Text;
+        model.reset({untyped, typed});
+        model.append({.firstRow = 0,
+                      .columnCount = 2,
+                      .cells = {Value::fromDouble(1.5), Value::fromInt(1), Value::fromInt(2),
+                                Value::text(u"a"_s), Value::null(), Value::text(u"b"_s)}});
+        const auto family = [&model](int row, int column) {
+            return model.index(row, column).data(ResultModel::FamilyRole).toString();
+        };
+        QCOMPARE(family(0, 0), u"real"_s);
+        QCOMPARE(family(1, 0), u"integer"_s);
+        QCOMPARE(family(2, 0), u"other"_s); // NULL
+        QCOMPARE(family(0, 1), u"text"_s); // declared: the column's family for every value
+    }
+
     void initTestCase()
     {
         QVERIFY(m_drivers.add(std::make_shared<sqlite::SqliteDriver>()));
@@ -131,6 +197,7 @@ private slots:
         QCOMPARE(model->headerData(0, Qt::Vertical, Qt::DisplayRole).toString(), u"1"_s);
         QVERIFY(model->index(0, 2).data(ResultModel::AlignRightRole).toBool());
         QCOMPARE(model->index(0, 2).data(ResultModel::CategoryRole).toString(), u"number"_s);
+        QVERIFY(!model->index(0, 2).data(ResultModel::FamilyRole).toString().isEmpty());
         QCOMPARE(model->index(4, 3).data().toString(), u"NULL"_s); // id 5
         QVERIFY(model->index(4, 3).data(ResultModel::IsNullRole).toBool());
 

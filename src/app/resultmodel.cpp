@@ -90,6 +90,66 @@ QString ResultModel::categoryOf(ValueKind kind)
     return category(kind);
 }
 
+QString ResultModel::familyOf(const ColumnInfo &column)
+{
+    // The native type first: spatial, network and UUID types come as text, bytes or "unknown".
+    // "public.geometry(Point,4326)" -> "geometry".
+    QString type = column.nativeType.toLower();
+    type = type.left(type.indexOf(u'(')).trimmed();
+    type = type.mid(type.lastIndexOf(u'.') + 1);
+    if (type.startsWith(u'_'))
+        type = type.mid(1); // PostgreSQL array type names are json-family anyway
+    static const QSet<QString> spatial{
+        u"geometry"_s,       u"geography"_s,
+        u"point"_s,          u"line"_s,
+        u"lseg"_s,           u"box"_s,
+        u"path"_s,           u"polygon"_s,
+        u"circle"_s,         u"linestring"_s,
+        u"multipoint"_s,     u"multilinestring"_s,
+        u"multipolygon"_s,   u"geometrycollection"_s,
+        u"geomcollection"_s, u"box2d"_s,
+        u"box3d"_s,
+    };
+    static const QSet<QString> network{u"inet"_s,     u"cidr"_s,  u"macaddr"_s,
+                                       u"macaddr8"_s, u"inet4"_s, u"inet6"_s};
+    if (column.kind != ValueKind::Array && column.kind != ValueKind::Json) {
+        if (spatial.contains(type))
+            return u"spatial"_s;
+        if (network.contains(type))
+            return u"network"_s;
+        if (type == u"uuid")
+            return u"uuid"_s;
+    }
+    switch (column.kind) {
+    case ValueKind::Int:
+    case ValueKind::UInt:
+        return u"integer"_s;
+    case ValueKind::Double:
+    case ValueKind::Decimal:
+        return u"real"_s;
+    case ValueKind::Text:
+        return u"text"_s;
+    case ValueKind::Bytes:
+        return u"binary"_s;
+    case ValueKind::Date:
+    case ValueKind::Time:
+    case ValueKind::TimeTz:
+    case ValueKind::Timestamp:
+    case ValueKind::TimestampTz:
+    case ValueKind::Interval:
+        return u"datetime"_s;
+    case ValueKind::Bool:
+        return u"boolean"_s;
+    case ValueKind::Json:
+    case ValueKind::Array:
+        return u"json"_s;
+    case ValueKind::Uuid:
+        return u"uuid"_s;
+    default:
+        return u"other"_s;
+    }
+}
+
 const ColumnInfo &ResultModel::columnInfo(int column) const
 {
     return m_columns.at(source(column));
@@ -139,6 +199,17 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
         return categoryOf(columnInfo(index.column()).kind);
     case AlignRightRole:
         return isNumber(columnInfo(index.column()).kind);
+    case FamilyRole: {
+        const QString &family = m_families.at(source(index.column()));
+        // No declared type (SQLite expressions): each value's own kind.
+        if (family == u"other" && columnInfo(index.column()).kind == ValueKind::Unknown
+            && !v.isNull() && v.kind() != ValueKind::Unknown) {
+            ColumnInfo c;
+            c.kind = v.kind();
+            return familyOf(c);
+        }
+        return family;
+    }
     default:
         return {};
     }
@@ -170,10 +241,11 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
 
 QHash<int, QByteArray> ResultModel::roleNames() const
 {
-    return {{Qt::DisplayRole, "display"}, {Qt::ToolTipRole, "toolTip"},
-            {IsNullRole, "isNull"},       {IsTruncatedRole, "isTruncated"},
-            {CategoryRole, "category"},   {AlignRightRole, "alignRight"},
-            {TypeRole, "typeName"},       {PrimaryKeyRole, "isPrimaryKey"}};
+    return {{Qt::DisplayRole, "display"},    {Qt::ToolTipRole, "toolTip"},
+            {IsNullRole, "isNull"},          {IsTruncatedRole, "isTruncated"},
+            {CategoryRole, "category"},      {AlignRightRole, "alignRight"},
+            {FamilyRole, "family"},          {TypeRole, "typeName"},
+            {PrimaryKeyRole, "isPrimaryKey"}};
 }
 
 void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &primaryKey,
@@ -181,6 +253,9 @@ void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &pri
 {
     beginResetModel();
     m_columns = columns;
+    m_families.clear();
+    for (const ColumnInfo &c : columns)
+        m_families << familyOf(c);
     m_primaryKey.clear();
     for (const ColumnInfo &c : columns)
         m_primaryKey << (c.isPrimaryKey || primaryKey.contains(c.name));
