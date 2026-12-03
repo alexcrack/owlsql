@@ -286,6 +286,7 @@ Rectangle {
                 ToolButton {
                     objectName: "runStatement"
                     icon.name: "player-play"
+                    icon.color: Theme.color.success
                     enabled: !runner.running
                     ToolTip.text: qsTr("Run Statement (%1)").arg(Commands.shortcutText(
                                                                      "query.runStatement"))
@@ -294,6 +295,7 @@ Rectangle {
 
                 ToolButton {
                     icon.name: "list-numbers"
+                    icon.color: Theme.color.success
                     enabled: !runner.running
                     ToolTip.text: qsTr("Run All (%1)").arg(Commands.shortcutText("query.runAll"))
                     onClicked: root.run("all")
@@ -301,6 +303,7 @@ Rectangle {
 
                 ToolButton {
                     icon.name: "player-stop"
+                    icon.color: Theme.color.danger
                     enabled: runner.running || root.pendingRun !== null
                     ToolTip.text: qsTr("Cancel (Esc)")
                     onClicked: root.cancel()
@@ -310,7 +313,7 @@ Rectangle {
                     Layout.fillWidth: true
                 }
 
-                TagDot {
+                ServerIcon {
                     tag: root.session.tag ?? ""
                 }
 

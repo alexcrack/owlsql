@@ -61,7 +61,7 @@ ItemDelegate {
             size: Theme.size.iconSmall
         }
 
-        TagDot {
+        ServerIcon {
             visible: !root.isFolder
             tag: root.tag
         }

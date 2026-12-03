@@ -14,6 +14,7 @@ Item {
     property string text
     property string iconName
     property color color: Theme.color.textPrimary
+    property color iconColor: color
     property font font: Theme.font.ui
     property int iconSize: Theme.size.icon
     property int spacing: Theme.space.s
@@ -39,7 +40,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         visible: root._showIcon
         name: root.iconName
-        color: root.color
+        color: root.iconColor
         size: root.iconSize
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "owl/core/catalog.h"
 
+#include <QHash>
 #include <QHashFunctions>
 
 namespace owl {
@@ -90,8 +91,30 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
         return QStringLiteral("database");
     if (kind == kind::Schema)
         return QStringLiteral("schema");
-    if (kind == kind::Group)
-        return QStringLiteral("folder");
+    if (kind == kind::Group) {
+        // The plural Tabler icon of the children when there is one, else their icon stacked
+        // (the "stacked-" prefix is drawn by the icon provider).
+        if (detail == group::Types)
+            return QStringLiteral("box-multiple");
+        if (detail == group::Columns)
+            return QStringLiteral("columns");
+        static const QHash<QString, QLatin1StringView> childKind{
+            {group::Tables, kind::Table},
+            {group::Views, kind::View},
+            {group::MaterializedViews, kind::MaterializedView},
+            {group::Sequences, kind::Sequence},
+            {group::Functions, kind::Function},
+            {group::Procedures, kind::Procedure},
+            {group::Extensions, kind::Extension},
+            {group::Events, kind::Event},
+            {group::Indexes, kind::Index},
+            {group::Constraints, kind::Constraint},
+            {group::Triggers, kind::Trigger},
+        };
+        const auto it = childKind.constFind(detail.toString());
+        return it == childKind.cend() ? QStringLiteral("folder")
+                                      : QStringLiteral("stacked-") + iconFor(*it);
+    }
     if (kind == kind::Table)
         return QStringLiteral("table");
     if (kind == kind::View)
@@ -111,7 +134,7 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
     if (kind == kind::Event)
         return QStringLiteral("calendar-event");
     if (kind == kind::Column)
-        return detail == u"primary" ? QStringLiteral("key") : QStringLiteral("columns");
+        return detail == u"primary" ? QStringLiteral("key") : QStringLiteral("table-column");
     if (kind == kind::Index)
         return QStringLiteral("list-details");
     if (kind == kind::Trigger)
@@ -140,7 +163,7 @@ ObjectNode groupNode(QLatin1StringView group, bool hasChildren)
         title = QStringLiteral("materialized views");
     title[0] = title.at(0).toUpper();
     n.displayName = title;
-    n.icon = iconFor(kind::Group);
+    n.icon = iconFor(kind::Group, group);
     n.hasChildren = hasChildren;
     return n;
 }

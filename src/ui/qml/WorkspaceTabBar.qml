@@ -5,7 +5,8 @@ import QtQuick
 import OwlSql.Style
 import OwlSql.Theme
 
-// Underline-style workspace tabs (decision 061). The model provides `title` and `icon` roles.
+// Underline-style workspace tabs (decision 061). The model provides `title`, `icon` and `kind`
+// ("query", "welcome", "object") roles; icons take their object colour.
 Rectangle {
     id: root
 
@@ -40,6 +41,7 @@ Rectangle {
             required property int index
             required property string title
             required property string icon
+            required property string kind
 
             readonly property bool current: index === root.currentIndex
 
@@ -60,7 +62,10 @@ Rectangle {
                 OwlIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     name: tab.icon
-                    color: tab.current ? Theme.color.textPrimary : Theme.color.textSecondary
+                    color: tab.kind === "query" ? Theme.color.objectQuery : tab.kind === "welcome"
+                                                  ? Theme.color.accentText :
+                                                    Theme.color[Theme.objectColorKey(tab.icon)]
+                                                    ?? Theme.color.textSecondary
                 }
 
                 Text {

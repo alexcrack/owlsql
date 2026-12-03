@@ -40,9 +40,8 @@ Rectangle {
                 level: "prod"
             }
 
-            TagDot {
+            ServerIcon {
                 tag: sessionSlot.active ? sessionSlot.info.tag : ""
-                color: sessionSlot.active ? tagColor(sessionSlot.info.tag) : Theme.color.textMuted
             }
 
             Label {

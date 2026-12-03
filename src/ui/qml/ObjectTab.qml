@@ -97,6 +97,7 @@ Rectangle {
 
                 ToolButton {
                     icon.name: tableBrowser.loading ? "player-stop" : "refresh"
+                    icon.color: tableBrowser.loading ? Theme.color.danger : "transparent"
                     ToolTip.text: tableBrowser.loading ? qsTr("Cancel") : qsTr("Reload")
                     onClicked: tableBrowser.loading ? tableBrowser.cancel() : tableBrowser.reload()
                 }

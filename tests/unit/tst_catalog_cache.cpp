@@ -54,6 +54,10 @@ private slots:
         QCOMPARE(table.toString(), u"database:app/schema:public/table:users#42"_s);
         QCOMPARE(qHash(table), qHash(ObjectPath(table)));
         QCOMPARE(iconFor(kind::Constraint, u"foreign"), u"link"_s);
+        QCOMPARE(iconFor(kind::Group, group::Tables), u"stacked-table"_s);
+        QCOMPARE(iconFor(kind::Group, group::Types), u"box-multiple"_s);
+        QCOMPARE(iconFor(kind::Group, group::Columns), u"columns"_s);
+        QCOMPARE(groupNode(group::Triggers).icon, u"stacked-bolt"_s);
     }
 
     void loadsLazilyAndCaches()

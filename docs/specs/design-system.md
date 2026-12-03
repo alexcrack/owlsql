@@ -109,6 +109,29 @@ Default: only NULL is styled (`text.muted`, italic). With "Colour values by type
 | json / array | `#E6C34A` | `#8A6A00` |
 | binary | `#C9A27A` | `#7A5530` |
 
+### 3.6 Object icon colours (decision 201)
+
+Icons of catalog objects (tree, workspace tabs) are tinted by kind; system objects use
+`text.muted`. The token is chosen from the icon name (`Theme.objectColorKey(icon)`).
+
+| Token | Objects | Dark | Light |
+|---|---|---|---|
+| `object.database` | databases | `#E8A33D` | `#B5730F` |
+| `object.schema` | schemas | `#A08CF0` | `#6B4FC9` |
+| `object.table` | tables | `#6AA7E8` | `#2F6DB5` |
+| `object.view` | views, materialized views | `#3CC2B3` | `#13897E` |
+| `object.routine` | functions, procedures | `#EC7AB0` | `#C2407F` |
+| `object.sequence` | sequences | `#F08A4B` | `#D9692B` |
+| `object.type` | types | `#C9A27A` | `#7A5530` |
+| `object.extension` | extensions | `#5BBE83` | `#2E8A57` |
+| `object.event` | events | `#E6C34A` | `#9C7A0C` |
+| `object.column` | columns | `#B3ADA4` | `#4E4943` |
+| `object.key` | primary keys | `#E6C34A` | `#9C7A0C` |
+| `object.index` | indexes | `#5BBE83` | `#2E8A57` |
+| `object.trigger` | triggers | `#F08A4B` | `#D9692B` |
+| `object.constraint` | foreign keys, uniques, checks | `#D7A2E8` | `#7D3E98` |
+| `object.query` | query tabs | `#8CCB8F` | `#2F7A3A` |
+
 ---
 
 ## 4. Typography
@@ -163,7 +186,12 @@ requests reduced motion (where Qt exposes it) or by a setting.
 - `OwlIcon { name: "table" }` component → loads the SVG from resources, tints via `color`.
 - Engine logos (PostgreSQL, MySQL, MariaDB, SQLite) are separate full-colour SVGs used only in the
   session list and connection form.
-- Object-kind → icon mapping lives in the catalog (`ObjectNode.icon`), not in QML.
+- Object-kind → icon mapping lives in the catalog (`ObjectNode.icon`), not in QML. A group
+  ("Tables") uses the children's plural Tabler icon when one exists, else `stacked-<icon>`: the
+  provider draws the child icon twice, offset, the front copy's box cleared behind it.
+- Sessions show `server` in their tag colour (§3.4). Object icons are coloured per §3.6.
+- `ToolButton { icon.color }` tints the icon while enabled: Run / Run All `success`, Stop
+  `danger`.
 
 ---
 

@@ -7,7 +7,7 @@ import OwlSql.Style
 import OwlSql.Theme
 
 // One row of the object tree (design-system.md §7): chevron, icon, name, badge. Folders, sessions
-// (tag dot, level, connection state), catalog objects (system ones muted) and placeholder rows
+// (server icon in the tag colour, level, connection state), catalog objects (system ones muted) and placeholder rows
 // ("Loading…", errors).
 Item {
     id: root
@@ -101,7 +101,7 @@ Item {
             }
         }
 
-        TagDot {
+        ServerIcon {
             visible: root.isSession
             tag: root.tag !== "" ? root.tag : "green"
         }
@@ -120,7 +120,9 @@ Item {
                                    ? "folder-open" : root.icon
             size: Theme.size.iconSmall
             color: root.isError ? Theme.color.danger : root.isSystem ? Theme.color.textMuted :
-                                                                       Theme.color.textSecondary
+                                                                       Theme.color[Theme.objectColorKey(
+                                                                                       root.icon)]
+                                                                       ?? Theme.color.textSecondary
         }
 
         Label {
