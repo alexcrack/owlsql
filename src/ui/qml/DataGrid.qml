@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Templates as T
 import OwlSql.App
@@ -160,17 +162,23 @@ Item {
         const index = table.selectionModel.currentIndex;
         if (!root.editable || !index.valid)
             return;
-        if (root.model.isCellEditable(index.row, index.column))
-            table.edit(index);
-        else if (root.model.cellState(index.row, index.column).truncated)
-            valueEditor.openFor(index.row, index.column, undefined); // loads the whole value
+        if (root.model.editorFor(index.column).type === "binary")
+            valueEditor.openFor(index.row, index.column, undefined);
+        else
+            // no typing in bytes
+            if (root.model.isCellEditable(index.row, index.column))
+                table.edit(index);
+            else if (root.model.cellState(index.row, index.column).truncated)
+                valueEditor.openFor(index.row, index.column, undefined); // loads the whole value
     }
 
     // Ctrl+Enter: the value in a popup editor (read-only when the cell can't be edited); lists
     // and calendars for the columns that have them.
     function openValueEditor(row: int, column: int, typed: var) {
         const type = root.model.editorFor(column).type;
-        if (root.editable && root.model.isCellEditable(row, column) && type !== "text")
+        if (root.editable && root.model.isCellEditable(row, column) && type !== "text" && type
+                !== "binary")
+
             root.openPicker(row, column, typed);
         else
             valueEditor.openFor(row, column, typed);
@@ -738,7 +746,10 @@ Item {
                 readonly property bool picksFromList: spec.type === "bool" || spec.type === "enum"
                                                       || spec.type === "set"
                 readonly property bool hasCalendar: spec.type === "date" || spec.type === "datetime"
-                readonly property string initial: root.model.editText(cell.row, cell.column)
+                readonly property bool binary: spec.type === "binary"
+                readonly property string initial: binary ? "" : root.model.editText(cell.row,
+                                                                                    cell.column)
+
                 readonly property string problem: text === initial ? "" : root.model.inputError(
                                                                          cell.column, text)
 
@@ -760,6 +771,13 @@ Item {
                 error: problem !== ""
                 rightPadding: hasCalendar ? calendarButton.width + Theme.space.xs : leftPadding
                 Component.onCompleted: {
+                    if (binary) {
+                        Qt.callLater(() => {
+                            table.closeEditor();
+                            valueEditor.openFor(cell.row, cell.column, undefined);
+                        });
+                        return;
+                    }
                     if (picksFromList) {
                         Qt.callLater(() => {
                             table.closeEditor();
@@ -1736,6 +1754,35 @@ Item {
         property string mode: "code"
         property string modeError
         readonly property bool constructing: mode === "constructor"
+        // Bytes (BinaryViewer): mode hex | text | image; new bytes only from a file.
+        readonly property bool binary: state.binary === true
+        property bool bytesLoaded: false
+        property string loadedFrom
+        property FileDialog bytesDialog: null
+        property bool bytesDialogSaves: false
+        readonly property var modes: binary ? [
+                                                  {
+                                                      mode: "hex",
+                                                      label: qsTr("Hex")
+                                                  },
+                                                  {
+                                                      mode: "text",
+                                                      label: qsTr("Text")
+                                                  },
+                                                  {
+                                                      mode: "image",
+                                                      label: qsTr("Image")
+                                                  }
+                                              ] : [
+                                                  {
+                                                      mode: "code",
+                                                      label: qsTr("Code")
+                                                  },
+                                                  {
+                                                      mode: "constructor",
+                                                      label: qsTr("Constructor")
+                                                  }
+                                              ]
         readonly property bool canEdit: root.editable && state.editable === true && !loading
         readonly property string language: state.language ?? ""
         readonly property string problem: canEdit && valueArea.text !== shown ? root.model.inputError(
@@ -1757,11 +1804,23 @@ Item {
             open();
             if (constructing)
                 constructor.forceActiveFocus();
+            else if (binary)
+                binaryViewer.forceActiveFocus();
             else
                 valueArea.forceActiveFocus();
         }
 
         function show(text: string, typed: bool) {
+            if (binary) {
+                valueArea.text = "";
+                shown = "";
+                bytesLoaded = false;
+                loadedFrom = "";
+                binaryValue.bytes = loading ? new ArrayBuffer(0) : root.model.bytesAt(row, column);
+                mode = binaryMode();
+                modeError = "";
+                return;
+            }
             // JSON is shown formatted; the formatting alone is not a change.
             const t = language === "json" && !typed && !text.includes("\n")
                   ? root.model.reformatJson(text, false) : text;
@@ -1774,7 +1833,64 @@ Item {
                 setMode("constructor");
         }
 
+        // How bytes open: a picture as the image, text as text, the rest in hex.
+        function binaryMode(): string {
+            if (binaryValue.imageFormat !== "")
+                return "image";
+            return binaryValue.textLike && binaryValue.size > 0 ? "text" : "hex";
+        }
+
+        function openBytesDialog(saving: bool) {
+            if (!bytesDialog)
+                bytesDialog = bytesDialogComponent.createObject(valueEditor) as FileDialog;
+            bytesDialogSaves = saving;
+            bytesDialog.fileMode = saving ? FileDialog.SaveFile : FileDialog.OpenFile;
+            bytesDialog.title = saving ? qsTr("Save Value to File") : qsTr("Load Value from File");
+            if (saving) {
+                const folder = StandardPaths.writableLocation(StandardPaths.DocumentsLocation);
+                bytesDialog.currentFolder = folder;
+                bytesDialog.selectedFile = folder + "/" + root.model.columnName(column) + "."
+                        + binaryValue.suggestedSuffix();
+            }
+            bytesDialog.open();
+        }
+
+        function binaryStatus(): string {
+            if (binaryValue.error !== "")
+                return binaryValue.error;
+            if (loadError !== "")
+                return qsTr("Could not load the whole value: %1").arg(loadError);
+            if (loading)
+                return qsTr("Loading the whole value…");
+            const size = Qt.locale().formattedDataSize(binaryValue.size);
+            const parts = [state.truncated ? qsTr("Cut short for the grid: %1 of %2").arg(size).arg(
+                                                 Qt.locale().formattedDataSize(state.fullSize)) :
+                                             qsTr("%n byte(s)", "", binaryValue.size) + (
+                                                 binaryValue.size >= 1024 ? " (" + size + ")" :
+                                                                            "")];
+            if (binaryValue.imageFormat !== "")
+                parts.push(qsTr("%1 image, %2 × %3").arg(binaryValue.imageFormat.toUpperCase()).arg(
+                               binaryValue.imageSize.width).arg(binaryValue.imageSize.height));
+            else if (binaryValue.textLike && binaryValue.size > 0)
+                parts.push(qsTr("UTF-8 text"));
+            if (loadedFrom !== "")
+                parts.push(qsTr("from %1, not staged yet").arg(loadedFrom));
+            return parts.join(" · ");
+        }
+
+        function loadFile(file: url) {
+            if (!binaryValue.loadFile(file))
+                return;
+            bytesLoaded = true;
+            loadedFrom = file.toString().replace(/^.*\//, "");
+            mode = binaryMode();
+        }
+
         function setMode(next: string) {
+            if (binary) {
+                mode = next;
+                return;
+            }
             if (next === "constructor") {
                 if (!constructor.load(valueArea.text)) {
                     modeError = constructor.json.error;
@@ -1800,6 +1916,12 @@ Item {
         }
 
         function accept() {
+            if (binary) {
+                if (canEdit && bytesLoaded)
+                    root.model.setBytes(row, column, binaryValue.bytes);
+                close();
+                return;
+            }
             syncText();
             if (!canEdit || valueArea.text === shown) {
                 close();
@@ -1819,6 +1941,20 @@ Item {
         modal: true
         focus: true
         onClosed: root.focusGrid()
+
+        BinaryValue {
+            id: binaryValue
+        }
+
+        // Made on first use: a FileDialog is costly to create, and most grids never need one.
+        Component {
+            id: bytesDialogComponent
+
+            FileDialog {
+                onAccepted: valueEditor.bytesDialogSaves ? binaryValue.saveFile(selectedFile) :
+                                                           valueEditor.loadFile(selectedFile)
+            }
+        }
 
         Connections {
             target: root.browser
@@ -1873,7 +2009,7 @@ Item {
 
                 // Code | Constructor (design-system.md §8.5).
                 Rectangle {
-                    visible: valueEditor.language === "json"
+                    visible: valueEditor.language === "json" || valueEditor.binary
                     implicitWidth: modeRow.implicitWidth + 2 * Theme.space.xxs
                     implicitHeight: modeRow.implicitHeight + 2 * Theme.space.xxs
                     radius: Theme.radius.control
@@ -1886,16 +2022,7 @@ Item {
                         anchors.centerIn: parent
 
                         Repeater {
-                            model: [
-                                {
-                                    mode: "code",
-                                    label: qsTr("Code")
-                                },
-                                {
-                                    mode: "constructor",
-                                    label: qsTr("Constructor")
-                                }
-                            ]
+                            model: valueEditor.modes
 
                             ToolButton {
                                 required property var modelData
@@ -1906,7 +2033,8 @@ Item {
                                 font: Theme.font.uiSmall
                                 checkable: true
                                 checked: valueEditor.mode === modelData.mode
-                                enabled: !valueEditor.loading
+                                enabled: !valueEditor.loading && (modelData.mode !== "image"
+                                                                  || binaryValue.imageFormat !== "")
                                 onClicked: {
                                     checked = Qt.binding(() => valueEditor.mode === modelData.mode);
                                     valueEditor.setMode(modelData.mode);
@@ -1936,14 +2064,15 @@ Item {
                 CheckBox {
                     id: wrapBox
 
-                    visible: !valueEditor.constructing
+                    visible: !valueEditor.constructing && (!valueEditor.binary || valueEditor.mode
+                                                           === "text")
                     text: qsTr("Wrap")
                     checked: true
                 }
             }
 
             ScrollView {
-                visible: !valueEditor.constructing
+                visible: !valueEditor.constructing && !valueEditor.binary
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
@@ -1965,6 +2094,26 @@ Item {
                             valueArea.insert(valueArea.cursorPosition, "  ");
                             event.accepted = true;
                         }
+                    }
+                }
+            }
+
+            BinaryViewer {
+                id: binaryViewer
+
+                objectName: "binaryViewer"
+                visible: valueEditor.binary
+                value: binaryValue
+                mode: valueEditor.mode
+                wrap: wrapBox.checked
+                activeFocusOnTab: true
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Keys.onPressed: event => {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (
+                                event.modifiers & Qt.ControlModifier)) {
+                        valueEditor.accept();
+                        event.accepted = true;
                     }
                 }
             }
@@ -2009,8 +2158,11 @@ Item {
                     font: Theme.font.uiSmall
                     color: valueEditor.problem !== "" || valueEditor.loadError !== ""
                            || valueEditor.modeError !== "" || valueEditor.constructing
-                           && constructor.notice !== "" ? Theme.color.danger : Theme.color.textMuted
+                           && constructor.notice !== "" || valueEditor.binary && binaryValue.error
+                           !== "" ? Theme.color.danger : Theme.color.textMuted
                     text: {
+                        if (valueEditor.binary)
+                            return valueEditor.binaryStatus();
                         if (valueEditor.modeError !== "")
                             return qsTr("Not valid JSON, so no constructor: %1").arg(
                                         valueEditor.modeError);
@@ -2037,6 +2189,23 @@ Item {
                 }
 
                 Button {
+                    objectName: "loadBytes"
+                    visible: valueEditor.binary && valueEditor.canEdit
+                    text: qsTr("Load from File…")
+                    small: true
+                    variant: "ghost"
+                    onClicked: valueEditor.openBytesDialog(false)
+                }
+
+                Button {
+                    visible: valueEditor.binary && !valueEditor.loading
+                    text: qsTr("Save to File…")
+                    small: true
+                    variant: "ghost"
+                    onClicked: valueEditor.openBytesDialog(true)
+                }
+
+                Button {
                     text: qsTr("NULL")
                     small: true
                     variant: "ghost"
@@ -2048,6 +2217,7 @@ Item {
                 }
 
                 Button {
+                    visible: !valueEditor.binary
                     text: qsTr("Copy")
                     small: true
                     variant: "ghost"

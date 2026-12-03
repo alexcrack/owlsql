@@ -2,6 +2,7 @@
 // Loads the QML windows offscreen in both themes and fails on any QML warning.
 // Set OWL_SCREENSHOT_DIR to also save <window>-<theme>.png screenshots there.
 #include "appcontext.h"
+#include "binaryvalue.h"
 #include "commandregistry.h"
 #include "editorcontroller.h"
 #include "historymodel.h"
@@ -18,6 +19,8 @@
 #include "uistate.h"
 
 #include <QDir>
+#include <QFile>
+#include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -496,6 +499,46 @@ private slots:
         QTRY_VERIFY(!valueEditor->property("visible").toBool());
         QCOMPARE(rows->changeCount(), 1);
         QCOMPARE(rows->editText(0, 6), u"First line\nSecond line\n\nA longer third paragraph."_s);
+        browser->discardChanges();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // The binary editor (M2.1b-4): hex lines; a picture loaded from a file shows as the
+        // image and is staged on OK.
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 7),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(valueEditor->property("opened").toBool());
+        QVERIFY(valueEditor->property("binary").toBool());
+        QCOMPARE(valueEditor->property("mode").toString(), u"hex"_s);
+        auto *binaryViewer = valueEditor->findChild<QQuickItem *>(u"binaryViewer"_s);
+        QVERIFY(binaryViewer && binaryViewer->isVisible());
+        auto *bytes = qvariant_cast<owl::app::BinaryValue *>(binaryViewer->property("value"));
+        QVERIFY(bytes);
+        QCOMPARE(bytes->size(), 17);
+        QTest::qWait(250);
+        saveShot(window, u"value-editor-hex-"_s + theme);
+
+        QTemporaryDir pictures;
+        const QString picture = pictures.filePath(u"owl.png"_s);
+        {
+            QImage image(240, 160, QImage::Format_ARGB32);
+            image.fill(QColor(u"#3b82f6"_s));
+            for (int x = 0; x < 240; ++x)
+                for (int y = 60; y < 100; ++y)
+                    image.setPixelColor(x, y, QColor(u"#f59e0b"_s));
+            QVERIFY(image.save(picture, "PNG"));
+        }
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "loadFile",
+                                          Q_ARG(QUrl, QUrl::fromLocalFile(picture))));
+        QCOMPARE(valueEditor->property("mode").toString(), u"image"_s);
+        QCOMPARE(bytes->imageSize(), QSize(240, 160));
+        QTest::qWait(300);
+        saveShot(window, u"value-editor-image-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept"));
+        QTRY_VERIFY(!valueEditor->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 1);
+        QFile png(picture);
+        QVERIFY(png.open(QIODevice::ReadOnly));
+        QCOMPARE(rows->bytesAt(0, 7), png.readAll());
         browser->discardChanges();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 

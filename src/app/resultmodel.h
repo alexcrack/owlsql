@@ -113,8 +113,11 @@ public:
     // value un-stages the cell.
     Q_INVOKABLE bool setText(int row, int column, const QString &text);
     Q_INVOKABLE void setNull(const QModelIndexList &indexes);
+    // A binary cell's bytes (other values: their text as UTF-8), and staging new ones.
+    Q_INVOKABLE QByteArray bytesAt(int row, int column) const;
+    Q_INVOKABLE bool setBytes(int row, int column, const QByteArray &bytes);
     // The cell editor for a column (specs/data-grid.md §6): { type: text | bool | enum | set |
-    // date | time | datetime, values: [enum / set members], nullable, timeZone }.
+    // date | time | datetime | binary, values: [enum / set members], nullable, timeZone }.
     Q_INVOKABLE QVariantMap editorFor(int column) const;
     // Why `text` can't be stored in the column (empty: it can): numbers, booleans, dates and
     // times, UUIDs, JSON, enum / set members. The server has the last word.
@@ -122,7 +125,7 @@ public:
     // The current date / time as the column's editor text ("2026-12-03 16:38:12+03:00").
     Q_INVOKABLE QString nowText(int column) const;
     // The value editor popup (Ctrl+Enter; specs/data-grid.md §6): { truncated, fullSize,
-    // editable, nullable, language: json | xml | "", type: the native type }.
+    // editable, nullable, language: json | xml | "", binary, type: the native type }.
     Q_INVOKABLE QVariantMap cellState(int row, int column) const;
     // Pretty-printed (2-space indent) or compact JSON, keys in their order; `text` unchanged
     // when it is not valid JSON.
