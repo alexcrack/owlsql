@@ -19,6 +19,10 @@ public:
     QString quoteLiteral(const Value &value) const override;
     QList<StatementSpan> split(QStringView script) const override;
     StatementClass classify(QStringView statement) const override;
+    QString beginTransactionSql() const override;
+
+protected:
+    QString insertDefaultsSql(const QString &qualifiedTable) const override;
 };
 
 } // namespace owl::mysql

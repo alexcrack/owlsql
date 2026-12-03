@@ -21,6 +21,9 @@ Rectangle {
     // { sort, columns: { order, hidden }, widths: { name: px }, history: [where…] }
     readonly property var savedState: UiState.value(stateKey, {})
     property var history: savedState.history ?? []
+    // Staged grid edits (specs/data-grid.md §5): Main asks before closing a tab that has some.
+    readonly property int changeCount: tableBrowser.model.changeCount
+    readonly property bool isProd: Sessions.info(sessionId).level === "prod"
 
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
@@ -32,6 +35,16 @@ Rectangle {
         if (where !== "")
             root.history = [where].concat(root.history.filter(h => h !== where)).slice(0, 10);
         saveTimer.restart();
+    }
+
+    // Apply (Ctrl+S): straight away, except on production where the SQL is shown first.
+    function requestApply() {
+        if (root.changeCount === 0 || tableBrowser.applying)
+            return;
+        if (root.isProd)
+            previewDialog.show(true);
+        else
+            tableBrowser.apply();
     }
 
     function saveState() {
@@ -69,6 +82,14 @@ Rectangle {
         pageSize: Math.max(1, Settings.value("grid.pageSize"))
         sort: root.savedState.sort ?? []
         onQueryChanged: saveTimer.restart()
+        // Paging, sorting or filtering with staged changes: apply, discard or stay.
+        onChangesPending: pendingDialog.open()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: root.visible && root.changeCount > 0
+        onActivated: root.requestApply()
     }
 
     Connections {
@@ -100,6 +121,35 @@ Rectangle {
                     icon.color: tableBrowser.loading ? Theme.color.danger : "transparent"
                     ToolTip.text: tableBrowser.loading ? qsTr("Cancel") : qsTr("Reload")
                     onClicked: tableBrowser.loading ? tableBrowser.cancel() : tableBrowser.reload()
+                }
+
+                ToolButton {
+                    objectName: "insertRow"
+                    visible: grid.editable
+                    icon.name: "plus"
+                    ToolTip.text: qsTr("Insert row (Ctrl+Insert)")
+                    onClicked: grid.insertRow()
+                }
+
+                ToolButton {
+                    visible: grid.editable
+                    icon.name: "trash"
+                    ToolTip.text: qsTr("Delete selected rows (Ctrl+Delete)")
+                    onClicked: grid.deleteSelection()
+                }
+
+                // Why the rows can't be edited (no key, a view, a read-only session).
+                OwlIcon {
+                    visible: tableBrowser.readOnlyReason !== "" && grid.model.columnCount > 0
+                    name: "lock"
+                    size: Theme.size.iconSmall
+                    color: Theme.color.textMuted
+                    ToolTip.visible: lockHover.hovered
+                    ToolTip.text: tableBrowser.readOnlyReason
+
+                    HoverHandler {
+                        id: lockHover
+                    }
                 }
 
                 Label {
@@ -278,6 +328,94 @@ Rectangle {
             }
         }
 
+        // Staged changes (§5.3): nothing runs until Apply.
+        Rectangle {
+            objectName: "stagedBar"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.max(stagedRow.implicitHeight, Theme.size.toolbar)
+            visible: root.changeCount > 0 || tableBrowser.applyError !== ""
+            color: tableBrowser.applyError !== "" ? Theme.color.dangerSubtle :
+                                                    Theme.color.warningSubtle
+
+            RowLayout {
+                id: stagedRow
+
+                anchors.fill: parent
+                anchors.leftMargin: Theme.space.s
+                anchors.rightMargin: Theme.space.s
+                spacing: Theme.space.s
+
+                OwlIcon {
+                    name: tableBrowser.applyError !== "" ? "alert-circle" : "pencil"
+                    size: Theme.size.iconSmall
+                    color: tableBrowser.applyError !== "" ? Theme.color.danger : Theme.color.warning
+                }
+
+                Label {
+                    objectName: "stagedText"
+                    Layout.fillWidth: true
+                    text: tableBrowser.applyError !== "" ? qsTr("Apply failed: %1").arg(
+                                                               tableBrowser.applyError) : qsTr(
+                                                               "%n change(s) staged", "",
+                                                               root.changeCount)
+                    color: tableBrowser.applyError !== "" ? Theme.color.danger :
+                                                            Theme.color.textPrimary
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                }
+
+                BusyIndicator {
+                    visible: tableBrowser.applying
+                    running: visible
+                    Layout.preferredWidth: Theme.size.iconSmall
+                    Layout.preferredHeight: Theme.size.iconSmall
+                }
+
+                ToolButton {
+                    icon.name: "arrow-back-up"
+                    enabled: grid.model.canUndo && !tableBrowser.applying
+                    ToolTip.text: qsTr("Undo (Ctrl+Z)")
+                    onClicked: grid.model.undo()
+                }
+
+                ToolButton {
+                    icon.name: "arrow-forward-up"
+                    enabled: grid.model.canRedo && !tableBrowser.applying
+                    ToolTip.text: qsTr("Redo (Ctrl+Shift+Z)")
+                    onClicked: grid.model.redo()
+                }
+
+                Button {
+                    text: qsTr("Preview SQL")
+                    small: true
+                    variant: "ghost"
+                    enabled: root.changeCount > 0
+                    onClicked: previewDialog.show(false)
+                }
+
+                Button {
+                    objectName: "discardChanges"
+                    text: qsTr("Discard")
+                    small: true
+                    enabled: root.changeCount > 0 && !tableBrowser.applying
+                    onClicked: tableBrowser.discardChanges()
+                }
+
+                Button {
+                    objectName: "applyChanges"
+                    text: qsTr("Apply")
+                    small: true
+                    variant: "primary"
+                    enabled: root.changeCount > 0 && !tableBrowser.applying
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Run the changes in one transaction (Ctrl+S)")
+                    onClicked: root.requestApply()
+                }
+            }
+        }
+
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -288,7 +426,9 @@ Rectangle {
                 anchors.fill: parent
                 model: tableBrowser.model
                 browser: tableBrowser
+                readOnly: tableBrowser.applying
                 columnWidths: root.savedState.widths ?? {}
+                onApplyRequested: root.requestApply()
                 visible: tableBrowser.model.columnCount > 0
                 onColumnWidthsChanged: saveTimer.restart()
             }
@@ -337,7 +477,7 @@ Rectangle {
                 Label {
                     objectName: "pagerText"
                     text: {
-                        const rows = tableBrowser.model.rowCount;
+                        const rows = tableBrowser.model.loadedRows;
                         const range = rows === 0 ? qsTr("No rows") : qsTr("%1–%2").arg(root.formatCount(
                                                                                            tableBrowser.offset
                                                                                            + 1)).arg(
@@ -392,6 +532,132 @@ Rectangle {
                     color: Theme.color.textSecondary
                     elide: Text.ElideLeft
                     Layout.maximumWidth: root.width / 2
+                }
+            }
+        }
+    }
+
+    // The statements Apply runs, as they run (literals inlined). On production Apply goes
+    // through here.
+    Dialog {
+        id: previewDialog
+
+        property bool confirming: false
+        property var statements: []
+
+        function show(confirming: bool) {
+            previewDialog.confirming = confirming;
+            previewDialog.statements = tableBrowser.changeSql();
+            open();
+        }
+
+        objectName: "previewDialog"
+        title: confirming ? qsTr("Apply on production?") : qsTr("Pending Changes")
+        modal: true
+        width: Math.min(720, root.width - 2 * Theme.space.xl)
+        height: Math.min(520, root.height - 2 * Theme.space.xl)
+        anchors.centerIn: parent
+        onAccepted: tableBrowser.apply()
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.space.s
+
+            Label {
+                Layout.fillWidth: true
+                visible: previewDialog.confirming
+                wrapMode: Text.Wrap
+                text: qsTr(
+                          "“%1” is a production session. These statements run in one transaction:").arg(
+                          Sessions.info(root.sessionId).name ?? "")
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                TextArea {
+                    id: previewSql
+
+                    objectName: "previewSql"
+                    readOnly: true
+                    selectByMouse: true
+                    font: Theme.font.code
+                    wrapMode: TextEdit.Wrap
+                    text: previewDialog.statements.join(";\n") + (previewDialog.statements.length
+                                                                  > 0 ? ";" : "")
+                }
+            }
+        }
+
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Copy")
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    previewSql.selectAll();
+                    previewSql.copy();
+                    previewSql.deselect();
+                }
+            }
+
+            Button {
+                text: qsTr("Close")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+
+            Button {
+                text: qsTr("Apply")
+                variant: previewDialog.confirming ? "danger" : "primary"
+                enabled: previewDialog.statements.length > 0 && !tableBrowser.applying
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+    }
+
+    // Leaving the page with staged changes.
+    Dialog {
+        id: pendingDialog
+
+        objectName: "pendingDialog"
+        title: qsTr("Staged Changes")
+        modal: true
+        width: 420
+        anchors.centerIn: parent
+        closePolicy: Popup.NoAutoClose
+
+        Label {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            wrapMode: Text.Wrap
+            text: qsTr("This page has %n staged change(s). Apply them before moving on?", "",
+                       root.changeCount)
+        }
+
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                onClicked: {
+                    pendingDialog.close();
+                    tableBrowser.cancelPending();
+                }
+            }
+
+            Button {
+                text: qsTr("Discard")
+                variant: "danger"
+                onClicked: {
+                    pendingDialog.close();
+                    tableBrowser.discardChanges();
+                }
+            }
+
+            Button {
+                text: qsTr("Apply")
+                variant: "primary"
+                onClicked: {
+                    pendingDialog.close();
+                    root.requestApply();
                 }
             }
         }

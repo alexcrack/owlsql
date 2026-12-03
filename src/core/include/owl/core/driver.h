@@ -29,8 +29,9 @@ namespace owl {
 // Bumped whenever these interfaces change incompatibly. Plugins declare the version they were
 // built against in their metadata ("coreApi") and are rejected on mismatch (decision 049).
 // 2: IDriver::dialect(), 3: IConnection::catalog(), 4: IDriver::connectionForm() / parseUrl(),
-// 5: IDialect::qualifiedName() / browseQuery() / countQuery()
-inline constexpr int coreApiVersion = 5;
+// 5: IDialect::qualifiedName() / browseQuery() / countQuery(),
+// 6: IDialect::rowChangeSql() / beginTransactionSql()
+inline constexpr int coreApiVersion = 6;
 
 struct SslOptions
 {

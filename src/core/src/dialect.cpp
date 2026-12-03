@@ -303,6 +303,52 @@ QString SqlDialect::quoteBytes(const QByteArray &bytes) const
     return QStringLiteral("X'") + QString::fromLatin1(bytes.toHex()) + u'\'';
 }
 
+QString SqlDialect::rowChangeSql(const RowChange &change) const
+{
+    const QString table = qualifiedName(change.table);
+    const auto where = [this, &change] {
+        QStringList parts;
+        for (const auto &[column, value] : change.key)
+            parts << quoteIdentifier(column)
+                    + (value.isNull() ? u" IS NULL"_s : u" = "_s + quoteLiteral(value));
+        return QStringLiteral(" WHERE ") + parts.join(u" AND "_s);
+    };
+    switch (change.kind) {
+    case RowChange::Kind::Insert: {
+        if (change.values.isEmpty())
+            return insertDefaultsSql(table);
+        QStringList columns;
+        QStringList values;
+        for (const auto &[column, value] : change.values) {
+            columns << quoteIdentifier(column);
+            values << quoteLiteral(value);
+        }
+        return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+            .arg(table, columns.join(u", "_s), values.join(u", "_s));
+    }
+    case RowChange::Kind::Update: {
+        QStringList sets;
+        for (const auto &[column, value] : change.values)
+            sets << quoteIdentifier(column) + u" = "_s + quoteLiteral(value);
+        return QStringLiteral("UPDATE ") + table + QStringLiteral(" SET ") + sets.join(u", "_s)
+            + where();
+    }
+    case RowChange::Kind::Delete:
+        return QStringLiteral("DELETE FROM ") + table + where();
+    }
+    return {};
+}
+
+QString SqlDialect::beginTransactionSql() const
+{
+    return QStringLiteral("BEGIN");
+}
+
+QString SqlDialect::insertDefaultsSql(const QString &qualifiedTable) const
+{
+    return QStringLiteral("INSERT INTO ") + qualifiedTable + QStringLiteral(" DEFAULT VALUES");
+}
+
 QString SqlDialect::quoteLiteral(const Value &value) const
 {
     switch (value.kind()) {

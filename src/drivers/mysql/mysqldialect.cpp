@@ -239,4 +239,14 @@ StatementClass MySqlDialect::classify(QStringView statement) const
     return base;
 }
 
+QString MySqlDialect::beginTransactionSql() const
+{
+    return QStringLiteral("START TRANSACTION");
+}
+
+QString MySqlDialect::insertDefaultsSql(const QString &qualifiedTable) const
+{
+    return QStringLiteral("INSERT INTO ") + qualifiedTable + QStringLiteral(" () VALUES ()");
+}
+
 } // namespace owl::mysql
