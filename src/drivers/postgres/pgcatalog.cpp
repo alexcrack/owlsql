@@ -505,7 +505,8 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
         c.collation = text(r.at(7));
         c.comment = text(r.at(8));
         if (!r.at(9).isNull()) {
-            for (const QJsonValue &label : QJsonDocument::fromJson(text(r.at(9)).toUtf8()).array())
+            const QJsonArray labels = QJsonDocument::fromJson(text(r.at(9)).toUtf8()).array();
+            for (const auto &label : labels)
                 c.enumValues << label.toString();
         }
         t.columns.append(c);

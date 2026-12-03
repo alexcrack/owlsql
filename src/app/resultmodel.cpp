@@ -15,6 +15,7 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <ranges>
@@ -445,7 +446,7 @@ bool isBoolColumn(const ColumnInfo &c)
 
 const QRegularExpression &pattern(int which)
 {
-    static const QRegularExpression patterns[] = {
+    static const std::array patterns = {
         // 0 date: 2026-12-03 (also 0000-00-00)
         QRegularExpression(uR"(^(\d{4,})-(\d{2})-(\d{2})$)"_s),
         // 1 time: 16:38[:12[.123456]], MySQL TIME up to ±838 hours, optional zone
@@ -460,7 +461,7 @@ const QRegularExpression &pattern(int which)
         // 4 number
         QRegularExpression(uR"(^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$)"_s),
     };
-    return patterns[which];
+    return patterns.at(static_cast<std::size_t>(which));
 }
 
 bool validDate(const QString &text)
@@ -640,12 +641,14 @@ void ResultModel::cycleBool(int row, int column)
         return;
     const Value &v = value(row, column);
     const bool mysqlInt = m_columns.at(src).kind == ValueKind::Int;
+    // NULL / default → true → false → NULL (when allowed) → true.
+    const bool isTrue = !v.isNull() && !isDefaultCell(row, src)
+        && (v.kind() == ValueKind::Bool ? v.toBool() : v.toInt() != 0);
+    const bool isFalse = !v.isNull() && !isDefaultCell(row, src) && !isTrue;
     Value next;
-    if (v.isNull() || isDefaultCell(row, src))
-        next = mysqlInt ? Value::fromInt(1) : Value::fromBool(true);
-    else if (v.kind() == ValueKind::Bool ? v.toBool() : v.toInt() != 0)
+    if (isTrue)
         next = mysqlInt ? Value::fromInt(0) : Value::fromBool(false);
-    else if (sourceNullable(src))
+    else if (isFalse && sourceNullable(src))
         next = Value::null();
     else
         next = mysqlInt ? Value::fromInt(1) : Value::fromBool(true);
