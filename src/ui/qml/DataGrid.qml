@@ -18,6 +18,8 @@ Item {
 
     required property ResultModel model
     property TableBrowser browser: null
+    // The value editor's JSON view last chosen: "code" or "constructor".
+    property string jsonMode: "code"
     // Copy as… without a browser (query results): (indexes, format) => bool.
     property var copier: null
     property bool colorByType: Settings.value("grid.colorByType")
@@ -1729,6 +1731,11 @@ Item {
         property string loadError
         // The text shown when it opened: applying it unchanged stages nothing.
         property string shown
+        // JSON only: "code" (the text) or "constructor" (the tree, JsonConstructor). The last
+        // one chosen is used again when it can be: text that is not JSON opens in code.
+        property string mode: "code"
+        property string modeError
+        readonly property bool constructing: mode === "constructor"
         readonly property bool canEdit: root.editable && state.editable === true && !loading
         readonly property string language: state.language ?? ""
         readonly property string problem: canEdit && valueArea.text !== shown ? root.model.inputError(
@@ -1748,7 +1755,10 @@ Item {
                 show(typed ?? root.model.editText(row, column), typed !== undefined);
             wrapBox.checked = language === "";
             open();
-            valueArea.forceActiveFocus();
+            if (constructing)
+                constructor.forceActiveFocus();
+            else
+                valueArea.forceActiveFocus();
         }
 
         function show(text: string, typed: bool) {
@@ -1758,9 +1768,39 @@ Item {
             valueArea.text = t;
             shown = typed ? root.model.editText(row, column) : t;
             valueArea.cursorPosition = 0;
+            mode = "code";
+            modeError = "";
+            if (language === "json" && root.jsonMode === "constructor" && !loading)
+                setMode("constructor");
+        }
+
+        function setMode(next: string) {
+            if (next === "constructor") {
+                if (!constructor.load(valueArea.text)) {
+                    modeError = constructor.json.error;
+                    return;
+                }
+                modeError = "";
+            } else {
+                syncText();
+            }
+            mode = next;
+            root.jsonMode = next;
+            if (next === "code")
+                valueArea.forceActiveFocus();
+        }
+
+        // The constructor's document into the text, when it was changed there.
+        function syncText() {
+            if (!constructing)
+                return;
+            constructor.forceActiveFocus(); // the field being typed in commits its edit
+            if (constructor.json.modified)
+                valueArea.text = constructor.json.toJson(false);
         }
 
         function accept() {
+            syncText();
             if (!canEdit || valueArea.text === shown) {
                 close();
                 return;
@@ -1831,8 +1871,53 @@ Item {
                     Layout.fillWidth: true
                 }
 
-                Button {
+                // Code | Constructor (design-system.md §8.5).
+                Rectangle {
                     visible: valueEditor.language === "json"
+                    implicitWidth: modeRow.implicitWidth + 2 * Theme.space.xxs
+                    implicitHeight: modeRow.implicitHeight + 2 * Theme.space.xxs
+                    radius: Theme.radius.control
+                    color: Theme.color.bgSunken
+                    border.color: Theme.color.borderSubtle
+
+                    Row {
+                        id: modeRow
+
+                        anchors.centerIn: parent
+
+                        Repeater {
+                            model: [
+                                {
+                                    mode: "code",
+                                    label: qsTr("Code")
+                                },
+                                {
+                                    mode: "constructor",
+                                    label: qsTr("Constructor")
+                                }
+                            ]
+
+                            ToolButton {
+                                required property var modelData
+
+                                objectName: "jsonMode_" + modelData.mode
+                                text: modelData.label
+                                implicitHeight: Theme.size.controlSmall
+                                font: Theme.font.uiSmall
+                                checkable: true
+                                checked: valueEditor.mode === modelData.mode
+                                enabled: !valueEditor.loading
+                                onClicked: {
+                                    checked = Qt.binding(() => valueEditor.mode === modelData.mode);
+                                    valueEditor.setMode(modelData.mode);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    visible: valueEditor.language === "json" && !valueEditor.constructing
                     text: qsTr("Format")
                     small: true
                     variant: "ghost"
@@ -1841,7 +1926,7 @@ Item {
                 }
 
                 Button {
-                    visible: valueEditor.language === "json"
+                    visible: valueEditor.language === "json" && !valueEditor.constructing
                     text: qsTr("Compact")
                     small: true
                     variant: "ghost"
@@ -1851,12 +1936,14 @@ Item {
                 CheckBox {
                     id: wrapBox
 
+                    visible: !valueEditor.constructing
                     text: qsTr("Wrap")
                     checked: true
                 }
             }
 
             ScrollView {
+                visible: !valueEditor.constructing
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
@@ -1878,6 +1965,23 @@ Item {
                             valueArea.insert(valueArea.cursorPosition, "  ");
                             event.accepted = true;
                         }
+                    }
+                }
+            }
+
+            JsonConstructor {
+                id: constructor
+
+                objectName: "jsonConstructor"
+                visible: valueEditor.constructing
+                readOnly: !valueEditor.canEdit
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Keys.onPressed: event => {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (
+                                event.modifiers & Qt.ControlModifier)) {
+                        valueEditor.accept();
+                        event.accepted = true;
                     }
                 }
             }
@@ -1904,8 +2008,16 @@ Item {
                     elide: Text.ElideRight
                     font: Theme.font.uiSmall
                     color: valueEditor.problem !== "" || valueEditor.loadError !== ""
-                           ? Theme.color.danger : Theme.color.textMuted
+                           || valueEditor.modeError !== "" || valueEditor.constructing
+                           && constructor.notice !== "" ? Theme.color.danger : Theme.color.textMuted
                     text: {
+                        if (valueEditor.modeError !== "")
+                            return qsTr("Not valid JSON, so no constructor: %1").arg(
+                                        valueEditor.modeError);
+                        if (valueEditor.constructing)
+                            return constructor.notice !== "" ? constructor.notice : "✓ " + qsTr(
+                                                                   "valid JSON · %n node(s)", "",
+                                                                   constructor.json.nodeCount);
                         if (valueEditor.problem !== "")
                             return valueEditor.problem;
                         if (valueEditor.loadError !== "")
@@ -1940,6 +2052,7 @@ Item {
                     small: true
                     variant: "ghost"
                     onClicked: {
+                        valueEditor.syncText();
                         valueArea.selectAll();
                         valueArea.copy();
                         valueArea.deselect();

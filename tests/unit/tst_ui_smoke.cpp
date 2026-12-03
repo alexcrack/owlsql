@@ -6,6 +6,7 @@
 #include "editorcontroller.h"
 #include "historymodel.h"
 #include "iconprovider.h"
+#include "jsontreemodel.h"
 #include "logmodel.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
@@ -449,6 +450,39 @@ private slots:
         QTest::qWait(250);
         saveShot(window, u"value-editor-json-"_s + theme);
         QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept")); // unchanged: nothing staged
+        QTRY_VERIFY(!valueEditor->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 0);
+
+        // The constructor (M2.1b-3): the same document as a tree; an edit there is staged as
+        // text with the key order kept. The mode is remembered for the next JSON value.
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 8),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(valueEditor->property("opened").toBool());
+        QVERIFY(
+            QMetaObject::invokeMethod(valueEditor, "setMode", Q_ARG(QString, u"constructor"_s)));
+        QVERIFY(valueEditor->property("constructing").toBool());
+        auto *constructor = valueEditor->findChild<QQuickItem *>(u"jsonConstructor"_s);
+        QVERIFY(constructor && constructor->isVisible());
+        auto *json = qvariant_cast<owl::app::JsonTreeModel *>(constructor->property("json"));
+        QVERIFY(json);
+        QCOMPARE(json->nodeCount(), 8);
+        QTest::qWait(250);
+        saveShot(window, u"value-editor-constructor-"_s + theme);
+        const QModelIndex doc = json->index(0, 0);
+        QVERIFY(json->setValue(json->index(0, 0, doc), u"blue"_s));
+        json->addChild(json->index(1, 0, doc), u"number"_s);
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept"));
+        QTRY_VERIFY(!valueEditor->property("visible").toBool());
+        QCOMPARE(rows->changeCount(), 1);
+        QCOMPARE(rows->editText(0, 8).remove(u'\n').remove(u' '),
+                 u"{\"color\":\"blue\",\"sizes\":[1,2,3,0],\"tags\":{\"new\":true}}"_s);
+        browser->discardChanges();
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 1), Q_ARG(int, 8),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_VERIFY(valueEditor->property("opened").toBool());
+        QVERIFY(valueEditor->property("constructing").toBool());
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "setMode", Q_ARG(QString, u"code"_s)));
+        QVERIFY(QMetaObject::invokeMethod(valueEditor, "accept"));
         QTRY_VERIFY(!valueEditor->property("visible").toBool());
         QCOMPARE(rows->changeCount(), 0);
 

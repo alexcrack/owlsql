@@ -192,6 +192,11 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 > the grid (§6.3 of the driver API) is fetched whole by the row key when its editor opens (F2,
 > Ctrl+Enter) and is editable from then on; without a key the preview is shown read-only with
 > its full size.
+>
+> **Implemented (M2.1b-3, decision 207):** JSON values switch between *Code* and *Constructor*
+> (design-system.md §8.5): a tree with key, type and value per row, add key / item, move up /
+> down and remove; key order and number digits are kept. The last mode chosen is reused; text
+> that is not JSON stays in Code with the parse error.
 
 ---
 
