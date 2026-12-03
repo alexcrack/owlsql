@@ -79,6 +79,14 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   197–198). — #27
 - [x] **1.13b History** — `history.db` with a batching writer, FTS5 search, retention and the prod
   opt-out; History panel, open from history in a query tab (decisions 199–200). — #28
+- [ ] **1.14 M1 polish** — fixes and changes from using M1:
+  - [x] **1.14a Icons and colours** — sessions show a server icon in their tag colour; tree groups
+    show their children's plural icon or a stacked copy of it; object and tab icons take theme
+    colours (`object.*` tokens); green Run, red Stop (decision 201). — #29
+  - [ ] **1.14b Zoom and pane dividers** — View → Zoom In / Out / Default zoom (saved); easier
+    to grab dividers.
+  - [ ] **1.14c Grid type colours** — more type families (real, text, binary, date/time,
+    spatial, …), per-theme, configurable in `settings.json`.
 - [ ] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;
   CI runs the server integration tests; no known crash or data-loss bug.
 

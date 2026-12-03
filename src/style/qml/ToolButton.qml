@@ -6,6 +6,7 @@ import QtQuick.Templates as T
 import OwlSql.Theme
 
 // Square ghost button for toolbars: ToolButton { icon.name: "refresh"; ToolTip.text: qsTr("Refresh") }
+// icon.color, when set, tints the icon while the button is enabled (green Run, red Stop).
 T.ToolButton {
     id: control
 
@@ -31,6 +32,7 @@ T.ToolButton {
         color: !control.enabled ? Theme.color.textDisabled : control.checked
                                   ? Theme.color.accentText : control.hovered
                                     ? Theme.color.textPrimary : Theme.color.textSecondary
+        iconColor: control.enabled && control.icon.color.a > 0 ? control.icon.color : color
     }
 
     background: Rectangle {

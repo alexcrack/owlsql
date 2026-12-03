@@ -158,11 +158,11 @@ Frame {
             Layout.fillWidth: true
             spacing: Theme.space.s
 
-            TagDot {
+            ServerIcon {
                 tag: root.draft.tag || (root.draft.level === "prod" ? "red" : root.draft.level
                                                                       === "staging" ? "blue" :
                                                                                       "green")
-                diameter: 10
+                size: Theme.size.icon
             }
 
             Label {

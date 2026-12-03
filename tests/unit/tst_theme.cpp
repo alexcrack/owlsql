@@ -7,6 +7,7 @@
 #include <QSignalSpy>
 #include <QTest>
 
+using namespace Qt::StringLiterals;
 using owl::theme::IconProvider;
 using owl::theme::ThemeManager;
 
@@ -119,6 +120,45 @@ private slots:
             }
         }
         QVERIFY2(foundRed, "expected opaque red stroke pixels");
+    }
+
+    void iconProviderStacksIcons()
+    {
+        IconProvider provider;
+        QSize size;
+        const QImage plain
+            = provider.requestImage(u"table?color=%23ff0000"_s, &size, QSize(32, 32));
+        const QImage stacked
+            = provider.requestImage(u"stacked-table?color=%23ff0000"_s, &size, QSize(32, 32));
+        QCOMPARE(size, QSize(32, 32));
+        QVERIFY(!stacked.isNull());
+        QVERIFY(stacked != plain);
+        // The back copy shows top right, where the plain icon has nothing (its box is 2..22/24).
+        bool backCopy = false;
+        for (int y = 0; y < 4 && !backCopy; ++y)
+            for (int x = 28; x < 32 && !backCopy; ++x)
+                backCopy = stacked.pixelColor(x, y).alpha() > 0;
+        QVERIFY(backCopy);
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Unknown icon"_s));
+        QVERIFY(provider.requestImage(u"stacked-no-such-icon"_s, &size, {}).isNull());
+    }
+
+    void objectColorKeys()
+    {
+        QCOMPARE(ThemeManager::objectColorKey(u"table"_s), u"objectTable"_s);
+        QCOMPARE(ThemeManager::objectColorKey(u"stacked-table"_s), u"objectTable"_s);
+        QCOMPARE(ThemeManager::objectColorKey(u"box-multiple"_s), u"objectType"_s);
+        QCOMPARE(ThemeManager::objectColorKey(u"stacked-bolt"_s), u"objectTrigger"_s);
+        QCOMPARE(ThemeManager::objectColorKey(u"refresh"_s), QString());
+        // Every key is a colour token.
+        ThemeManager theme(ThemeManager::Paths{}, nullptr);
+        for (const QString &icon : theme.iconNames()) {
+            const QString key = ThemeManager::objectColorKey(icon);
+            if (!key.isEmpty())
+                QVERIFY2(
+                    theme.color()->property(key.toLatin1().constData()).value<QColor>().isValid(),
+                    qPrintable(key));
+        }
     }
 
     void iconProviderRejectsBadNames()

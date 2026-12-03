@@ -54,6 +54,22 @@
     "grid.json": "#8A6A00",
     "grid.binary": "#7A5530",
 
+    "object.database": "#B5730F",
+    "object.schema": "#6B4FC9",
+    "object.table": "#2F6DB5",
+    "object.view": "#13897E",
+    "object.routine": "#C2407F",
+    "object.sequence": "#D9692B",
+    "object.type": "#7A5530",
+    "object.extension": "#2E8A57",
+    "object.event": "#9C7A0C",
+    "object.column": "#4E4943",
+    "object.key": "#9C7A0C",
+    "object.index": "#2E8A57",
+    "object.trigger": "#D9692B",
+    "object.constraint": "#7D3E98",
+    "object.query": "#2F7A3A",
+
     "shadow": "#1F000000"
   }
 }

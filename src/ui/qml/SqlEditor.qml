@@ -113,7 +113,7 @@ Item {
                     visible: error || lineNumber.line === gutter.statementLine
                     name: error ? "alert-circle" : "player-play"
                     size: Theme.size.iconSmall
-                    color: error ? Theme.color.danger : Theme.color.accentText
+                    color: error ? Theme.color.danger : Theme.color.success
 
                     ToolTip.visible: error && gutterHover.hovered
                     ToolTip.text: editorController.errorMessage

@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
@@ -208,6 +209,37 @@ QStringList ThemeManager::iconNames() const
     for (QString &name : names)
         name.chop(4); // ".svg"
     return names;
+}
+
+QString ThemeManager::objectColorKey(const QString &icon)
+{
+    static const QHash<QString, QString> keys{
+        {QStringLiteral("database"), QStringLiteral("objectDatabase")},
+        {QStringLiteral("schema"), QStringLiteral("objectSchema")},
+        {QStringLiteral("table"), QStringLiteral("objectTable")},
+        {QStringLiteral("eye"), QStringLiteral("objectView")},
+        {QStringLiteral("table-shortcut"), QStringLiteral("objectView")},
+        {QStringLiteral("list-numbers"), QStringLiteral("objectSequence")},
+        {QStringLiteral("math-function"), QStringLiteral("objectRoutine")},
+        {QStringLiteral("terminal-2"), QStringLiteral("objectRoutine")},
+        {QStringLiteral("box"), QStringLiteral("objectType")},
+        {QStringLiteral("box-multiple"), QStringLiteral("objectType")},
+        {QStringLiteral("puzzle"), QStringLiteral("objectExtension")},
+        {QStringLiteral("calendar-event"), QStringLiteral("objectEvent")},
+        {QStringLiteral("columns"), QStringLiteral("objectColumn")},
+        {QStringLiteral("table-column"), QStringLiteral("objectColumn")},
+        {QStringLiteral("key"), QStringLiteral("objectKey")},
+        {QStringLiteral("list-details"), QStringLiteral("objectIndex")},
+        {QStringLiteral("bolt"), QStringLiteral("objectTrigger")},
+        {QStringLiteral("link"), QStringLiteral("objectConstraint")},
+        {QStringLiteral("fingerprint"), QStringLiteral("objectConstraint")},
+        {QStringLiteral("circle-check"), QStringLiteral("objectConstraint")},
+        {QStringLiteral("lock"), QStringLiteral("objectConstraint")},
+    };
+    QStringView name(icon);
+    if (name.startsWith(u"stacked-"))
+        name = name.mid(8);
+    return keys.value(name.toString());
 }
 
 QString ThemeManager::tokenKeyToName(const QString &key)

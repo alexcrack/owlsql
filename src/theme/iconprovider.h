@@ -8,7 +8,8 @@ class QQmlEngine;
 namespace owl::theme {
 
 // Serves tinted icons: image://owlicon/<name>?color=<#rrggbb|#aarrggbb>[&stroke=<width>]
-// <name> is a Tabler outline icon bundled under :/owlsql/icons/tabler/.
+// <name> is a Tabler outline icon bundled under :/owlsql/icons/tabler/; "stacked-<name>" draws it
+// twice, offset, for a group of such objects ("stacked-table" for Tables).
 class IconProvider : public QQuickImageProvider
 {
 public:
