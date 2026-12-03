@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 
 using namespace Qt::StringLiterals;
 
@@ -202,7 +203,7 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
     const Value &v = value(index.row(), index.column());
     const int src = source(index.column());
     const auto edit = m_edits.constFind(index.row());
-    const bool isDefault = edit != m_edits.cend() && edit->inserted && !edit->values.contains(src);
+    const bool isDefault = isDefaultCell(index.row(), src);
     switch (role) {
     case Qt::DisplayRole:
         return isDefault ? u"DEFAULT"_s : displayText(v);
@@ -386,6 +387,12 @@ bool ResultModel::sourceEditable(int row, int src) const
     return inserted || !originalValue(row, src).isTruncated();
 }
 
+bool ResultModel::isDefaultCell(int row, int src) const
+{
+    const auto edit = m_edits.constFind(row);
+    return edit != m_edits.cend() && edit->inserted && !edit->values.contains(src);
+}
+
 bool ResultModel::isCellEditable(int row, int column) const
 {
     return sourceEditable(row, source(column));
@@ -483,7 +490,7 @@ bool ResultModel::setText(int row, int column, const QString &text)
         return false;
     const Value v = parseInput(m_columns.at(src), text);
     if (v == value(row, column) && v.kind() == value(row, column).kind()
-        && !(m_edits.value(row).inserted && !m_edits.value(row).values.contains(src)))
+        && !isDefaultCell(row, src))
         return true; // nothing changes
     snapshot();
     stageValue(row, src, v);
@@ -539,7 +546,7 @@ int ResultModel::duplicateRows(const QModelIndexList &indexes)
         RowEdit edit{.values = {}, .inserted = true, .deleted = false};
         for (int src = 0; src < m_columns.size(); ++src) {
             if (!m_noCopyColumns.contains(src) && !m_readOnlyColumns.contains(src)
-                && !(m_edits.value(from).inserted && !m_edits.value(from).values.contains(src)))
+                && !isDefaultCell(from, src))
                 edit.values.insert(src, sourceValue(from, src));
         }
         m_cells.resize(m_cells.size() + m_columns.size());
@@ -575,8 +582,7 @@ void ResultModel::deleteRows(const QModelIndexList &indexes)
     snapshot();
     const bool allMarked = std::ranges::all_of(
         rows, [this](int r) { return r < baseRows() && m_edits.value(r).deleted; });
-    for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
-        const int row = *it;
+    for (const int row : std::views::reverse(rows)) {
         if (row >= baseRows()) {
             removeInsertedRow(row);
             continue;
@@ -596,11 +602,11 @@ void ResultModel::revertRows(const QModelIndexList &indexes)
     if (rows.isEmpty() || std::ranges::none_of(rows, [this](int r) { return m_edits.contains(r); }))
         return;
     snapshot();
-    for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
-        if (*it >= baseRows())
-            removeInsertedRow(*it);
+    for (const int row : std::views::reverse(rows)) {
+        if (row >= baseRows())
+            removeInsertedRow(row);
         else
-            m_edits.remove(*it);
+            m_edits.remove(row);
     }
     emit rowsChanged();
     changed(rows.first(), qMin(rows.last(), rowCount() - 1));

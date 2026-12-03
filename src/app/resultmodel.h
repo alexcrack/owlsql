@@ -182,6 +182,8 @@ private:
     const Value &sourceValue(int row, int src) const;
     const Value &originalValue(int row, int src) const;
     bool sourceEditable(int row, int src) const;
+    // An unset cell of an inserted row: left to the column default.
+    bool isDefaultCell(int row, int src) const;
     QList<int> rowsOf(const QModelIndexList &indexes) const; // distinct, ascending
     void snapshot(); // before a change: for undo
     void restore(const EditState &state);
