@@ -107,6 +107,12 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
+      # Here rather than in the lint job: qmllint needs the QML type registrations, which compile
+      # most of the libraries.
+      - name: qmllint
+        if: runner.os == 'Linux'
+        run: cmake --build --preset ci --target all_qmllint
+
       - name: Test
         run: ctest --preset ci
 
@@ -137,10 +143,11 @@ jobs:
         uses: ./.github/actions/setup-deps
 
       # clang-tidy needs compile_commands.json and the generated moc / autogen sources, not a full
-      # build (which took ~7 min).
+      # build (which took ~7 min). AUTOGEN_ORIGIN_DEPENDS off: moc doesn't wait for the libraries a
+      # target links to be built.
       - name: Configure & generate sources (compile_commands.json, moc)
         run: |
-          cmake --preset ci -DCMAKE_GLOBAL_AUTOGEN_TARGET=ON
+          cmake --preset ci -DCMAKE_GLOBAL_AUTOGEN_TARGET=ON -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF
           cmake --build --preset ci --target autogen
 
       # Files whose preprocessed source, flags, .clang-tidy and clang-tidy version are unchanged
@@ -161,6 +168,3 @@ jobs:
         with:
           path: .clang-tidy-cache
           key: clang-tidy-${{ env.CLANG_TIDY_VERSION }}-${{ github.run_id }}
-
-      - name: qmllint
-        run: cmake --build --preset ci --target all_qmllint
