@@ -187,7 +187,18 @@ private slots:
                u"(2, printf('%.*c', 100000, 'x'), NULL)"_s
             // M2.1b-4: bytes, one larger than the preview.
             << u"CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)"_s
-            << u"INSERT INTO blobs VALUES (1, X'00FF'), (2, zeroblob(100000)), (3, NULL)"_s;
+            << u"INSERT INTO blobs VALUES (1, X'00FF'), (2, zeroblob(100000)), (3, NULL)"_s
+            // M2.2: foreign keys, one of them on two columns.
+            << u"CREATE TABLE category (id INTEGER PRIMARY KEY, code TEXT, title TEXT UNIQUE)"_s
+            << u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 119) "
+               u"INSERT INTO category SELECT i, 'c' || i, 'Category ' || i FROM n"_s
+            << u"INSERT INTO category VALUES (120, 'odd', 'Tools_100%')"_s
+            << u"CREATE TABLE pair (x INTEGER, y TEXT, PRIMARY KEY (x, y))"_s
+            << u"INSERT INTO pair VALUES (1, 'p')"_s
+            << u"CREATE TABLE gadget (id INTEGER PRIMARY KEY, name TEXT, "
+               u"category_id INTEGER REFERENCES category (id), x INTEGER, y TEXT, "
+               u"FOREIGN KEY (x, y) REFERENCES pair (x, y))"_s
+            << u"INSERT INTO gadget VALUES (1, 'g1', 3, 1, 'p'), (2, 'g2', NULL, NULL, NULL)"_s;
         execInTarget(sql);
 
         m_db = std::make_unique<AppDatabase>(u"browser"_s);
@@ -955,6 +966,98 @@ private slots:
         QCOMPARE(targetRows(u"SELECT length(data) || ':' || hex(substr(data, 99999)) FROM blobs "
                             u"WHERE id = 2"_s),
                  QStringList{u"100000:007A"_s});
+    }
+
+    // Foreign keys (M2.2, specs/data-grid.md §7): the jump's target and filter, the lookup
+    // picker's pages and search.
+    void foreignKeys()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"gadget"_s));
+        QVERIFY(idle(browser));
+        ResultModel *model = browser.model();
+        QTRY_VERIFY(model->isEditable());
+        QStringList fkColumns = browser.foreignKeyColumns();
+        fkColumns.sort();
+        QCOMPARE(fkColumns, (QStringList{u"category_id"_s, u"x"_s, u"y"_s}));
+        const int category = model->columnOf(u"category_id"_s);
+        QCOMPARE(model->editorFor(category).value(u"type"_s).toString(), u"fk"_s);
+        // Two columns: jumps, but no picker.
+        QCOMPARE(model->editorFor(model->columnOf(u"x"_s)).value(u"type"_s).toString(), u"text"_s);
+
+        QVariantMap ref = browser.referenceOf(0, category);
+        QCOMPARE(ref.value(u"title"_s).toString(), u"category"_s);
+        QCOMPARE(ref.value(u"filter"_s).toString(), u"\"id\" = 3"_s);
+        QCOMPARE(ObjectPath::fromVariant(ref.value(u"path"_s)),
+                 ObjectPath::fromVariant(pathTo(u"table"_s, u"category"_s)));
+        ref = browser.referenceOf(0, model->columnOf(u"y"_s));
+        QCOMPARE(ref.value(u"filter"_s).toString(), u"\"x\" = 1 AND \"y\" = 'p'"_s);
+        QCOMPARE(ref.value(u"title"_s).toString(), u"pair"_s);
+        QVERIFY(browser.referenceOf(1, category).isEmpty()); // NULL: nowhere to go
+        QVERIFY(browser.referenceOf(0, model->columnOf(u"name"_s)).isEmpty());
+        // A staged value is where it points now.
+        QVERIFY(model->setText(0, category, u"7"_s));
+        QCOMPARE(browser.referenceOf(0, category).value(u"filter"_s).toString(), u"\"id\" = 7"_s);
+        model->discardChanges();
+
+        QSignalSpy loaded(&browser, &TableBrowser::lookupLoaded);
+        QSignalSpy failed(&browser, &TableBrowser::lookupFailed);
+        const auto page = [&](const QString &search, int offset) {
+            loaded.clear();
+            if (!browser.lookup(category, search, offset) || !loaded.wait(5000))
+                return QVariantList{};
+            return loaded.at(0).at(2).toList();
+        };
+        QVariantList rows = page({}, 0);
+        QCOMPARE(rows.size(), TableBrowser::LookupPageSize);
+        QVERIFY(loaded.at(0).at(3).toBool()); // more
+        QCOMPARE(loaded.at(0).at(4).toString(), u"title"_s); // unique text column
+        QCOMPARE(rows.first().toMap().value(u"key"_s).toString(), u"1"_s);
+        QCOMPARE(rows.first().toMap().value(u"label"_s).toString(), u"Category 1"_s);
+        rows = page({}, 100);
+        QCOMPARE(rows.size(), 20);
+        QVERIFY(!loaded.at(0).at(3).toBool());
+        QCOMPARE(loaded.at(0).at(1).toInt(), 100);
+
+        // Anywhere in the label, any case; the key from its value.
+        rows = page(u"CATEGORY 11"_s, 0);
+        QCOMPARE(rows.size(), 11); // 11, 110…119
+        rows = page(u"42"_s, 0);
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value(u"key"_s).toString(), u"42"_s);
+        // What is typed is a search, not a pattern.
+        rows = page(u"_100%"_s, 0);
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value(u"label"_s).toString(), u"Tools_100%"_s);
+        QCOMPARE(page(u"no such thing"_s, 0).size(), 0);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(!browser.lookup(model->columnOf(u"x"_s), {}, 0)); // two columns
+    }
+
+    void displayColumn()
+    {
+        TableDef t;
+        const auto column = [](const QString &name, ValueKind kind) {
+            ColumnDef c;
+            c.name = name;
+            c.kind = kind;
+            return c;
+        };
+        t.columns = {column(u"id"_s, ValueKind::Int), column(u"notes"_s, ValueKind::Text),
+                     column(u"Title"_s, ValueKind::Text), column(u"email"_s, ValueKind::Text)};
+        QCOMPARE(TableBrowser::displayColumnOf(t, {u"id"_s}), u"Title"_s); // by name, in order
+        IndexDef unique;
+        unique.columns = {u"email"_s};
+        unique.unique = true;
+        t.indexes = {unique};
+        QCOMPARE(TableBrowser::displayColumnOf(t, {u"id"_s}), u"email"_s); // unique alone
+        t.indexes.clear();
+        t.columns = {column(u"code"_s, ValueKind::Text), column(u"n"_s, ValueKind::Int),
+                     column(u"remark"_s, ValueKind::Text)};
+        QCOMPARE(TableBrowser::displayColumnOf(t, {u"code"_s}), u"remark"_s); // not the key
+        t.columns = {column(u"id"_s, ValueKind::Int)};
+        QCOMPARE(TableBrowser::displayColumnOf(t, {u"id"_s}), QString());
     }
 
     void readOnlyReasons()

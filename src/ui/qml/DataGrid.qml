@@ -33,6 +33,31 @@ Item {
     signal applyRequested
     // A short message for the owner to show (paste results).
     signal notice(string text)
+    // A foreign key cell followed (Ctrl+Click, menu): the parent table, filtered to its row.
+    signal openReference(var path, string title, string filter)
+    // Shown columns in a foreign key (specs/data-grid.md §7), by shown column.
+    property int _columnsVersion: 0
+    readonly property var fkByColumn: {
+        const names = root.browser ? root.browser.foreignKeyColumns : [];
+        const flags = [];
+        if (root._columnsVersion >= 0 && names.length > 0)
+            for (let c = 0; c < root.model.columnCount; ++c)
+                flags.push(names.includes(root.model.columnName(c)));
+        return flags;
+    }
+
+    function followReference(row: int, column: int) {
+        if (root.browser && !root.browser.followReference(row, column) && root.fkByColumn[column])
+            root.notice(qsTr("NULL: no referenced row"));
+    }
+
+    Connections {
+        target: root.browser
+
+        function onReferenceResolved(path: var, title: string, filter: string) {
+            root.openReference(path, title, filter);
+        }
+    }
     // A value the cell editor refused: the editor reopens with it (row, column, text).
     property var _retry: null
     // Value colour per type family (ResultModel.family; design-system.md §3.5): the theme's,
@@ -246,6 +271,8 @@ Item {
         const current = text ?? root.model.editText(row, column);
         if (spec.type === "date" || spec.type === "datetime")
             datePicker.openFor(row, column, spec, current);
+        else if (spec.type === "fk")
+            lookupPicker.openFor(row, column, spec, current);
         else
             choicePicker.openFor(row, column, spec, current);
     }
@@ -305,10 +332,15 @@ Item {
 
         // A new page or result: other columns, other rows (widths come back by name).
         function onLayoutReset() {
+            root._columnsVersion++;
             table.clearColumnWidths();
             table.selectionModel.clear();
             table.positionViewAtCell(Qt.point(0, 0), TableView.Contain);
             root._updateStats();
+        }
+
+        function onColumnStateChanged() {
+            root._columnsVersion++;
         }
     }
 
@@ -348,6 +380,7 @@ Item {
             required property string display
             required property string typeName
             required property bool isPrimaryKey
+            readonly property bool isFk: root.fkByColumn[column] === true
             readonly property var sortKey: root.sortOf(display)
 
             implicitWidth: 80
@@ -387,9 +420,18 @@ Item {
                         color: Theme.color.warning
                     }
 
+                    OwlIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: headerCell.isFk
+                        name: "link"
+                        size: Theme.size.iconSmall
+                        color: Theme.color.accentText
+                    }
+
                     Label {
                         width: parent.width - (headerCell.isPrimaryKey ? Theme.size.iconSmall
                                                                          + Theme.space.xxs : 0) - (
+                                   headerCell.isFk ? Theme.size.iconSmall + Theme.space.xxs : 0) - (
                                    sortMark.visible ? sortMark.width + Theme.space.xxs : 0)
                         text: headerCell.display
                         font.weight: Font.DemiBold
@@ -671,6 +713,9 @@ Item {
                                 ? Theme.color.successSubtle : editState === "edited"
                                   ? Theme.color.warningSubtle : "transparent"
 
+            // A foreign key with a value: a link on hover; Ctrl+Click or the link follows it.
+            readonly property bool isFk: root.fkByColumn[column] === true && !isNull && !isDefault
+
             ToolTip.visible: cellHover.hovered && rowError !== ""
             ToolTip.delay: 500
             ToolTip.text: rowError
@@ -679,6 +724,37 @@ Item {
                 id: cellHover
 
                 enabled: cell.rowError !== ""
+            }
+
+            HoverHandler {
+                id: fkHover
+
+                enabled: cell.isFk
+            }
+
+            TapHandler {
+                enabled: cell.isFk
+                acceptedModifiers: Qt.ControlModifier
+                onTapped: root.followReference(cell.row, cell.column)
+            }
+
+            OwlIcon {
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space.xxs
+                anchors.verticalCenter: parent.verticalCenter
+                z: 1
+                visible: fkHover.hovered && !cell.editing
+                name: "link"
+                size: Theme.size.iconSmall
+                color: Theme.color.accentText
+
+                TapHandler {
+                    onTapped: root.followReference(cell.row, cell.column)
+                }
+
+                HoverHandler {
+                    cursorShape: Qt.PointingHandCursor
+                }
             }
 
             Rectangle {
@@ -746,6 +822,7 @@ Item {
                 readonly property bool picksFromList: spec.type === "bool" || spec.type === "enum"
                                                       || spec.type === "set"
                 readonly property bool hasCalendar: spec.type === "date" || spec.type === "datetime"
+                                                    || spec.type === "fk"
                 readonly property bool binary: spec.type === "binary"
                 readonly property string initial: binary ? "" : root.model.editText(cell.row,
                                                                                     cell.column)
@@ -842,8 +919,9 @@ Item {
                     width: height
                     visible: editField.hasCalendar
                     focusPolicy: Qt.NoFocus
-                    icon.name: "calendar-event"
-                    ToolTip.text: qsTr("Pick a date (Alt+Down)")
+                    icon.name: editField.spec.type === "fk" ? "list-search" : "calendar-event"
+                    ToolTip.text: editField.spec.type === "fk" ? qsTr("Pick a row (Alt+Down)") :
+                                                                 qsTr("Pick a date (Alt+Down)")
                     onClicked: editField.openCalendar()
                 }
             }
@@ -867,6 +945,14 @@ Item {
         MenuItem {
             text: qsTr("Copy")
             onTriggered: root.copySelection()
+        }
+        MenuItem {
+            objectName: "goToReferenced"
+            text: qsTr("Go to Referenced Row")
+            visible: root.fkByColumn[cellMenu.column] === true
+            height: visible ? implicitHeight : 0
+            enabled: cellMenu.row >= 0 && !root.model.isNullAt(cellMenu.row, cellMenu.column)
+            onTriggered: root.followReference(cellMenu.row, cellMenu.column)
         }
         MenuItem {
             text: qsTr("Copy with Headers")
@@ -1330,6 +1416,207 @@ Item {
             cellMenu.row = index.valid ? cellPos.y : -1;
             cellMenu.column = index.valid ? cellPos.x : -1;
             cellMenu.popup(root, point.position);
+        }
+    }
+
+    // Foreign key (specs/data-grid.md §7): the parent's rows, key and display column, 50 at a
+    // time as the list scrolls; typing searches. Enter or a click writes the key.
+    Popup {
+        id: lookupPicker
+
+        property int row: -1
+        property int column: -1
+        property var spec: ({
+                                nullable: false
+                            })
+        property string current
+        property var rows: []
+        property bool more: false
+        property bool busy: false
+        property string display
+        property string error
+
+        function openFor(row: int, column: int, spec: var, current: string) {
+            lookupPicker.row = row;
+            lookupPicker.column = column;
+            lookupPicker.spec = spec;
+            lookupPicker.current = current;
+            rows = [];
+            more = false;
+            display = "";
+            lookupSearch.text = "";
+            root._placePopup(lookupPicker, row, column);
+            open();
+            lookupSearch.forceActiveFocus();
+            load(0);
+        }
+
+        function load(offset: int) {
+            error = "";
+            busy = root.browser !== null && root.browser.lookup(column, lookupSearch.text, offset);
+            if (!busy)
+                error = qsTr("No lookup for this column");
+        }
+
+        function choose(index: int) {
+            const r = rows[index];
+            if (!r)
+                return;
+            root.model.setText(row, column, r.key);
+            close();
+        }
+
+        objectName: "lookupPicker"
+        width: 380
+        padding: Theme.space.xs
+        modal: false
+        focus: true
+        onClosed: root.focusGrid()
+
+        Connections {
+            target: root.browser
+            enabled: lookupPicker.visible
+
+            function onLookupLoaded(column: int, offset: int, rows: var, more: bool, display:
+                                    string) {
+                if (column !== lookupPicker.column)
+                    return;
+                lookupPicker.rows = offset === 0 ? rows : lookupPicker.rows.concat(rows);
+                lookupPicker.more = more;
+                lookupPicker.display = display;
+                lookupPicker.busy = false;
+                if (offset === 0)
+                    lookupList.currentIndex = Math.max(0, rows.findIndex(r => r.key
+                                                                              === lookupPicker.current));
+            }
+
+            function onLookupFailed(column: int, error: string) {
+                if (column !== lookupPicker.column)
+                    return;
+                lookupPicker.busy = false;
+                lookupPicker.error = error;
+            }
+        }
+
+        Timer {
+            id: lookupTimer
+
+            interval: 250
+            onTriggered: lookupPicker.load(0)
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.xs
+
+            TextField {
+                id: lookupSearch
+
+                objectName: "lookupSearch"
+                Layout.fillWidth: true
+                placeholderText: lookupPicker.display !== "" ? qsTr("Search by key or %1…").arg(
+                                                                   lookupPicker.display) : qsTr(
+                                                                   "Search by key…")
+                Accessible.name: qsTr("Search the referenced rows")
+                onTextEdited: lookupTimer.restart()
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Down) {
+                        lookupList.incrementCurrentIndex();
+                    } else if (event.key === Qt.Key_Up) {
+                        lookupList.decrementCurrentIndex();
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        lookupTimer.stop();
+                        lookupPicker.choose(lookupList.currentIndex);
+                    } else if (event.key === Qt.Key_Escape) {
+                        lookupPicker.close();
+                    } else {
+                        return;
+                    }
+                    event.accepted = true;
+                }
+            }
+
+            ListView {
+                id: lookupList
+
+                objectName: "lookupList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 8 * Theme.size.row
+                clip: true
+                model: lookupPicker.rows
+                boundsBehavior: Flickable.StopAtBounds
+                highlightMoveDuration: 0
+                ScrollBar.vertical: ScrollBar {}
+                onAtYEndChanged: {
+                    if (atYEnd && lookupPicker.more && !lookupPicker.busy)
+                        lookupPicker.load(lookupPicker.rows.length);
+                }
+
+                delegate: ItemDelegate {
+                    id: lookupRow
+
+                    required property var modelData
+                    required property int index
+
+                    width: ListView.view.width
+                    highlighted: ListView.isCurrentItem
+                    onClicked: lookupPicker.choose(index)
+
+                    contentItem: RowLayout {
+                        spacing: Theme.space.m
+
+                        Label {
+                            text: lookupRow.modelData.key
+                            font.family: Theme.font.code.family
+                            font.pixelSize: Theme.font.code.pixelSize
+                            font.weight: lookupRow.modelData.key === lookupPicker.current
+                                         ? Font.DemiBold : Font.Normal
+                            Layout.preferredWidth: Math.min(implicitWidth, 120)
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            text: lookupRow.modelData.label
+                            color: Theme.color.textSecondary
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: Theme.space.s
+
+                Label {
+                    objectName: "lookupStatus"
+                    Layout.fillWidth: true
+                    font: Theme.font.uiSmall
+                    color: lookupPicker.error !== "" ? Theme.color.danger : Theme.color.textMuted
+                    elide: Text.ElideRight
+                    text: lookupPicker.error !== "" ? lookupPicker.error : lookupPicker.busy
+                                                      && lookupPicker.rows.length === 0 ? qsTr(
+                                                                                              "Loading…") :
+                                                                                          lookupPicker.rows.length
+                                                                                          === 0 ? qsTr(
+                                                                                                      "No rows") :
+                                                                                                  qsTr("%n row(s)",
+                                                                                                       "", lookupPicker.rows.length)
+                                                                                                  + (lookupPicker.more
+                                                                                                     ? "+" : "")
+                }
+
+                Button {
+                    text: qsTr("NULL")
+                    small: true
+                    variant: "ghost"
+                    visible: lookupPicker.spec.nullable === true
+                    onClicked: {
+                        root.model.setNull([root.model.index(lookupPicker.row,
+                                                             lookupPicker.column)]);
+                        lookupPicker.close();
+                    }
+                }
+            }
         }
     }
 

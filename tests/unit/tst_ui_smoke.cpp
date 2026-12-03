@@ -32,6 +32,8 @@
 #include <QTest>
 #include <QtQml/qqmlextensionplugin.h>
 
+#include <functional>
+
 Q_IMPORT_QML_PLUGIN(OwlSql_ThemePlugin)
 Q_IMPORT_QML_PLUGIN(OwlSql_StylePlugin)
 Q_IMPORT_QML_PLUGIN(OwlSql_AppPlugin)
@@ -262,20 +264,24 @@ private slots:
                       u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s,
                       u"CREATE TABLE product (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
                       u"price NUMERIC, weight REAL, in_stock BOOLEAN, added DATE, note TEXT, "
-                      u"image BLOB, spec JSON)"_s})
+                      u"image BLOB, spec JSON, category_id INTEGER REFERENCES category (id))"_s,
+                      u"CREATE TABLE category (id INTEGER PRIMARY KEY, name TEXT)"_s,
+                      u"INSERT INTO category VALUES (1, 'Tools'), (2, 'Garden'), (3, 'Kitchen')"_s})
                     QVERIFY2(q.exec(sql), qPrintable(sql));
                 for (int i = 1; i <= 40; ++i) {
                     QVERIFY(q.exec(
                         u"INSERT INTO product VALUES (%1, 'Product %1', %2, %3, %4, "
                         u"'2026-0%5-1%6', %7, x'0102030405060708090a0b0c0d0e0f1011', "
-                        u"'{\"color\":\"red\",\"sizes\":[1,2,3],\"tags\":{\"new\":true}}')"_s.arg(i)
+                        u"'{\"color\":\"red\",\"sizes\":[1,2,3],\"tags\":{\"new\":true}}', %8)"_s
+                            .arg(i)
                             .arg(i * 3.25)
                             .arg(i * 0.1)
                             .arg(i % 2)
                             .arg(1 + i % 9)
                             .arg(i % 10)
                             .arg(i % 3 == 0 ? u"NULL"_s
-                                            : u"'line one\nline two of note %1'"_s.arg(i))));
+                                            : u"'line one\nline two of note %1'"_s.arg(i))
+                            .arg(1 + (i % 3))));
                 }
             }
             QSqlDatabase::removeDatabase(u"shop"_s);
@@ -540,6 +546,52 @@ private slots:
         QVERIFY(png.open(QIODevice::ReadOnly));
         QCOMPARE(rows->bytesAt(0, 7), png.readAll());
         browser->discardChanges();
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // Foreign keys (M2.2): the lookup picker lists the parent's rows with their name and
+        // writes the key; following the key opens the parent table filtered to that row.
+        QCOMPARE(browser->foreignKeyColumns(), QStringList{u"category_id"_s});
+        QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 9),
+                                          Q_ARG(QVariant, QVariant())));
+        QObject *lookup = popup(u"lookupPicker"_s);
+        QVERIFY(lookup);
+        QTRY_VERIFY(lookup->property("opened").toBool());
+        QTRY_COMPARE(lookup->property("rows").toList().size(), 3);
+        QCOMPARE(lookup->property("display").toString(), u"name"_s);
+        QTest::qWait(250);
+        saveShot(window, u"fk-lookup-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(lookup, "choose", Q_ARG(int, 2)));
+        QTRY_VERIFY(!lookup->property("visible").toBool());
+        QCOMPARE(rows->editText(0, 9), u"3"_s);
+        browser->discardChanges();
+
+        const int productTab = window->property("currentTab").toInt();
+        QVERIFY(
+            QMetaObject::invokeMethod(dataGrid, "followReference", Q_ARG(int, 0), Q_ARG(int, 9)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+        QQuickItem *categoryTab = nullptr;
+        const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->objectName() == u"objectTab"
+                && item->property("stateKey").toString().contains(u"\"category\""_s))
+                categoryTab = item;
+            for (QQuickItem *child : item->childItems())
+                walk(child);
+        };
+        walk(window->contentItem());
+        QVERIFY(categoryTab);
+        auto *categoryGrid = findItem(categoryTab, u"dataGridTable"_s);
+        QVERIFY(categoryGrid);
+        QTRY_COMPARE(categoryGrid->property("rows").toInt(), 1);
+        auto *categoryBrowser
+            = categoryGrid->parentItem()->property("browser").value<owl::app::TableBrowser *>();
+        QCOMPARE(categoryBrowser->where(), u"\"id\" = 2"_s);
+        QTest::qWait(250);
+        saveShot(window, u"fk-jump-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                          Q_ARG(int, window->property("currentTab").toInt()),
+                                          Q_ARG(QVariant, true)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+        window->setProperty("currentTab", productTab);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.

@@ -95,6 +95,7 @@ public:
         bool notNull = false;
         QStringList choices; // enum / set members
         bool multiple = false; // a set: any combination of `choices`
+        bool lookup = false; // a single-column foreign key: picked from the parent's rows
 
         bool operator==(const EditColumn &) const = default;
     };
@@ -115,9 +116,11 @@ public:
     Q_INVOKABLE void setNull(const QModelIndexList &indexes);
     // A binary cell's bytes (other values: their text as UTF-8), and staging new ones.
     Q_INVOKABLE QByteArray bytesAt(int row, int column) const;
+    // A cell's value by its column name, shown or hidden (null when there is no such column).
+    Value valueOf(int row, const QString &columnName) const;
     Q_INVOKABLE bool setBytes(int row, int column, const QByteArray &bytes);
     // The cell editor for a column (specs/data-grid.md §6): { type: text | bool | enum | set |
-    // date | time | datetime | binary, values: [enum / set members], nullable, timeZone }.
+    // date | time | datetime | binary | fk, values: [enum / set members], nullable, timeZone }.
     Q_INVOKABLE QVariantMap editorFor(int column) const;
     // Why `text` can't be stored in the column (empty: it can): numbers, booleans, dates and
     // times, UUIDs, JSON, enum / set members. The server has the last word.

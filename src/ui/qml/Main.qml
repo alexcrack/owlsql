@@ -176,12 +176,19 @@ ApplicationWindow {
     }
 
     // A table or view from the object tree; an already open one is brought to the front.
-    function openObject(sessionId: string, path: var, title: string, icon: string) {
+    // `filter` (a followed foreign key) goes into its WHERE box.
+    function openObject(sessionId: string, path: var, title: string, icon: string, filter: string) {
         const key = JSON.stringify(path);
+        const filtered = i => {
+            const tab = tabRepeater.itemAt(i)?.item ?? null;
+            if (filter && tab)
+                tab.applyFilter(filter);
+        };
         for (let i = 0; i < tabsModel.count; ++i) {
             const tab = tabsModel.get(i);
             if (tab.kind === "object" && tab.sessionId === sessionId && tab.path === key) {
                 currentTab = i;
+                filtered(i);
                 return;
             }
         }
@@ -194,6 +201,7 @@ ApplicationWindow {
                              bufferId: ""
                          });
         currentTab = tabsModel.count - 1;
+        filtered(currentTab);
         saveTabs();
     }
 
@@ -596,7 +604,7 @@ ApplicationWindow {
 
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
-                                                                                title, icon)
+                                                                                title, icon, "")
             onQueryRequested: sessionId => window.newQuery(sessionId)
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
@@ -661,6 +669,10 @@ ApplicationWindow {
                                     objectName: "objectTab"
                                     sessionId: tabLoader.sessionId
                                     path: JSON.parse(tabLoader.path)
+                                    onOpenReference: (path, title, filter) => window.openObject(
+                                                                                  sessionId, path,
+                                                                                  title, "table",
+                                                                                  filter)
                                 }
                             }
 

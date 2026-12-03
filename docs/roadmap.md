@@ -117,7 +117,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] 2.1b-3 JSON tree-style constructor mode (decisions 022, 207) (#37).
 - [x] 2.1b-4 Binary editor (hex, image preview, text view, load / save file; decision 208) (#38).
 - [ ] 2.1c Editing query results (columns mapped to a base table with its row key).
-- [ ] FK jump + lookup picker.
+- [x] FK jump + lookup picker (decision 209) (#39).
 - [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.
 - [ ] Table structure editor with DDL preview.
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
