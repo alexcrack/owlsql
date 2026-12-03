@@ -36,9 +36,11 @@ jobs:
             # aqtinstall 3.3.0 can't find Qt 6.12's per-compiler Windows repository layout.
             # TODO: drop once an aqtinstall release (> 3.3.0) supports it.
             aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
-          - name: macOS
-            os: macos-15
-            qt_arch: clang_64
+          # macOS is off for now: hosted macOS runners are often unavailable ("not acquired ... after
+          # multiple attempts"), which fails PRs without running anything. Re-enable by uncommenting.
+          # - name: macOS
+          #   os: macos-15
+          #   qt_arch: clang_64
     steps:
       - uses: actions/checkout@v4
 
