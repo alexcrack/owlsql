@@ -4,6 +4,7 @@
 #include "owl/core/driver.h"
 #include "owl/core/queryjob.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QMutex>
 #include <QObject>
@@ -11,10 +12,26 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 class QThread;
 
 namespace owl {
+
+// A statement for the Log panel (driver-api.md §8): sent when it starts (done = false) and again,
+// complete, when it ends.
+struct LogEvent
+{
+    quint64 id = 0; // unique in the process
+    QDateTime at; // when it started
+    QString sql;
+    StatementOrigin origin = StatementOrigin::User;
+    bool done = false;
+    qint64 durationMs = -1; // time in the driver
+    qint64 rows = -1; // rows read
+    qint64 affected = -1;
+    std::optional<DbError> error;
+};
 
 // One physical connection on its own thread with a FIFO job queue (docs/specs/driver-api.md §6.1,
 // decision 042). Lives on the main thread; the driver's blocking calls run on the worker thread.
@@ -55,10 +72,20 @@ signals:
     void opened();
     void openFailed(const owl::DbError &error);
     void closed();
+    // Every statement this connection runs — jobs, catalog queries, startup scripts.
+    void statementLogged(const owl::LogEvent &event);
+    // Notices and warnings the server sent while running a job.
+    void noticeLogged(const owl::ServerMessage &message);
 
 private:
     friend class QueryJob;
     class Executor;
+    class Observer;
+
+    // From the Observer, delivered on the main thread.
+    void logStarted(quint64 id, const QDateTime &at, const Statement &statement);
+    void logFinished(quint64 id, qint64 durationMs, qint64 rows, qint64 affected,
+                     const std::optional<DbError> &error);
 
     // From QueryJob (main thread).
     void requestFetch(quint64 jobId, qint64 rows);
@@ -88,6 +115,7 @@ private:
     QThread *m_thread;
     Executor *m_executor; // lives on m_thread
     QHash<quint64, QPointer<QueryJob>> m_jobs;
+    QHash<quint64, LogEvent> m_running; // logged statements that have not ended
     quint64 m_nextJobId = 1;
     State m_state = State::Disconnected;
     ServerInfo m_serverInfo;

@@ -15,6 +15,7 @@ namespace owl::app {
 
 class AppDatabase;
 class BufferStore;
+class LogModel;
 class SecretStore;
 class SessionManager;
 class SessionStore;
@@ -54,6 +55,7 @@ public:
     SessionManager *sessionManager() const { return m_sessionManager; }
     ObjectTree *objectTree() const { return m_objectTree; }
     BufferStore *buffers() const { return m_buffers; }
+    LogModel *log() const { return m_log; }
 
 private:
     void applyThemeSettings();
@@ -70,6 +72,7 @@ private:
     SessionManager *m_sessionManager = nullptr;
     ObjectTree *m_objectTree = nullptr;
     BufferStore *m_buffers = nullptr;
+    LogModel *m_log = nullptr;
 };
 
 } // namespace owl::app

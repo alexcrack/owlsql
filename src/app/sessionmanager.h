@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "owl/core/connectionworker.h"
 #include "sessionimport.h"
 #include "sessioninfo.h"
 
@@ -126,6 +127,11 @@ signals:
     void sessionFailed(const QString &sessionId, const QString &message);
     void testingChanged();
     void testFinished(bool ok, const QString &message);
+    // Statements and notices of every open session's connections (the Log panel).
+    void statementLogged(const QString &sessionId, const QString &connection,
+                         const owl::LogEvent &event);
+    void noticeLogged(const QString &sessionId, const QString &connection,
+                      const owl::ServerMessage &message);
 
 private:
     Result<SessionInfo> infoFromDraft(const QVariantMap &draft, QString *password) const;

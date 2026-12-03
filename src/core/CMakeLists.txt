@@ -25,6 +25,7 @@ qt_add_library(owlcore STATIC
     src/value.cpp
     src/resultset.cpp
     src/dberror.cpp
+    src/driver.cpp
     src/driverregistry.cpp
     src/catalog.cpp
     src/connectionform.cpp

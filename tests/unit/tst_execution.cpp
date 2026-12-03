@@ -277,6 +277,85 @@ private slots:
         QCOMPARE(r.batches.last().firstRow, 0); // row numbers restart per result
     }
 
+    // driver-api.md §8: every statement on the connection is logged when it starts and when it
+    // ends — jobs, startup statements and statements run inside tasks (catalog queries).
+    void statementsAreLogged()
+    {
+        auto worker = std::make_unique<ConnectionWorker>(&m_driver);
+        QList<owl::LogEvent> events;
+        QList<owl::ServerMessage> notices;
+        connect(worker.get(), &ConnectionWorker::statementLogged, this,
+                [&events](const owl::LogEvent &e) { events.append(e); });
+        connect(worker.get(), &ConnectionWorker::noticeLogged, this,
+                [&notices](const owl::ServerMessage &m) { notices.append(m); });
+        QSignalSpy opened(worker.get(), &ConnectionWorker::opened);
+        worker->open(params(), {u"update 0"_s});
+        QVERIFY(opened.wait(5000));
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.at(0).origin, owl::StatementOrigin::Internal);
+        QVERIFY(!events.at(0).done);
+        QVERIFY(events.at(1).done);
+        QCOMPARE(events.at(1).id, events.at(0).id);
+        events.clear();
+
+        QueryJob *rows = worker->execute(sql(u"rows 10"_s));
+        QVERIFY(waitForState(rows, QueryJob::State::Finished));
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.at(0).sql, u"rows 10"_s);
+        QCOMPARE(events.at(0).origin, owl::StatementOrigin::User);
+        QVERIFY(events.at(0).at.isValid());
+        QCOMPARE(events.at(1).rows, 10);
+        QVERIFY(events.at(1).durationMs >= 0);
+        QVERIFY(!events.at(1).error);
+        events.clear();
+
+        QueryJob *update = worker->execute(sql(u"update 7"_s));
+        QVERIFY(waitForState(update, QueryJob::State::Finished));
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.at(1).affected, 7);
+        events.clear();
+
+        QueryJob *bad = worker->execute(sql(u"error 3"_s));
+        QVERIFY(waitForState(bad, QueryJob::State::Failed));
+        QTRY_COMPARE(events.size(), 2);
+        QVERIFY(events.at(1).done);
+        QVERIFY(events.at(1).error);
+        QCOMPARE(events.at(1).error.value_or(owl::DbError{}).message, u"syntax error"_s);
+        events.clear();
+
+        // A paused job is logged as running until its cursor is closed.
+        owl::ExecOptions small;
+        small.fetchChunk = 5;
+        QueryJob *paused = worker->execute(sql(u"rows 20"_s), small);
+        QVERIFY(waitForState(paused, QueryJob::State::Paused));
+        QTRY_COMPARE(events.size(), 1);
+        paused->fetchAll();
+        QVERIFY(waitForState(paused, QueryJob::State::Finished));
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.at(1).rows, 20);
+        events.clear();
+
+        // Statements a task runs (catalog queries) are logged too.
+        worker->runTask([](owl::IConnection *connection) {
+            owl::Statement s = sql(u"rows 3"_s);
+            s.origin = owl::StatementOrigin::Internal;
+            auto cursor = connection->execute(s, {});
+            if (cursor) {
+                (void)(*cursor)->fetch(100);
+                (*cursor)->close();
+            }
+        });
+        QTRY_COMPARE(events.size(), 2);
+        QCOMPARE(events.at(0).origin, owl::StatementOrigin::Internal);
+        QCOMPARE(events.at(1).rows, 3);
+        events.clear();
+
+        QueryJob *notice = worker->execute(sql(u"notice careful"_s));
+        QVERIFY(waitForState(notice, QueryJob::State::Finished));
+        QTRY_COMPARE(notices.size(), 1);
+        QCOMPARE(notices.first().text, u"careful"_s);
+    }
+
     void deletingAJobMidRunIsSafe()
     {
         auto worker = connected();

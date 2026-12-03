@@ -5,6 +5,7 @@
 #include "bufferstore.h"
 #include "commandregistry.h"
 #include "keybindings.h"
+#include "logmodel.h"
 #include "objecttree.h"
 #include "owl/core/driverregistry.h"
 #include "secretstore.h"
@@ -43,6 +44,8 @@ AppContext::~AppContext()
         ->waitForDone(); // editors split scripts with the drivers' dialects
     delete m_uiState; // flushes into the database before it closes
     m_uiState = nullptr;
+    delete m_log;
+    m_log = nullptr;
     delete m_objectTree;
     m_objectTree = nullptr;
     delete m_sessionManager; // closes open sessions before the drivers go
@@ -89,6 +92,7 @@ bool AppContext::initialize(QString *error)
     loadDrivers();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
+    m_log = new LogModel(m_sessionManager, this);
 
     connect(m_settings, &Settings::valueChanged, this, &AppContext::applyThemeSettings);
     applyThemeSettings();

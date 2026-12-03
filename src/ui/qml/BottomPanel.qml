@@ -13,6 +13,8 @@ Rectangle {
 
     property alias currentIndex: tabs.currentIndex
 
+    signal openInQueryRequested(string sessionId, string sql)
+
     color: Theme.color.bgSurface
 
     ColumnLayout {
@@ -56,10 +58,10 @@ Rectangle {
             Layout.fillHeight: true
             currentIndex: tabs.currentIndex
 
-            EmptyState {
-                iconName: "terminal-2"
-                title: qsTr("No statements yet")
-                text: qsTr("Every statement OwlSql sends to a server is logged here.")
+            LogView {
+                objectName: "logView"
+                onOpenInQueryRequested: (sessionId, sql) => root.openInQueryRequested(sessionId,
+                                                                                      sql)
             }
             EmptyState {
                 iconName: "history"
