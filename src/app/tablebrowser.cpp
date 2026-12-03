@@ -11,6 +11,7 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QSet>
 
 #include <algorithm>
 
@@ -137,6 +138,8 @@ void TableBrowser::start()
 {
     if (m_sessionId.isEmpty() || m_path.isRoot())
         return;
+    if (deferForChanges([this] { start(); }))
+        return;
     delete m_job;
     delete m_countJob;
     QObject::disconnect(m_catalogConnection);
@@ -164,9 +167,49 @@ void TableBrowser::withTableDef()
     Session *s = session();
     const QString database = m_path.find(kind::Database);
     CatalogCache *cache = s ? s->catalogFor(database) : nullptr;
-    const auto apply = [this](const std::optional<TableDef> &def) {
+    const auto apply = [this, s](const std::optional<TableDef> &def) {
         m_haveDef = true;
         m_primaryKey = def ? def->primaryKey : QStringList();
+        // The row key for editing (decision 101): the primary key, else a unique key whose
+        // columns are all NOT NULL; never ctid / rowid / all columns.
+        m_rowKey = m_primaryKey;
+        m_generatedColumns.clear();
+        m_autoIncrementColumns.clear();
+        if (def) {
+            const auto usable = [&def](const QStringList &columns) {
+                return !columns.isEmpty() && std::ranges::all_of(columns, [&](const QString &c) {
+                    const ColumnDef *col = def->column(c);
+                    return col && !col->nullable;
+                });
+            };
+            for (const ConstraintDef &u : def->uniques) {
+                if (m_rowKey.isEmpty() && usable(u.columns))
+                    m_rowKey = u.columns;
+            }
+            for (const IndexDef &i : def->indexes) {
+                if (m_rowKey.isEmpty() && i.unique && i.predicate.isEmpty() && usable(i.columns))
+                    m_rowKey = i.columns;
+            }
+            for (const ColumnDef &c : def->columns) {
+                if (!c.generatedExpr.isEmpty())
+                    m_generatedColumns << c.name;
+                if (c.autoIncrement)
+                    m_autoIncrementColumns << c.name;
+            }
+        }
+        QString reason;
+        if (!def)
+            reason = tr("The table's definition could not be read, so its rows can't be edited.");
+        else if (def->kind != kind::Table)
+            reason = tr("Views can't be edited.");
+        else if (m_rowKey.isEmpty())
+            reason = tr("No primary or unique key — rows can't be identified safely.");
+        else if (s && s->defaultExecOptions().readOnly)
+            reason = tr("The session is read-only.");
+        if (reason != m_readOnlyReason) {
+            m_readOnlyReason = reason;
+            emit editingChanged();
+        }
         if (def && m_total < 0 && m_where.isEmpty()
             && def->options.contains(QStringLiteral("rows"))) {
             m_total = def->options.value(QStringLiteral("rows")).toLongLong();
@@ -216,7 +259,10 @@ void TableBrowser::fetchPage()
         setError(tr("Not connected"));
         return;
     }
+    if (deferForChanges([this] { fetchPage(); }))
+        return;
     delete m_job;
+    m_shown = {.offset = m_offset, .where = m_where, .sort = m_sort, .pageSize = m_pageSize};
 
     BrowseRequest request;
     request.object = m_path;
@@ -242,8 +288,10 @@ void TableBrowser::fetchPage()
     const qint64 offset = m_offset;
     connect(job, &QueryJob::columnsReady, this,
             [this, offset](const QList<ColumnInfo> &columns, int resultIndex) {
-                if (resultIndex == 0)
+                if (resultIndex == 0) {
                     m_model->reset(columns, m_primaryKey, offset + 1);
+                    setupEditing();
+                }
             });
     connect(job, &QueryJob::rowsReady, this,
             [this](const RowBatch &batch) { m_model->append(batch); });
@@ -371,6 +419,188 @@ const IDialect *TableBrowser::dialect() const
 {
     const Session *s = session();
     return s && s->driver() ? &s->driver()->dialect() : nullptr;
+}
+
+void TableBrowser::setupEditing()
+{
+    if (!m_readOnlyReason.isEmpty() || m_rowKey.isEmpty())
+        return;
+    const QList<ColumnInfo> &columns = m_model->columnInfos();
+    const auto indexOf = [&columns](const QString &name) {
+        for (int i = 0; i < columns.size(); ++i) {
+            if (columns.at(i).name == name)
+                return i;
+        }
+        return -1;
+    };
+    QList<int> key;
+    for (const QString &name : std::as_const(m_rowKey)) {
+        const int i = indexOf(name);
+        if (i < 0)
+            return; // SELECT * always has it; a renamed column would not
+        key << i;
+    }
+    QSet<int> readOnly;
+    for (const QString &name : std::as_const(m_generatedColumns)) {
+        if (const int i = indexOf(name); i >= 0)
+            readOnly << i;
+    }
+    QSet<int> noCopy(key.cbegin(), key.cend());
+    for (const QString &name : std::as_const(m_autoIncrementColumns)) {
+        if (const int i = indexOf(name); i >= 0)
+            noCopy << i;
+    }
+    m_model->setEditing(key, readOnly, noCopy);
+}
+
+bool TableBrowser::deferForChanges(std::function<void()> action)
+{
+    if (m_model->changeCount() == 0)
+        return false;
+    m_deferred = std::move(action);
+    emit changesPending();
+    return true;
+}
+
+void TableBrowser::runDeferred()
+{
+    if (auto action = std::exchange(m_deferred, {}))
+        action();
+}
+
+void TableBrowser::cancelPending()
+{
+    if (!m_deferred)
+        return;
+    m_deferred = {};
+    // Back to the query of the page on screen.
+    m_offset = m_shown.offset;
+    m_where = m_shown.where;
+    m_sort = m_shown.sort;
+    m_pageSize = m_shown.pageSize > 0 ? m_shown.pageSize : m_pageSize;
+    emit queryChanged();
+    emit pageChanged();
+}
+
+void TableBrowser::discardChanges()
+{
+    m_model->discardChanges();
+    if (!m_applyError.isEmpty()) {
+        m_applyError.clear();
+        emit applyStateChanged();
+    }
+    runDeferred();
+}
+
+QStringList TableBrowser::changeSql() const
+{
+    const IDialect *dia = dialect();
+    QStringList out;
+    if (!dia)
+        return out;
+    for (const RowChange &change : m_model->changes(m_path))
+        out << dia->rowChangeSql(change);
+    return out;
+}
+
+void TableBrowser::apply()
+{
+    Session *s = session();
+    ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
+    if (m_applying || !worker || !s->driver() || m_model->changeCount() == 0)
+        return;
+    const IDialect &dia = s->driver()->dialect();
+    QList<int> rows;
+    const QList<RowChange> changes = m_model->changes(m_path, &rows);
+    QStringList statements;
+    QList<bool> mustMatch; // an UPDATE / DELETE that finds no row: changed by someone else
+    for (const RowChange &change : changes) {
+        statements << dia.rowChangeSql(change);
+        mustMatch << (change.kind != RowChange::Kind::Insert);
+    }
+    for (const int row : std::as_const(m_applyRows))
+        m_model->setRowError(row, {});
+    m_applyRows = rows;
+    m_applying = true;
+    m_applyError.clear();
+    emit applyStateChanged();
+
+    // The answer goes through the worker, which lives on this thread; the QPointer drops it if
+    // the browser is gone by then (as CatalogCache does).
+    QPointer<TableBrowser> self(this);
+    const QString begin = dia.beginTransactionSql();
+    const ExecOptions options = s->defaultExecOptions();
+    worker->runTask([self, worker, statements, mustMatch, begin, options](IConnection *c) {
+        int failed = -1;
+        QString error;
+        const auto run = [&](const QString &sql, StatementOrigin origin,
+                             qint64 *affected) -> std::optional<DbError> {
+            Result<std::unique_ptr<IResultCursor>> r
+                = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
+            if (!r)
+                return r.error();
+            if (affected)
+                *affected = (*r)->affectedRows();
+            (*r)->close();
+            return std::nullopt;
+        };
+        if (!c) {
+            error = tr("Not connected");
+        } else {
+            // Inside a transaction the user opened, nothing is committed for them.
+            const bool own = c->txState() == TxState::Idle;
+            if (own) {
+                if (const auto e = run(begin, StatementOrigin::Internal, nullptr))
+                    error = e->message;
+            }
+            for (int i = 0; error.isEmpty() && i < statements.size(); ++i) {
+                qint64 affected = -1;
+                if (const auto e = run(statements.at(i), StatementOrigin::User, &affected)) {
+                    failed = i;
+                    error = e->message;
+                } else if (mustMatch.at(i) && affected == 0) {
+                    failed = i;
+                    error = tr("No row matched: it was changed or deleted since it was loaded.");
+                }
+            }
+            if (own) {
+                if (!error.isEmpty())
+                    run(QStringLiteral("ROLLBACK"), StatementOrigin::Internal, nullptr);
+                else if (const auto e
+                         = run(QStringLiteral("COMMIT"), StatementOrigin::Internal, nullptr))
+                    error = e->message;
+            }
+        }
+        QMetaObject::invokeMethod(
+            worker,
+            [self, failed, error] {
+                if (self)
+                    self->applyFinished(failed, error);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void TableBrowser::applyFinished(int failedStatement, const QString &error)
+{
+    m_applying = false;
+    if (!error.isEmpty()) {
+        m_applyError = error;
+        if (failedStatement >= 0 && failedStatement < m_applyRows.size())
+            m_model->setRowError(m_applyRows.at(failedStatement), error);
+        emit applyStateChanged();
+        cancelPending(); // stay on the page with the changes
+        return;
+    }
+    const int count = static_cast<int>(m_applyRows.size());
+    m_applyRows.clear();
+    m_model->discardChanges();
+    emit applyStateChanged();
+    emit applied(count);
+    if (m_deferred)
+        runDeferred();
+    else
+        fetchPage(); // the rows as the server has them now (defaults, triggers, new rows)
 }
 
 void TableBrowser::restart()

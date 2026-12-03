@@ -8,10 +8,10 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// Read-only data grid over a ResultModel (specs/data-grid.md §1, §3, §4, §8, §9, §10): column
+// Data grid over a ResultModel (specs/data-grid.md §1, §3, §4, §5, §8, §9, §10): column
 // headers with type hints, key marks and sort order, row numbers, cell selection and keyboard
 // navigation, NULL / type / truncation display, Ctrl+C and Copy as…, quick filters, column
-// chooser, drag to reorder, resize and auto-fit. Shared by object tabs and (later) query results;
+// chooser, drag to reorder, resize and auto-fit; staged editing when the model is editable. Shared by object tabs and (later) query results;
 // sorting and filtering need a `browser`.
 Item {
     id: root
@@ -21,6 +21,12 @@ Item {
     // Copy as… without a browser (query results): (indexes, format) => bool.
     property var copier: null
     property bool colorByType: Settings.value("grid.colorByType")
+    // No editing while the owner can't take changes (an Apply running).
+    property bool readOnly: false
+    readonly property bool editable: model.editable && !readOnly
+
+    // Ctrl+S in the grid.
+    signal applyRequested
     // Value colour per type family (ResultModel.family; design-system.md §3.5): the theme's,
     // replaced by grid.colors.dark / grid.colors.light entries.
     readonly property var familyColors: {
@@ -141,6 +147,51 @@ Item {
 
     function focusGrid() {
         table.forceActiveFocus();
+    }
+
+    // Editing (specs/data-grid.md §4, §5): the changes are staged in the model.
+    function editCurrent() {
+        const index = table.selectionModel.currentIndex;
+        if (root.editable && index.valid && root.model.isCellEditable(index.row, index.column))
+            table.edit(index);
+    }
+
+    function _goTo(row: int, column: int) {
+        const index = table.index(row, column);
+        table.selectionModel.setCurrentIndex(index, ItemSelectionModel.ClearAndSelect);
+        table.positionViewAtCell(Qt.point(column, row), TableView.Contain);
+        table.forceActiveFocus();
+    }
+
+    function setNullSelection() {
+        if (root.editable)
+            root.model.setNull(root._selection());
+    }
+
+    function insertRow() {
+        if (!root.editable)
+            return;
+        const row = root.model.insertRow();
+        if (row >= 0)
+            Qt.callLater(() => root._goTo(row, 0));
+    }
+
+    function duplicateSelection() {
+        if (!root.editable)
+            return;
+        const row = root.model.duplicateRows(root._selection());
+        if (row >= 0)
+            Qt.callLater(() => root._goTo(row, 0));
+    }
+
+    function deleteSelection() {
+        if (root.editable)
+            root.model.deleteRows(root._selection());
+    }
+
+    function revertSelection() {
+        if (root.editable)
+            root.model.revertRows(root._selection());
     }
 
     function _updateStats() {
@@ -353,10 +404,30 @@ Item {
             id: rowCell
 
             required property string display
+            required property string editState
+            required property string rowError
 
             implicitWidth: rowNumbers.width
             implicitHeight: Theme.size.row
             color: Theme.color.bgSurface
+
+            ToolTip.visible: rowHover.hovered && rowCell.rowError !== ""
+            ToolTip.text: rowCell.rowError
+
+            HoverHandler {
+                id: rowHover
+            }
+
+            // The row's staged change, as a bar on the left.
+            Rectangle {
+                anchors.left: parent.left
+                width: 3
+                height: parent.height
+                visible: rowCell.editState !== "" || rowCell.rowError !== ""
+                color: rowCell.rowError !== "" || rowCell.editState === "deleted"
+                       ? Theme.color.danger : rowCell.editState === "inserted"
+                         ? Theme.color.success : Theme.color.warning
+            }
 
             Rectangle {
                 anchors.right: parent.right
@@ -391,7 +462,8 @@ Item {
         selectionModel: ItemSelectionModel {}
         selectionBehavior: TableView.SelectCells
         selectionMode: TableView.ExtendedSelection
-        editTriggers: TableView.NoEditTriggers
+        editTriggers: root.editable ? TableView.DoubleTapped | TableView.EditKeyPressed
+                                      | TableView.AnyKeyPressed : TableView.NoEditTriggers
         keyNavigationEnabled: true
         pointerNavigationEnabled: true
         resizableColumns: true
@@ -441,13 +513,35 @@ Item {
         }
 
         Keys.onPressed: event => {
+            const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
+            const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
             if (event.matches(StandardKey.Copy)) {
                 root.copySelection();
-                event.accepted = true;
             } else if (event.matches(StandardKey.SelectAll)) {
                 root.selectAll();
-                event.accepted = true;
+            } else if (!root.editable) {
+                return;
+            } else if (event.key === Qt.Key_F2) {
+                root.editCurrent();
+            } else if (event.key === Qt.Key_Delete && ctrl) {
+                root.deleteSelection();
+            } else if (event.key === Qt.Key_Delete && !shift) {
+                root.setNullSelection();
+            } else if (event.key === Qt.Key_Insert && ctrl) {
+                root.insertRow();
+            } else if (event.key === Qt.Key_D && ctrl && !shift) {
+                root.duplicateSelection();
+            } else if (event.matches(StandardKey.Redo) || (event.key === Qt.Key_Z && ctrl
+                                                           && shift)) {
+                root.model.redo();
+            } else if (event.matches(StandardKey.Undo)) {
+                root.model.undo();
+            } else if (event.matches(StandardKey.Save)) {
+                root.applyRequested();
+            } else {
+                return;
             }
+            event.accepted = true;
         }
 
         Connections {
@@ -469,10 +563,39 @@ Item {
             required property string category
             required property string family
             required property bool alignRight
+            required property int row
+            required property int column
+            required property bool editing
+            required property string editState
+            required property bool isDefault
+            required property string rowError
 
             implicitWidth: 80
             implicitHeight: Theme.size.row
-            color: selected ? Theme.color.bgSelected : "transparent"
+            // Staged changes (design-system.md §3.3): edited cell amber, inserted row green,
+            // deleted row red and struck through; a row that failed to apply, red.
+            color: selected ? Theme.color.bgSelected : rowError !== "" || editState === "deleted"
+                              ? Theme.color.dangerSubtle : editState === "inserted"
+                                ? Theme.color.successSubtle : editState === "edited"
+                                  ? Theme.color.warningSubtle : "transparent"
+
+            ToolTip.visible: cellHover.hovered && rowError !== ""
+            ToolTip.delay: 500
+            ToolTip.text: rowError
+
+            HoverHandler {
+                id: cellHover
+
+                enabled: cell.rowError !== ""
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                width: 2
+                height: parent.height
+                visible: cell.editState === "edited"
+                color: Theme.color.warning
+            }
 
             Rectangle {
                 anchors.right: parent.right
@@ -500,10 +623,12 @@ Item {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.space.s
                 anchors.rightMargin: Theme.space.s
+                visible: !cell.editing
                 text: cell.display
                 font.family: Theme.font.grid.family
                 font.pixelSize: Theme.font.grid.pixelSize
-                font.italic: cell.isNull
+                font.italic: cell.isNull || cell.isDefault
+                font.strikeout: cell.editState === "deleted"
                 font.features: {
                     "tnum": 1
                 }
@@ -512,9 +637,21 @@ Item {
                 horizontalAlignment: cell.alignRight ? Text.AlignRight : cell.category
                                                        === "boolean" ? Text.AlignHCenter :
                                                                        Text.AlignLeft
-                color: cell.isNull ? Theme.color.textMuted : root.colorByType
-                                     ? root.familyColors[cell.family] ?? Theme.color.textPrimary :
-                                       Theme.color.textPrimary
+                color: cell.isNull || cell.isDefault ? Theme.color.textMuted : root.colorByType
+                                                       ? root.familyColors[cell.family]
+                                                         ?? Theme.color.textPrimary :
+                                                         Theme.color.textPrimary
+            }
+
+            // Typing replaces the value (the key that started editing goes in); Enter / Tab
+            // stage it, Esc drops it.
+            TableView.editDelegate: TextField {
+                anchors.fill: parent
+                text: root.model.editText(cell.row, cell.column)
+                font: Theme.font.grid
+                horizontalAlignment: cell.alignRight ? Text.AlignRight : Text.AlignLeft
+                Component.onCompleted: selectAll()
+                TableView.onCommit: root.model.setText(cell.row, cell.column, text)
             }
         }
     }
@@ -598,6 +735,46 @@ Item {
             text: qsTr("Filter Column…")
             enabled: root.browser !== null && cellMenu.column >= 0
             onTriggered: root.openFilter(cellMenu.column)
+        }
+        MenuSeparator {
+            visible: root.editable
+        }
+        MenuItem {
+            text: qsTr("Edit Cell")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            enabled: cellMenu.row >= 0 && root.model.isCellEditable(cellMenu.row, cellMenu.column)
+            onTriggered: root.editCurrent()
+        }
+        MenuItem {
+            text: qsTr("Set NULL")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            onTriggered: root.setNullSelection()
+        }
+        MenuItem {
+            text: qsTr("Insert Row")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            onTriggered: root.insertRow()
+        }
+        MenuItem {
+            text: qsTr("Duplicate Rows")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            onTriggered: root.duplicateSelection()
+        }
+        MenuItem {
+            text: qsTr("Delete Rows")
+            visible: root.editable
+            height: visible ? implicitHeight : 0
+            onTriggered: root.deleteSelection()
+        }
+        MenuItem {
+            text: qsTr("Revert Rows")
+            visible: root.editable && root.model.changeCount > 0
+            height: visible ? implicitHeight : 0
+            onTriggered: root.revertSelection()
         }
         MenuSeparator {}
         MenuItem {

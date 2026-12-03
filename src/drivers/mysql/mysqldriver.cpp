@@ -178,10 +178,12 @@ Result<MysqlPtr> connectHandle(const ConnectionParams &p)
     const QByteArray password = p.password.toUtf8();
     const QByteArray database = p.database.toUtf8();
     const QByteArray socketPath = p.socketPath.toUtf8();
-    if (!mysql_real_connect(m.get(), socket ? "localhost" : host.constData(), user.constData(),
-                            password.constData(),
-                            database.isEmpty() ? nullptr : database.constData(), p.port,
-                            socket ? socketPath.constData() : nullptr, CLIENT_MULTI_RESULTS)) {
+    // CLIENT_FOUND_ROWS: an UPDATE reports the rows it matched, not only those it changed, so a
+    // grid edit that keeps a value still finds its row (decision 204).
+    if (!mysql_real_connect(
+            m.get(), socket ? "localhost" : host.constData(), user.constData(),
+            password.constData(), database.isEmpty() ? nullptr : database.constData(), p.port,
+            socket ? socketPath.constData() : nullptr, CLIENT_MULTI_RESULTS | CLIENT_FOUND_ROWS)) {
         DbError e = connectionError(m.get());
         if (e.category == DbError::Category::Other || e.category == DbError::Category::Lost)
             e.category = DbError::Category::Connection;

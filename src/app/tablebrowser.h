@@ -11,6 +11,8 @@
 #include <QQmlEngine>
 #include <QQmlParserStatus>
 
+#include <functional>
+
 namespace owl::app {
 
 class ResultModel;
@@ -47,6 +49,10 @@ class TableBrowser
     Q_PROPERTY(QString where READ where WRITE setWhere NOTIFY queryChanged FINAL)
     // Server-side order: [{ column, descending }]; empty = the primary key's order.
     Q_PROPERTY(QVariantList sort READ sort WRITE setSort NOTIFY queryChanged FINAL)
+    // Editing (specs/data-grid.md §5): why the rows can't be edited ("" when they can).
+    Q_PROPERTY(QString readOnlyReason READ readOnlyReason NOTIFY editingChanged FINAL)
+    Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
+    Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
 
 public:
     explicit TableBrowser(QObject *parent = nullptr);
@@ -93,6 +99,19 @@ public:
     Q_INVOKABLE bool copyAs(const QModelIndexList &indexes, const QString &format) const;
     QString formatAs(const QModelIndexList &indexes, const QString &format) const;
 
+    QString readOnlyReason() const { return m_readOnlyReason; }
+    bool isApplying() const { return m_applying; }
+    QString applyError() const { return m_applyError; }
+    // The statements Apply runs, in order (Preview SQL).
+    Q_INVOKABLE QStringList changeSql() const;
+    // Runs the staged changes in one transaction (decision 102); on success the page reloads,
+    // on the first error everything rolls back and the failing row shows the error.
+    Q_INVOKABLE void apply();
+    // Drops the staged changes; a page change waiting on them goes ahead.
+    Q_INVOKABLE void discardChanges();
+    // Keeps the staged changes and drops the page change that waited on them.
+    Q_INVOKABLE void cancelPending();
+
     Q_INVOKABLE void reload();
     Q_INVOKABLE void nextPage();
     Q_INVOKABLE void previousPage();
@@ -109,6 +128,11 @@ signals:
     void pageChanged();
     void stateChanged();
     void queryChanged();
+    void editingChanged();
+    void applyStateChanged();
+    // A reload or page change waits: there are staged changes to apply or discard first.
+    void changesPending();
+    void applied(int statements);
 
 private:
     Session *session() const;
@@ -121,6 +145,12 @@ private:
     const IDialect *dialect() const;
     QString category(const QString &column) const;
     void restart(); // first page, unknown total
+    // True (and the action kept for later) when staged changes must be applied or discarded
+    // first.
+    bool deferForChanges(std::function<void()> action);
+    void runDeferred();
+    void setupEditing(); // after the columns of a page arrived
+    void applyFinished(int failedStatement, const QString &error);
 
     QPointer<SessionManager> m_sessions;
     std::unique_ptr<ResultModel> m_model;
@@ -137,6 +167,22 @@ private:
     qint64 m_elapsedMs = 0;
     QString m_sql;
     QStringList m_primaryKey;
+    QStringList m_rowKey; // primary key, else a unique key of NOT NULL columns
+    QStringList m_generatedColumns;
+    QStringList m_autoIncrementColumns;
+    QString m_readOnlyReason;
+    bool m_applying = false;
+    QString m_applyError;
+    QList<int> m_applyRows; // model row of each applied statement
+    std::function<void()> m_deferred;
+    // The query of the page on screen: restored when a waiting page change is cancelled.
+    struct Shown
+    {
+        qint64 offset = 0;
+        QString where;
+        QList<SortKey> sort;
+        int pageSize = 0;
+    } m_shown;
     QString m_where;
     QList<SortKey> m_sort;
     bool m_haveDef = false;

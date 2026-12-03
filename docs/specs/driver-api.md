@@ -351,6 +351,12 @@ public:
 > `browseQuery(BrowseRequest)` and `countQuery(BrowseRequest)` on `IDialect`, generic in `SqlDialect`
 > (`BrowseRequest` = object path, WHERE text, sort keys, limit, offset). PostgreSQL leaves the
 > database out of qualified names; MySQL and SQLite qualify with the database.
+>
+> **Implemented (M2.1a, `coreApiVersion` 6):** `rowChangeSql(RowChange)` renders one staged row
+> change — `INSERT INTO t (cols) VALUES (…)` (`DEFAULT VALUES`, MySQL `() VALUES ()`, when every
+> column is left to its default), `UPDATE t SET … WHERE <key>` and `DELETE FROM t WHERE <key>`,
+> values as literals and a NULL key part as `IS NULL` — and `beginTransactionSql()` (`BEGIN`, MySQL
+> `START TRANSACTION`), instead of the `rowChanges(RowChangeSet)` sketched above.
 
 ---
 

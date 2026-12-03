@@ -103,13 +103,16 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 ## Carried over from M0
 - [ ] Windows CI pins aqtinstall to an unreleased commit (Qt 6.12 layout) — switch back to a
   release (> 3.3.0) when available (`.github/workflows/ci.yml` TODO).
-- [ ] Merged feature branches remain on GitHub — delete them, or enable "Automatically delete head
-  branches".
+- [x] Merged feature branches remain on GitHub — "Automatically delete head branches" is on; older
+  merged branches still to delete.
 - [ ] Crash reporting library — decide before 1.0 (decision 070).
 
 ## M2 — Editing
-- [ ] Grid editing with ChangeSet + preview SQL; type-specific cell editors; JSON editor
+- [x] 2.1a Grid editing in object tabs: staged edits / NULL / insert / duplicate / delete, undo,
+  preview SQL, apply in one transaction (#34).
+- [ ] 2.1b Type-specific cell editors (date / time, bool, enum / set, binary); JSON editor
   (code / constructor).
+- [ ] 2.1c Editing query results (columns mapped to a base table with its row key).
 - [ ] FK jump + lookup picker.
 - [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.
 - [ ] Table structure editor with DDL preview.

@@ -15,6 +15,7 @@
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -61,6 +62,31 @@ class TestTableBrowser : public QObject
     static bool idle(TableBrowser &browser)
     {
         return QTest::qWaitFor([&] { return !browser.isLoading() && !browser.isCounting(); });
+    }
+
+    QStringList targetRows(const QString &sql)
+    {
+        QStringList out;
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"check"_s);
+            db.setDatabaseName(m_dbFile);
+            if (db.open()) {
+                QSqlQuery q(sql, db);
+                while (q.next()) {
+                    QStringList row;
+                    for (int c = 0; c < q.record().count(); ++c)
+                        row << (q.isNull(c) ? u"NULL"_s : q.value(c).toString());
+                    out << row.join(u'|');
+                }
+            }
+        }
+        QSqlDatabase::removeDatabase(u"check"_s);
+        return out;
+    }
+
+    static QModelIndexList rowIndexes(const ResultModel &model, int row)
+    {
+        return {model.index(row, 0)};
     }
 
     static QStringList column(const ResultModel *model, int c)
@@ -149,6 +175,12 @@ private slots:
             sql << u"INSERT INTO item VALUES (%1, 'item %1', %2, %3)"_s.arg(i).arg(i * 1.5).arg(
                 i % 5 == 0 ? u"NULL"_s : u"'n%1'"_s.arg(i));
         sql << u"CREATE VIEW cheap AS SELECT name, price FROM item WHERE price < 6"_s;
+        // Grid editing (M2.1a): its own tables, the other tests keep their 25 items.
+        sql << u"CREATE TABLE edits (id INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+               u"qty INTEGER DEFAULT 5)"_s
+            << u"INSERT INTO edits VALUES (1, 'one', 1), (2, 'two', 2), (3, 'three', 3)"_s
+            << u"CREATE TABLE nokey (a INTEGER, b TEXT)"_s
+            << u"CREATE TABLE ukey (code TEXT NOT NULL, v INTEGER, UNIQUE (code))"_s;
         execInTarget(sql);
 
         m_db = std::make_unique<AppDatabase>(u"browser"_s);
@@ -522,6 +554,176 @@ private slots:
         QCOMPARE(model->columnCount(), 4);
         QCOMPARE(model->columnState().value(u"order"_s).toStringList().first(), u"price"_s);
         QVERIFY(model->columnState().value(u"order"_s).toStringList().contains(u"gone"_s));
+    }
+
+    // Staging (specs/data-grid.md §5): edits overlay the rows until applied or discarded.
+    void stagingAndUndo()
+    {
+        ResultModel model;
+        ColumnInfo id;
+        id.name = u"id"_s;
+        id.kind = ValueKind::Int;
+        ColumnInfo name;
+        name.name = u"name"_s;
+        name.kind = ValueKind::Text;
+        ColumnInfo blob;
+        blob.name = u"data"_s;
+        blob.kind = ValueKind::Bytes;
+        model.reset({id, name, blob});
+        model.append({.firstRow = 0,
+                      .columnCount = 3,
+                      .cells = {Value::fromInt(1), Value::text(u"a"_s), Value::null(),
+                                Value::fromInt(2), Value::text(u"b"_s), Value::null()}});
+        QVERIFY(!model.isEditable());
+        QVERIFY(!model.setText(0, 1, u"x"_s));
+        model.setEditing({0}, {}, {0});
+        QVERIFY(model.isEditable());
+        QVERIFY(model.isCellEditable(0, 1));
+        QVERIFY(!model.isCellEditable(0, 2)); // binary: 2.1b
+
+        QSignalSpy changed(&model, &ResultModel::changesChanged);
+        QVERIFY(model.setText(0, 1, u"x"_s));
+        QCOMPARE(model.changeCount(), 1);
+        QVERIFY(changed.count() > 0);
+        QCOMPARE(model.index(0, 1).data().toString(), u"x"_s);
+        QCOMPARE(model.index(0, 1).data(ResultModel::EditStateRole).toString(), u"edited"_s);
+        QCOMPARE(model.index(0, 0).data(ResultModel::EditStateRole).toString(), QString());
+        QVERIFY(model.setText(0, 1, u"a"_s)); // back to the original: un-staged
+        QCOMPARE(model.changeCount(), 0);
+        QVERIFY(model.setText(0, 0, u"10"_s));
+        QCOMPARE(model.value(0, 0).kind(), ValueKind::Int);
+
+        const int inserted = model.insertRow();
+        QCOMPARE(inserted, 2);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.headerData(2, Qt::Vertical, Qt::DisplayRole).toString(), u"+"_s);
+        QVERIFY(model.index(2, 1).data(ResultModel::IsDefaultRole).toBool());
+        QCOMPARE(model.index(2, 1).data().toString(), u"DEFAULT"_s);
+        QVERIFY(model.setText(2, 1, u"new"_s));
+        model.deleteRows(rowIndexes(model, 1));
+        QCOMPARE(model.index(1, 1).data(ResultModel::EditStateRole).toString(), u"deleted"_s);
+        QCOMPARE(model.changeCount(), 3);
+
+        ObjectPath table = ObjectPath{}.child({.kind = kind::Table, .name = u"t"_s, .oid = {}});
+        QList<int> rows;
+        const QList<RowChange> changes = model.changes(table, &rows);
+        QCOMPARE(changes.size(), 3);
+        QCOMPARE(rows, (QList<int>{0, 1, 2}));
+        QCOMPARE(changes.at(0).kind, RowChange::Kind::Update);
+        QCOMPARE(changes.at(0).key, (QList<RowChange::Column>{{u"id"_s, Value::fromInt(1)}}));
+        QCOMPARE(changes.at(0).values, (QList<RowChange::Column>{{u"id"_s, Value::fromInt(10)}}));
+        QCOMPARE(changes.at(1).kind, RowChange::Kind::Delete);
+        QCOMPARE(changes.at(1).key, (QList<RowChange::Column>{{u"id"_s, Value::fromInt(2)}}));
+        QCOMPARE(changes.at(2).kind, RowChange::Kind::Insert);
+        QCOMPARE(changes.at(2).values,
+                 (QList<RowChange::Column>{{u"name"_s, Value::text(u"new"_s)}}));
+
+        // Duplicate leaves out the key (noCopy).
+        QCOMPARE(model.duplicateRows(rowIndexes(model, 0)), 3);
+        QVERIFY(model.index(3, 0).data(ResultModel::IsDefaultRole).toBool());
+        QCOMPARE(model.index(3, 1).data().toString(), u"a"_s);
+
+        model.undo(); // the duplicate
+        QCOMPARE(model.rowCount(), 3);
+        model.undo(); // the delete
+        QCOMPARE(model.index(1, 1).data(ResultModel::EditStateRole).toString(), QString());
+        QVERIFY(model.canRedo());
+        model.redo();
+        QCOMPARE(model.index(1, 1).data(ResultModel::EditStateRole).toString(), u"deleted"_s);
+        model.deleteRows(rowIndexes(model, 1)); // toggles back
+        QCOMPARE(model.index(1, 1).data(ResultModel::EditStateRole).toString(), QString());
+
+        model.setNull({model.index(0, 1)});
+        QVERIFY(model.index(0, 1).data(ResultModel::IsNullRole).toBool());
+        model.revertRows(rowIndexes(model, 0));
+        QCOMPARE(model.index(0, 1).data().toString(), u"a"_s);
+        QCOMPARE(model.index(0, 0).data().toString(), u"1"_s);
+
+        model.discardChanges();
+        QCOMPARE(model.changeCount(), 0);
+        QCOMPARE(model.rowCount(), 2);
+        QVERIFY(model.isEditable());
+    }
+
+    void readOnlyReasons()
+    {
+        const auto reason = [this](const QString &kind, const QString &name) {
+            TableBrowser browser(m_manager.get());
+            browser.setSessionId(m_sessionId);
+            browser.setPath(pathTo(kind, name));
+            if (!idle(browser))
+                return u"(timeout)"_s;
+            QTest::qWait(50); // the table definition
+            return browser.readOnlyReason();
+        };
+        QCOMPARE(reason(u"table"_s, u"edits"_s), QString());
+        QCOMPARE(reason(u"table"_s, u"ukey"_s), QString()); // unique NOT NULL key
+        QVERIFY(!reason(u"table"_s, u"nokey"_s).isEmpty());
+        QVERIFY(!reason(u"view"_s, u"cheap"_s).isEmpty());
+    }
+
+    // Apply: one transaction; a statement that fails (or matches no row) rolls all back.
+    void applyAndRollback()
+    {
+        TableBrowser browser(m_manager.get());
+        browser.setSessionId(m_sessionId);
+        browser.setPath(pathTo(u"table"_s, u"edits"_s));
+        QVERIFY(idle(browser));
+        ResultModel *model = browser.model();
+        QTRY_VERIFY(model->isEditable());
+        QCOMPARE(model->rowCount(), 3);
+
+        QVERIFY(model->setText(0, 1, u"uno"_s));
+        model->deleteRows({model->index(1, 0)});
+        const int row = model->insertRow();
+        QVERIFY(model->setText(row, 1, u"four"_s));
+        QCOMPARE(browser.changeSql(),
+                 (QStringList{u"UPDATE \"main\".\"edits\" SET \"name\" = 'uno' WHERE \"id\" = 1"_s,
+                              u"DELETE FROM \"main\".\"edits\" WHERE \"id\" = 2"_s,
+                              u"INSERT INTO \"main\".\"edits\" (\"name\") VALUES ('four')"_s}));
+
+        QSignalSpy applied(&browser, &TableBrowser::applied);
+        browser.apply();
+        QVERIFY(browser.isApplying());
+        QTRY_COMPARE(applied.count(), 1);
+        QCOMPARE(applied.at(0).at(0).toInt(), 3);
+        QCOMPARE(browser.applyError(), QString());
+        QCOMPARE(targetRows(u"SELECT id, name, qty FROM edits ORDER BY id"_s),
+                 (QStringList{u"1|uno|1"_s, u"3|three|3"_s, u"4|four|5"_s}));
+        QVERIFY(idle(browser)); // reloaded: the default and the new key from the server
+        QCOMPARE(model->changeCount(), 0);
+        QCOMPARE(column(model, 2), (QStringList{u"1"_s, u"3"_s, u"5"_s}));
+
+        // Row 3 goes away behind our back: its UPDATE matches nothing, the INSERT before it
+        // is rolled back and the changes stay staged.
+        model->insertRow();
+        QVERIFY(model->setText(3, 1, u"five"_s));
+        QVERIFY(model->setText(1, 1, u"tres"_s));
+        execInTarget({u"DELETE FROM edits WHERE id = 3"_s});
+        browser.apply();
+        QTRY_VERIFY(!browser.isApplying());
+        QVERIFY(!browser.applyError().isEmpty());
+        QVERIFY(
+            !model->headerData(1, Qt::Vertical, ResultModel::RowErrorRole).toString().isEmpty());
+        QCOMPARE(model->changeCount(), 2);
+        QCOMPARE(targetRows(u"SELECT id, name FROM edits ORDER BY id"_s),
+                 (QStringList{u"1|uno"_s, u"4|four"_s}));
+
+        // Paging with staged changes asks first; cancelling stays on the page.
+        QSignalSpy pending(&browser, &TableBrowser::changesPending);
+        browser.setWhere(u"id > 1"_s);
+        QCOMPARE(pending.count(), 1);
+        browser.cancelPending();
+        QCOMPARE(browser.where(), QString());
+        QCOMPARE(model->changeCount(), 2);
+        // Discarding runs the deferred action.
+        browser.setWhere(u"id > 1"_s);
+        QCOMPARE(pending.count(), 2);
+        browser.discardChanges();
+        QVERIFY(idle(browser));
+        QCOMPARE(browser.where(), u"id > 1"_s);
+        QCOMPARE(model->changeCount(), 0);
+        QCOMPARE(browser.applyError(), QString());
     }
 
     void cleanupTestCase()

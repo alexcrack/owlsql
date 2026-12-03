@@ -60,9 +60,23 @@ struct BrowseRequest
     bool operator==(const BrowseRequest &) const = default;
 };
 
+// One staged grid edit (specs/data-grid.md §5.3): rendered by IDialect::rowChangeSql().
+struct RowChange
+{
+    enum class Kind : quint8 { Insert, Update, Delete };
+    using Column = std::pair<QString, Value>;
+
+    Kind kind = Kind::Update;
+    ObjectPath table;
+    QList<Column> key; // Update / Delete: the row key's original values
+    QList<Column> values; // Insert / Update: new values; an Insert leaves out columns to default
+
+    bool operator==(const RowChange &) const = default;
+};
+
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
 // (the editor uses it for splitting and completion). docs/specs/driver-api.md §5.
-// SQL generation for DDL diffs and row changes is added in later milestones.
+// SQL generation for DDL diffs is added in a later milestone.
 class IDialect
 {
 public:
@@ -76,6 +90,11 @@ public:
     // SELECT count(*) FROM … [WHERE …] (order and paging ignored)
     virtual QString countQuery(const BrowseRequest &request) const = 0;
     virtual QString quoteLiteral(const Value &value) const = 0;
+    // INSERT INTO … (…) VALUES (…) / UPDATE … SET … WHERE <key> / DELETE FROM … WHERE <key>,
+    // values as literals (the preview shows exactly what runs).
+    virtual QString rowChangeSql(const RowChange &change) const = 0;
+    // Starts a transaction: BEGIN, or START TRANSACTION (MySQL).
+    virtual QString beginTransactionSql() const = 0;
     virtual QList<StatementSpan> split(QStringView script) const = 0;
     virtual StatementClass classify(QStringView statement) const = 0;
     virtual QList<Placeholder> placeholders(QStringView statement) const = 0;
@@ -95,6 +114,8 @@ public:
     QString browseQuery(const BrowseRequest &request) const override;
     QString countQuery(const BrowseRequest &request) const override;
     QString quoteLiteral(const Value &value) const override;
+    QString rowChangeSql(const RowChange &change) const override;
+    QString beginTransactionSql() const override;
     QList<StatementSpan> split(QStringView script) const override;
     StatementClass classify(QStringView statement) const override;
     QList<Placeholder> placeholders(QStringView statement) const override;
@@ -106,6 +127,8 @@ protected:
     // Statements whose body contains ';' inside BEGIN…END (triggers, BEGIN ATOMIC functions).
     virtual bool opensCompoundBody(const QList<QStringView> &leadingWords) const;
     virtual QString quoteBytes(const QByteArray &bytes) const; // X'hex' by default
+    // An INSERT that sets no column: DEFAULT VALUES by default.
+    virtual QString insertDefaultsSql(const QString &qualifiedTable) const;
 
     const SqlLexerOptions &options() const { return m_options; }
 

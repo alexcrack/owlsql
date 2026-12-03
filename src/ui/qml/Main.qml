@@ -236,6 +236,16 @@ ApplicationWindow {
             }
             queryTab?.release(); // closes its connection
             Buffers.remove(tab.bufferId);
+        } else if (tab.kind === "object" && !confirmed) {
+            const loader = tabRepeater.itemAt(index) as Loader;
+            const changes = loader?.item?.changeCount ?? 0;
+            if (changes > 0) {
+                closeQueryDialog.index = index;
+                closeQueryDialog.text = qsTr("Close “%1”? Its %n staged change(s) are discarded.",
+                                             "", changes).arg(tab.title);
+                closeQueryDialog.open();
+                return;
+            }
         }
         tabsModel.remove(index);
         currentTab = Math.min(currentTab, tabsModel.count - 1);
@@ -735,7 +745,7 @@ ApplicationWindow {
 
         property int index: -1
 
-        title: qsTr("Close Query")
+        title: qsTr("Close Tab")
         confirmText: qsTr("Close")
         onConfirmed: window.closeTab(index, true)
     }

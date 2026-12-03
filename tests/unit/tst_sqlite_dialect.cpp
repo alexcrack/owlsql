@@ -48,6 +48,33 @@ private slots:
         QCOMPARE(m_dialect.countQuery(request),
                  u"SELECT count(*) FROM \"main\".\"my \"\"users\"\"\" WHERE id > 5"_s);
     }
+    // Staged grid edits (specs/data-grid.md §5.3): literals inline, rows by their original key.
+    void rowChanges()
+    {
+        using owl::RowChange;
+        owl::RowChange change;
+        change.table = owl::ObjectPath{}
+                           .child({.kind = owl::kind::Database, .name = u"main"_s, .oid = {}})
+                           .child({.kind = owl::kind::Group, .name = owl::group::Tables, .oid = {}})
+                           .child({.kind = owl::kind::Table, .name = u"item"_s, .oid = {}});
+        change.kind = RowChange::Kind::Update;
+        change.key = {{u"id"_s, owl::Value::fromInt(7)}, {u"code"_s, owl::Value::null()}};
+        change.values = {{u"name"_s, owl::Value::text(u"it's"_s)}, {u"note"_s, owl::Value::null()}};
+        QCOMPARE(
+            m_dialect.rowChangeSql(change),
+            u"UPDATE \"main\".\"item\" SET \"name\" = 'it''s', \"note\" = NULL WHERE \"id\" = 7 AND \"code\" IS NULL"_s);
+        change.kind = RowChange::Kind::Delete;
+        QCOMPARE(m_dialect.rowChangeSql(change),
+                 u"DELETE FROM \"main\".\"item\" WHERE \"id\" = 7 AND \"code\" IS NULL"_s);
+        change.kind = RowChange::Kind::Insert;
+        change.key.clear();
+        QCOMPARE(m_dialect.rowChangeSql(change),
+                 u"INSERT INTO \"main\".\"item\" (\"name\", \"note\") VALUES ('it''s', NULL)"_s);
+        change.values.clear();
+        QCOMPARE(m_dialect.rowChangeSql(change), u"INSERT INTO \"main\".\"item\" DEFAULT VALUES"_s);
+        QCOMPARE(m_dialect.beginTransactionSql(), u"BEGIN"_s);
+    }
+
     void split_data()
     {
         QTest::addColumn<QString>("script");

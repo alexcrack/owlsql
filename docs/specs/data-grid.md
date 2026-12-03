@@ -90,7 +90,7 @@ rows with *Load more / Fetch all* (decision 045).
 | Tab / Shift+Tab | Commit and move right / left |
 | Esc | Cancel cell edit; second Esc clears selection |
 | Ctrl+Enter | Open popup editor (large text, JSON, BLOB) |
-| Ctrl+0 / Delete on selection | Set NULL (with confirmation for many cells) |
+| Delete on selection | Set NULL (Ctrl+0 is Default Zoom, decision 202) |
 | Ctrl+Insert / Ctrl+D | Insert row / duplicate selected rows |
 | Ctrl+Delete | Mark selected rows for deletion |
 | Ctrl+S | Apply staged changes |
@@ -141,6 +141,16 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 - Safety guards apply (prod confirmation shows the preview).
 - Post-v1 option: optimistic concurrency check (include original values of edited columns in
   WHERE and report "row changed by someone else").
+
+> **Implemented (M2.1a, decision 204)** for object tabs (table browsing): `ResultModel` stages the
+> edits as an overlay on the page (edited cells, inserted rows appended at the end, deleted rows),
+> with undo / redo; `TableBrowser` finds the row key and the read-only reason, renders the changes
+> with `IDialect::rowChangeSql()` and applies them. Inline editing is a text field for every
+> column kind (typed values: integers, decimals and booleans when they parse, else text the server
+> converts); binary columns and values cut short for display are not editable until the cell
+> editors (2.1b). After Apply the page is reloaded rather than refreshed with `RETURNING`. Not yet:
+> editing query results (rule 2 of §5.1), "Apply rows immediately", Ctrl+Enter popup editors,
+> paste into cells, the confirmation for setting many cells to NULL.
 
 ---
 

@@ -366,6 +366,38 @@ private slots:
         browser->setWhere({});
         QTRY_COMPARE(grid->property("rows").toInt(), 40);
 
+        // Staged edits (M2.1a): an edited cell, a deleted and an inserted row, the staged bar,
+        // the SQL preview; then discarded.
+        owl::app::ResultModel *rows = browser->model();
+        QTRY_VERIFY(rows->isEditable());
+        QVERIFY(rows->setText(1, 1, u"Renamed product"_s));
+        rows->setNull({rows->index(1, 6)});
+        rows->deleteRows({rows->index(3, 0)});
+        const int added = rows->insertRow();
+        QVERIFY(rows->setText(added, 1, u"New product"_s));
+        QTRY_VERIFY(findItem(window->contentItem(), u"stagedBar"_s)->isVisible());
+        QTest::qWait(250);
+        saveShot(window, u"object-tab-edits-"_s + theme);
+        QObject *preview = nullptr; // a popup: a QObject child of the object tab
+        for (QQuickItem *up = grid; up && !preview; up = up->parentItem())
+            preview = up->findChild<QObject *>(u"previewDialog"_s);
+        QVERIFY(preview);
+        QVERIFY(QMetaObject::invokeMethod(preview, "show", Q_ARG(bool, false)));
+        QTRY_VERIFY(preview->property("opened").toBool());
+        QTRY_VERIFY(findItem(window->contentItem(), u"previewSql"_s));
+        QVERIFY(findItem(window->contentItem(), u"previewSql"_s)
+                    ->property("text")
+                    .toString()
+                    .contains(u"DELETE FROM \"main\".\"product\" WHERE \"id\" = 4"_s));
+        QTest::qWait(250);
+        saveShot(window, u"object-tab-preview-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(preview, "close"));
+        QTRY_VERIFY(!preview->property("visible").toBool());
+        browser->discardChanges();
+        QCOMPARE(rows->changeCount(), 0);
+        QTRY_COMPARE(grid->property("rows").toInt(), 40);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
         QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);
