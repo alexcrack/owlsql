@@ -15,6 +15,8 @@ qt_add_qml_module(owlsql_app
         commandregistry.h commandregistry.cpp
         editorcontroller.h editorcontroller.cpp
         editorhighlighter.h editorhighlighter.cpp
+        historymodel.h historymodel.cpp
+        historystore.h historystore.cpp
         keybindings.h keybindings.cpp
         logmodel.h logmodel.cpp
         objecttree.h objecttree.cpp
@@ -37,7 +39,8 @@ qt_add_qml_module(owlsql_app
         qml/CommandAction.qml
 )
 
-file(GLOB owl_migrations CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/migrations/owlsql/*.sql")
+file(GLOB owl_migrations CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/migrations/owlsql/*.sql"
+    "${CMAKE_CURRENT_SOURCE_DIR}/migrations/history/*.sql")
 qt_add_resources(owlsql_app "owlsql_app_migrations"
     PREFIX "/owlsql"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}"

@@ -20,6 +20,7 @@ struct AppPaths
     QString settingsFile() const;
     QString keybindingsFile() const;
     QString appDatabaseFile() const;
+    QString historyDatabaseFile() const;
     QString backupsDir() const;
 
     // Creates the directories; returns false if that fails.

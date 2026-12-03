@@ -150,6 +150,11 @@ the Log as `Internal`.
 
 ## 4. `history.db` schema (v1)
 
+> **Implemented (M1.13b, decisions 199–200):** `migrations/history/0001_history.sql`, opened by
+> `HistoryStore` with the same `AppDatabase` rules as `owlsql.db` (§8: backups, newer-schema
+> refusal). `rows` is named `row_count`; `run_count` counts collapsed repeats. `schema` is not
+> filled yet. The per-session opt-out is not implemented — only `history.skipProd`.
+
 ```sql
 CREATE TABLE entry (
   id            INTEGER PRIMARY KEY,
@@ -160,18 +165,23 @@ CREATE TABLE entry (
   database      TEXT, schema TEXT,
   sql           TEXT NOT NULL,
   duration_ms   INTEGER,
-  rows          INTEGER,
+  row_count     INTEGER,                      -- rows read, or affected
   status        TEXT NOT NULL,                -- ok | error | cancelled
-  error         TEXT
+  error         TEXT,
+  run_count     INTEGER NOT NULL DEFAULT 1    -- identical statements run in a row
 );
 CREATE INDEX entry_time ON entry(executed_at);
 CREATE INDEX entry_session ON entry(session_id, executed_at);
 
 CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='id');
--- + triggers keeping entry_fts in sync
+-- + triggers keeping entry_fts in sync (insert, delete, update of sql)
 ```
 
-- Writes go through a dedicated writer thread (batched) so logging never blocks the UI.
+- Only the user's statements (origin User) are recorded, once they end — not browsing, catalog
+  queries or startup scripts. Bound placeholder values are not stored.
+- Writes go through a dedicated writer thread (batched, 250 ms) so logging never blocks the UI;
+  searches read on the main thread through WAL (newest 500 matches). Search words match SQL
+  words by prefix (FTS5); text without letters or digits falls back to a substring match.
 - Retention: default 90 days (`history.retentionDays`), pruned at startup and daily; prod sessions
   can opt out of history entirely (`history.skipProd` or per-session option).
 - Identical consecutive statements in the same session are collapsed (count + last time).
@@ -182,8 +192,9 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
 
 - Strict JSON (no comments). Only **non-default** values are written; defaults are compiled in
   (`Settings::schema()`), so the file stays small and readable.
-- Implemented keys (M0): `theme.mode` (`system` | `light` | `dark`), `ui.reduceMotion`. The example
-  below shows the planned set.
+- Implemented keys: `theme.mode` (`system` | `light` | `dark`), `ui.reduceMotion` (M0),
+  `grid.pageSize`, `grid.colorByType`, `editor.stopOnError`, `history.retentionDays` (0 = keep
+  forever), `history.skipProd`. The example below shows the planned set.
 - Schema-driven: each key has type, default, description, allowed values. The Settings UI and
   validation are generated from it; `Help → Open settings.json` opens the file in an OwlSql tab.
 - Unknown keys are kept and reported as warnings; invalid values fall back to defaults with a

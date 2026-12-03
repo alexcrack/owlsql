@@ -15,6 +15,8 @@ namespace owl::app {
 
 class AppDatabase;
 class BufferStore;
+class HistoryModel;
+class HistoryStore;
 class LogModel;
 class SecretStore;
 class SessionManager;
@@ -56,6 +58,9 @@ public:
     ObjectTree *objectTree() const { return m_objectTree; }
     BufferStore *buffers() const { return m_buffers; }
     LogModel *log() const { return m_log; }
+    // Query history (history.db); the store is closed when the file could not be opened.
+    HistoryStore *historyStore() const { return m_historyStore; }
+    HistoryModel *history() const { return m_history; }
 
 private:
     void applyThemeSettings();
@@ -73,6 +78,8 @@ private:
     ObjectTree *m_objectTree = nullptr;
     BufferStore *m_buffers = nullptr;
     LogModel *m_log = nullptr;
+    HistoryStore *m_historyStore = nullptr;
+    HistoryModel *m_history = nullptr;
 };
 
 } // namespace owl::app

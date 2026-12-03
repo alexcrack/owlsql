@@ -4,6 +4,8 @@
 #include "appdatabase.h"
 #include "bufferstore.h"
 #include "commandregistry.h"
+#include "historymodel.h"
+#include "historystore.h"
 #include "keybindings.h"
 #include "logmodel.h"
 #include "objecttree.h"
@@ -46,10 +48,14 @@ AppContext::~AppContext()
     m_uiState = nullptr;
     delete m_log;
     m_log = nullptr;
+    delete m_history;
+    m_history = nullptr;
     delete m_objectTree;
     m_objectTree = nullptr;
     delete m_sessionManager; // closes open sessions before the drivers go
     m_sessionManager = nullptr;
+    delete m_historyStore; // commits pending writes
+    m_historyStore = nullptr;
     delete m_sessions;
     m_sessions = nullptr;
     delete m_buffers;
@@ -93,6 +99,11 @@ bool AppContext::initialize(QString *error)
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
     m_log = new LogModel(m_sessionManager, this);
+    m_historyStore = new HistoryStore(this);
+    QString historyError;
+    if (!m_historyStore->open(m_paths.historyDatabaseFile(), m_paths.backupsDir(), &historyError))
+        qCWarning(lcApp).noquote() << historyError << "- query history is off";
+    m_history = new HistoryModel(m_historyStore, m_sessionManager, m_settings, this);
 
     connect(m_settings, &Settings::valueChanged, this, &AppContext::applyThemeSettings);
     applyThemeSettings();

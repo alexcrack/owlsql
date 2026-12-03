@@ -34,6 +34,11 @@ QString AppPaths::appDatabaseFile() const
     return QDir(dataDir).filePath(QStringLiteral("owlsql.db"));
 }
 
+QString AppPaths::historyDatabaseFile() const
+{
+    return QDir(dataDir).filePath(QStringLiteral("history.db"));
+}
+
 QString AppPaths::backupsDir() const
 {
     return QDir(dataDir).filePath(QStringLiteral("backups"));
