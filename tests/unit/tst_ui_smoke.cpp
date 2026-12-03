@@ -438,6 +438,16 @@ private slots:
         ThemeManager::instance()->setZoom(100);
         QTest::qWait(50);
 
+        // Values coloured by type family.
+        area->setProperty("text",
+                          u"SELECT 42 AS integer_v, 4.25 AS real_v, 'text' AS text_v, "
+                          u"x'CAFE' AS binary_v, NULL AS null_v;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_COMPARE(queryTab->property("resultTabs").toList().size(), 1);
+        QTRY_COMPARE(queryRows(), 1);
+        QTest::qWait(150);
+        saveShot(window, u"grid-types-"_s + theme);
+
         // An unbounded write asks first; cancelled, nothing runs.
         area->setProperty("text", u"DELETE FROM product;"_s);
         QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
@@ -448,7 +458,7 @@ private slots:
         saveShot(window, u"query-tab-guard-"_s + theme);
         QVERIFY(QMetaObject::invokeMethod(guardDialog, "reject"));
         QTRY_VERIFY(!guardDialog->property("visible").toBool());
-        QCOMPARE(queryTab->property("resultTabs").toList().size(), 2);
+        QCOMPARE(queryTab->property("resultTabs").toList().size(), 1); // the type colours run
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
         // The Log: every statement sent, catalog queries included; an entry opens in a new tab.

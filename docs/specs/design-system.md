@@ -96,18 +96,26 @@ Session colour tags (user-picked) come from a fixed 8-colour set tuned for both 
 | staging | blue | — |
 | prod | red | 2px `danger` frame around the workspace, red **PROD** badge in status bar, confirmations (decision 015) |
 
-### 3.5 Grid value colours (toggle, decision 059)
+### 3.5 Grid value colours (toggle, decisions 059, 203)
 
-Default: only NULL is styled (`text.muted`, italic). With "Colour values by type" on:
+NULL is always `text.muted`, italic. With "Colour values by type" on (`grid.colorByType`, default
+on), values are coloured by their column's type family (`ResultModel.family`; a column without a
+declared type — SQLite expressions — uses each value's kind). `grid.colors.dark` /
+`grid.colors.light` in `settings.json` replace any of them: `{"text": "#8CCB8F"}`.
 
-| Family | Dark | Light |
-|---|---|---|
-| number | `#7FB6F0` | `#1F5FA8` |
-| text | `text.primary` | `text.primary` |
-| date/time | `#8CCB8F` | `#2F7A3A` |
-| boolean | `#D7A2E8` | `#7D3E98` |
-| json / array | `#E6C34A` | `#8A6A00` |
-| binary | `#C9A27A` | `#7A5530` |
+| Family | Types | Token | Dark | Light |
+|---|---|---|---|---|
+| integer | int, bigint, unsigned, year, oid | `grid.integer` | `#7FB6F0` | `#1F5FA8` |
+| real | float, double, numeric / decimal | `grid.real` | `#8E9DF5` | `#1E2F86` |
+| text | char, varchar, text, enum, set | `grid.text` | `#8CCB8F` | `#2F7A3A` |
+| binary | bytea, blob, binary, bit | `grid.binary` | `#C49AF0` | `#6E35A8` |
+| datetime | date, time, timestamp(tz), interval | `grid.date` | `#E0898F` | `#8A2E36` |
+| spatial | geometry, geography, point, polygon, … (PostGIS, MySQL, PG geometric) | `grid.spatial` | `#3CC2B3` | `#0F7A70` |
+| boolean | bool | `grid.boolean` | `#F0A060` | `#B4561A` |
+| json | json, jsonb, arrays | `grid.json` | `#E6C34A` | `#8A6A00` |
+| uuid | uuid (also MariaDB's) | `grid.uuid` | `#C9B98F` | `#6B5D3F` |
+| network | inet, cidr, macaddr, inet4 / inet6 | `grid.network` | `#6FC8E8` | `#0E6E8C` |
+| other | anything else (money, xml, ranges, custom types) | `text.primary` | | |
 
 ### 3.6 Object icon colours (decision 201)
 
