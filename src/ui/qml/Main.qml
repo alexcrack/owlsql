@@ -82,6 +82,9 @@ ApplicationWindow {
             sidebarVisible = true;
             sidebar.focusFilter();
             break;
+        case "object.structure":
+            openCurrentStructure();
+            break;
         case "tree.toggleSystem":
             ObjectTree.showSystem = !ObjectTree.showSystem;
             break;
@@ -213,6 +216,42 @@ ApplicationWindow {
         saveTabs();
     }
 
+    // A table's or view's structure in its own tab (decision 212); an open one is brought to the
+    // front.
+    function openStructure(sessionId: string, path: var, name: string) {
+        const key = JSON.stringify(path);
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.kind === "structure" && tab.sessionId === sessionId && tab.path === key) {
+                currentTab = i;
+                return;
+            }
+        }
+        tabsModel.append({
+                             kind: "structure",
+                             title: qsTr("%1 · Structure").arg(name),
+                             icon: "list-details",
+                             sessionId: sessionId,
+                             path: key,
+                             bufferId: ""
+                         });
+        currentTab = tabsModel.count - 1;
+        saveTabs();
+    }
+
+    // F4: the structure of the current object tab, else of the table selected in the tree.
+    function openCurrentStructure() {
+        const tab = tabsModel.get(currentTab);
+        if (tab?.kind === "object") {
+            const path = JSON.parse(tab.path);
+            openStructure(tab.sessionId, path, path.length > 0 ? path[path.length - 1].name :
+                                                                 tab.title);
+
+        } else {
+            sidebar.structureOfCurrent();
+        }
+    }
+
     // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
     // session and path. They reopen disconnected.
     function saveTabs() {
@@ -307,11 +346,12 @@ ApplicationWindow {
             if (typeof tab !== "object" || !tab.sessionId || Sessions.info(tab.sessionId).id
                     === undefined)
                 continue;
-            if (tab.kind === "object")
+            if (tab.kind === "object" || tab.kind === "structure")
                 tabsModel.append({
-                                     kind: "object",
+                                     kind: tab.kind,
                                      title: tab.title ?? "",
-                                     icon: tab.icon ?? "table",
+                                     icon: tab.icon ?? (tab.kind === "object" ? "table" :
+                                                                                "list-details"),
                                      sessionId: tab.sessionId,
                                      path: tab.path ?? "[]",
                                      bufferId: ""
@@ -632,6 +672,8 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
+            onStructureRequested: (sessionId, path, name) => window.openStructure(sessionId, path,
+                                                                                  name)
             onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database
                                                                          || Sessions.currentDatabase(
                                                                              sessionId))
@@ -687,9 +729,10 @@ ApplicationWindow {
                             required property string bufferId
 
                             anchors.fill: parent
-                            active: kind === "object" || kind === "query"
+                            active: kind === "object" || kind === "query" || kind === "structure"
                             visible: index === window.currentTab
-                            sourceComponent: kind === "query" ? queryTab : objectTab
+                            sourceComponent: kind === "query" ? queryTab : kind === "structure"
+                                                                ? structureTab : objectTab
 
                             Component {
                                 id: objectTab
@@ -702,6 +745,25 @@ ApplicationWindow {
                                                                                   sessionId, path,
                                                                                   title, "table",
                                                                                   filter)
+                                    onOpenStructure: window.openStructure(sessionId, path,
+                                                                          path[path.length
+                                                                               - 1].name)
+                                }
+                            }
+
+                            Component {
+                                id: structureTab
+
+                                StructureTab {
+                                    objectName: "structureTab"
+                                    sessionId: tabLoader.sessionId
+                                    path: JSON.parse(tabLoader.path)
+                                    onOpenData: {
+                                        const last = path[path.length - 1];
+                                        window.openObject(sessionId, path, last.name, last.kind
+                                                          === "table" ? "table" : "eye", "");
+                                    }
+                                    onOpenInQuery: sql => window.newQueryWith(sessionId, sql)
                                 }
                             }
 

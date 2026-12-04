@@ -51,6 +51,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("tree.refresh", tr("Refresh"), tree, keys("F5")),
         command("tree.filter", tr("Filter Objects"), tree, keys("Ctrl+Shift+E")),
         command("tree.toggleSystem", tr("Show System Objects"), tree),
+        command("object.structure", tr("Table Structure"), tree, keys("F4")),
         command("workspace.showWelcome", tr("Show Welcome Tab"), workspace),
         command("workspace.closeTab", tr("Close Tab"), workspace, keys("Ctrl+W")),
         command("workspace.nextTab", tr("Next Tab"), workspace, keys("Ctrl+Tab")),

@@ -308,24 +308,31 @@ screenshots both). Button variants: `variant: "primary" | "secondary" | "ghost" 
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-### 8.4 Table structure editor
+### 8.4 Table structure editor (decision 212)
+
+Its own workspace tab ("users · Structure", `list-details` icon), not an inner tab of the data
+tab; one per table. Opened by the data tab's **Structure** button, **Edit Structure…** (tables) /
+**Show Structure** (views) in the tree's menu, F4, and **New Table…** on a Tables group.
 
 ```
-┌ Structure ── users ──────────────────────────────────────────────────┐
-│ Name [users        ]  Schema [public ▾]  Comment [App users       ]  │
-│ ┌─────────────────────────────────────────────────────────────────┐  │
-│ │ ⠿ │ PK │ Name       │ Type          │ Null │ Default │ Comment  │  │
-│ │ ⠿ │ 🔑 │ id         │ bigint        │      │ identity│          │  │
-│ │ ⠿ │    │ email      │ text          │      │         │          │  │
-│ │ ⠿ │    │ meta       │ jsonb         │  ✓   │ '{}'    │  (new)   │  │
-│ └─────────────────────────────────────────────────────────────────┘  │
-│ [+ Column] [− Remove] [↑] [↓]      Indexes · FKs · Checks · Triggers │
+┌ users │ users · Structure ● ─────────────────────────────────────────┐
+│ public.users  table   App users                            ⟳  ▦      │
+│ Columns 7 │ Indexes & keys 4 │ Foreign keys 1 │ Checks │ Triggers │ DDL │
+│ ┌─────────────────────────────────────────────────────┬────────────┐ │
+│ │ ⠿ │ PK │ Name       │ Type        │ Null │ Default  │ Column ·   │ │
+│ │ ▌ │ PK │ id         │ bigint      │      │ identity │ status     │ │
+│ │ ▌ │    │ email (was mail)          │      │          │ Type […]   │ │
+│ │ ▌ │    │ meta  (new)│ jsonb       │  ✓   │ '{}'     │ Default …  │ │
+│ └─────────────────────────────────────────────────────┴────────────┘ │
 ├──────────────────────────────────────────────────────────────────────┤
-│ Preview SQL                                                          │
-│  ALTER TABLE public.users ADD COLUMN meta jsonb DEFAULT '{}';        │
-│                                        [Discard]  [Apply ▶]          │
+│ 4 staged changes · 1 destructive   [Discard] [Open in Query Tab] [Apply] │
+│  ALTER TABLE public.users RENAME COLUMN mail TO email; …             │
 └──────────────────────────────────────────────────────────────────────┘
 ```
+
+Staged rows use the grid's colours (amber edited, green new, red struck-through removed). The
+preview is read-only; hand edits go through Open in Query Tab. DDL is a read-only section with
+Copy and Open in Query Tab. Views show Columns and DDL only.
 
 ### 8.5 JSON cell editor (decision 022)
 
@@ -369,8 +376,8 @@ screenshots both). Button variants: `variant: "primary" | "secondary" | "ghost" 
   statement(s)" in amber with Commit / Rollback, red when failed or idle over 5 minutes on prod;
   decision 211) · active tab metrics (rows, time,
   fetch progress) · cursor (Ln/Col) or grid selection (count, sum, avg for numbers).
-- **Object tabs**: one workspace tab per object, inner tabs Data | Structure | Indexes |
-  Foreign keys | DDL | Stats (kinds without data drop the Data tab).
+- **Object tabs**: one workspace tab per object for its data; its structure opens in a
+  separate Structure tab (§8.4, decision 212).
 - **Grid lines**: zebra rows + vertical lines by default; both toggleable in settings.
 - **Session colour dot** appears on tree root, every tab belonging to the session, and status bar.
 
