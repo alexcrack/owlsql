@@ -132,8 +132,9 @@ Rectangle {
                 ObjectTree.expand(at);
                 // A database the user opens becomes the session's current one (query tabs).
                 const node = restoring ? null : ObjectTree.nodeInfo(at);
-                if (node && node.kind === "database")
-                    Sessions.setCurrentDatabase(node.sessionId, node.name);
+                if (node && node.kind === "database" && node.path.length > 0)
+                    Sessions.setCurrentDatabase(node.sessionId, node.path[node.path.length
+                                                                          - 1].name);
             }
             onCollapsed: (row, recursively) => {
                 if (!filtering)

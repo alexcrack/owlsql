@@ -91,6 +91,7 @@ private:
     CatalogCache *cacheFor(const QString &sessionId, const ObjectPath &path);
 
     void rebuildTop(); // folders and sessions from the store
+    void currentDatabaseChanged(const QString &sessionId); // the badge moves
     void sessionStateChanged(const QString &sessionId);
     void load(Node *node);
     void fill(Node *node, const QList<ObjectNode> &children);

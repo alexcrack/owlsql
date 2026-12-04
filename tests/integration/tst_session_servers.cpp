@@ -209,6 +209,13 @@ class TestSessionServers : public QObject
         QVERIFY(childNamed(model, session, server.params.database).isValid());
         QModelIndex parent = childNamed(model, session, u"owl_tree_db"_s);
         QVERIFY(parent.isValid());
+        // The database the user expands becomes current: the badge moves to it.
+        manager.setCurrentDatabase(info.id, u"owl_tree_db"_s);
+        QCOMPARE(parent.data(ObjectTreeModel::BadgeRole).toString(), u"current"_s);
+        QVERIFY(childNamed(model, session, server.params.database)
+                    .data(ObjectTreeModel::BadgeRole)
+                    .toString()
+                    .isEmpty());
         QVERIFY(expandAndWait(model, parent));
         if (const QModelIndex schema = childNamed(model, parent, u"public"_s); schema.isValid()) {
             parent = schema; // PostgreSQL: database → schema → groups
