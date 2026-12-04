@@ -373,14 +373,14 @@ private slots:
         change.after.primaryKeyName = u"PRIMARY"_s;
         for (ForeignKeyDef &fk : change.after.foreignKeys)
             fk.onDelete = u"CASCADE"_s;
-        for (qsizetype i = 0; i < change.after.indexes.size(); ++i) {
-            if (change.after.indexes.at(i).name == u"child_amount_idx"_s) {
-                change.after.indexes[i].name = u"child_amount_code_idx"_s;
-                change.after.indexes[i].columns = {u"amount"_s, u"code(5)"_s};
+        for (IndexDef &index : change.after.indexes) {
+            if (index.name == u"child_amount_idx"_s) {
+                index.name = u"child_amount_code_idx"_s;
+                index.columns = {u"amount"_s, u"code(5)"_s};
             }
         }
-        for (qsizetype i = 0; i < change.after.uniques.size(); ++i)
-            change.after.uniques[i].name = u"child_code_uq"_s;
+        for (ConstraintDef &unique : change.after.uniques)
+            unique.name = u"child_code_uq"_s;
         if (m_checks) {
             change.after.checks << ConstraintDef{
                 .name = u"child_amount_check"_s, .columns = {}, .expression = u"amount > 0"_s};

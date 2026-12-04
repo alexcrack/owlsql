@@ -120,7 +120,7 @@ QString indexPart(const PgDialect &dialect, const TableDef &table, const QString
     static const QRegularExpression plain(
         uR"(^("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(\s+(ASC|DESC|NULLS\s+(FIRST|LAST)|COLLATE\s+\S+|[a-z_][a-z0-9_]*_ops))*$)"_s,
         QRegularExpression::CaseInsensitiveOption);
-    const QString p = part.trimmed();
+    QString p = part.trimmed();
     if (table.column(p))
         return dialect.quoteIdentifier(p);
     if (plain.match(p).hasMatch())

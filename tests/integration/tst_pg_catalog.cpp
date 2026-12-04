@@ -470,10 +470,10 @@ private slots:
         for (ConstraintDef &c : change.after.checks) {
             c.name = u"amount_positive"_s;
         }
-        for (qsizetype i = 0; i < change.after.indexes.size(); ++i) {
-            if (change.after.indexes.at(i).name == u"child_amount_idx"_s) {
-                change.after.indexes[i].name = u"child_amount_lower_idx"_s;
-                change.after.indexes[i].columns = {u"amount"_s, u"lower(code)"_s};
+        for (IndexDef &index : change.after.indexes) {
+            if (index.name == u"child_amount_idx"_s) {
+                index.name = u"child_amount_lower_idx"_s;
+                index.columns = {u"amount"_s, u"lower(code)"_s};
             }
         }
         change.after.uniques.clear();
