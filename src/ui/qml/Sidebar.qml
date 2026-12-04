@@ -85,6 +85,7 @@ Rectangle {
             objectName: "objectTree"
             // Expansion by the filter is not the user's: it neither loads nor is remembered.
             property bool filtering: false
+            property bool restoring: false // expanding for ObjectTree, not for the user
 
             function currentIndex(): var {
                 return selectionModel.currentIndex;
@@ -125,8 +126,14 @@ Rectangle {
             onWidthChanged: forceLayout()
             Component.onCompleted: ObjectTree.restoreExpansion() // folders, loaded sessions
             onExpanded: (row, depth) => {
-                if (!filtering)
-                    ObjectTree.expand(index(row, 0));
+                if (filtering)
+                    return;
+                const at = index(row, 0);
+                ObjectTree.expand(at);
+                // A database the user opens becomes the session's current one (query tabs).
+                const node = restoring ? null : ObjectTree.nodeInfo(at);
+                if (node && node.kind === "database")
+                    Sessions.setCurrentDatabase(node.sessionId, node.name);
             }
             onCollapsed: (row, recursively) => {
                 if (!filtering)
@@ -162,11 +169,13 @@ Rectangle {
                 function onExpandRequested(index: var) {
                     if (tree.filtering)
                         return;
+                    tree.restoring = true; // not the user's choice of database
                     if (tree.rowAtIndex(index) < 0)
                         tree.expandToIndex(index); // shows it (expands its parents only)
                     const row = tree.rowAtIndex(index);
                     if (row >= 0)
                         tree.expand(row);
+                    tree.restoring = false;
                 }
 
                 function onCollapseRequested(index: var) {

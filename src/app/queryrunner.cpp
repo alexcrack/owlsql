@@ -463,6 +463,32 @@ QString QueryRunner::databaseName() const
     return s ? s->info().params.database : QString();
 }
 
+void QueryRunner::followDatabase(const QString &database)
+{
+    const auto busy = [this] {
+        return m_running || m_applying || changeCount() > 0;
+    };
+    if (database.isEmpty() || database == databaseName() || busy())
+        return;
+    Session *s = session();
+    ConnectionWorker *worker = s ? s->tabWorker(m_tabId) : nullptr;
+    if (!worker) {
+        setDatabase(database);
+        return;
+    }
+    QPointer<QueryRunner> self(this);
+    worker->runTask([self, worker, database, busy](IConnection *c) {
+        const bool idle = !c || c->txState() == TxState::Idle;
+        QMetaObject::invokeMethod(
+            worker,
+            [self, database, idle, busy] {
+                if (self && idle && !busy())
+                    self->setDatabase(database);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
 void QueryRunner::loadDatabases()
 {
     Session *s = session();

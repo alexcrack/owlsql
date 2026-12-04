@@ -66,6 +66,10 @@ public:
     QString database() const { return m_database; }
     void setDatabase(const QString &database);
     QStringList databases() const { return m_databases; }
+    // The database the object tree made current (SessionManager::currentDatabase()): taken
+    // unless it would cut off a run, an Apply, staged changes or a transaction left open on the
+    // tab's connection (checked there first).
+    Q_INVOKABLE void followDatabase(const QString &database);
     // Lists the session's databases from the catalog (cached, or loaded), then databasesChanged.
     Q_INVOKABLE void loadDatabases();
     // The database statements run in: database, else the session's.

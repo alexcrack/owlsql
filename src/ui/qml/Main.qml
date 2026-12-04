@@ -129,9 +129,10 @@ ApplicationWindow {
         newQueryWith(sessionId, "");
     }
 
-    // A query tab that starts with `text` (e.g. a statement from the Log).
+    // A query tab that starts with `text` (e.g. a statement from the Log), on the session's
+    // current database (the one last expanded in the tree).
     function newQueryWith(sessionId: string, text: string) {
-        newQueryOn(sessionId, text, "");
+        newQueryOn(sessionId, text, Sessions.currentDatabase(sessionId));
     }
 
     // … running in `database` (empty: the session's).
@@ -617,7 +618,9 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
-            onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database)
+            onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database
+                                                                         || Sessions.currentDatabase(
+                                                                             sessionId))
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
             SplitView.minimumWidth: 180

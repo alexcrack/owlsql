@@ -171,6 +171,12 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
     return worker.get();
 }
 
+ConnectionWorker *Session::tabWorker(const QString &tabId) const
+{
+    const auto it = m_tabs.find(tabId);
+    return it != m_tabs.end() ? it->second.get() : nullptr;
+}
+
 void Session::releaseTab(const QString &tabId)
 {
     m_tabs.erase(tabId);

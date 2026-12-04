@@ -406,6 +406,13 @@ class TestSessionServers : public QObject
         runner.setTabId(u"tab-1"_s);
         runner.setDatabase(u"owl_tree_db"_s);
         QCOMPARE(runner.databaseName(), u"owl_tree_db"_s);
+        // The tree's current database: an idle tab follows it, and back.
+        manager.setCurrentDatabase(info.id, server.params.database);
+        QCOMPARE(manager.currentDatabase(info.id), server.params.database);
+        runner.followDatabase(server.params.database);
+        QCOMPARE(runner.databaseName(), server.params.database);
+        runner.followDatabase(u"owl_tree_db"_s);
+        QCOMPARE(runner.databaseName(), u"owl_tree_db"_s);
         // The tab's database picker lists the session's databases.
         runner.loadDatabases();
         QVERIFY(QTest::qWaitFor([&runner] { return runner.databases().contains(u"owl_tree_db"_s); },

@@ -113,6 +113,10 @@ public:
     Q_INVOKABLE QString state(const QString &sessionId) const;
     // { id, name, level, tag, state, error, product, version, driverName } — empty when unknown.
     Q_INVOKABLE QVariantMap info(const QString &sessionId) const;
+    // The database the user last expanded in the object tree for an open session ("" until
+    // then): new query tabs start on it and idle ones follow it.
+    Q_INVOKABLE QString currentDatabase(const QString &sessionId) const;
+    Q_INVOKABLE void setCurrentDatabase(const QString &sessionId, const QString &database);
     Session *session(const QString &sessionId) const;
     // The dialect of a saved session's engine, open or not; null when unknown.
     const IDialect *dialectOf(const QString &sessionId) const;
@@ -122,6 +126,7 @@ signals:
     void foldersChanged();
     void openSessionsChanged();
     void activeSessionChanged();
+    void currentDatabaseChanged(const QString &sessionId, const QString &database);
     void sessionStateChanged(const QString &sessionId);
     void passwordRequested(const QString &sessionId, const QString &name);
     void sessionFailed(const QString &sessionId, const QString &message);
@@ -146,6 +151,7 @@ private:
     QHash<QString, Session *> m_open; // owned (children)
     QStringList m_openOrder;
     QString m_active;
+    QHash<QString, QString> m_currentDatabases; // by open session
     std::unique_ptr<ConnectionWorker> m_testWorker;
     std::optional<ImportBundle> m_pendingImport;
 };

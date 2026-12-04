@@ -96,12 +96,7 @@ Rectangle {
     }
 
     function setDatabase(name: string) {
-        if (name === runner.database)
-            return;
         runner.database = name;
-        Buffers.save(bufferId, {
-                         database: name
-                     });
     }
 
     function cancel() {
@@ -251,6 +246,9 @@ Rectangle {
         stopOnError: Settings.value("editor.stopOnError")
 
         onResultsChanged: root.updateResultTabs()
+        onDatabaseChanged: Buffers.save(root.bufferId, {
+                                            database: database
+                                        })
         onFinished: {
             root.updateResultTabs();
             const failed = results.find(r => r.state === "failed");
@@ -323,6 +321,12 @@ Rectangle {
 
     Connections {
         target: Sessions
+
+        // The database expanded in the object tree (an idle tab follows it).
+        function onCurrentDatabaseChanged(sessionId: string, database: string) {
+            if (sessionId === root.sessionId)
+                runner.followDatabase(database);
+        }
 
         function onSessionStateChanged(sessionId: string) {
             if (sessionId !== root.sessionId)
