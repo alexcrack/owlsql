@@ -26,14 +26,32 @@ Rectangle {
     // The entries of runner.results with rows, one result tab each; the tab after them is
     // Messages.
     property var resultTabs: []
+    // Staged edits in the results (specs/data-grid.md §5.1 rule 2): Main asks before closing,
+    // a run asks before dropping them.
+    readonly property int changeCount: runner.changeCount
+    readonly property bool isProd: session.level === "prod"
+    // A passing message from the grid (paste results), shown in the staged bar for a while.
+    property string notice
     readonly property int shownResult: resultBar.currentIndex < resultTabs.length ? (
                                                                                         resultTabs[resultBar.currentIndex]
                                                                                         ?? -1) : -1
 
     // Run flow: placeholder values → safety guard → connect → run.
     function run(scope: string) {
+        if (runner.changeCount > 0 && !runner.running && !runner.applying && pendingAsk === null) {
+            discardDialog.scope = scope;
+            discardDialog.text = qsTr("The results have %n staged change(s). Running drops them.",
+                                      "", runner.changeCount);
+            discardDialog.open();
+            return;
+        }
+        runDropping(scope);
+    }
+
+    // run() once staged changes in the results may go.
+    function runDropping(scope: string) {
         const statements = editor.statements(scope);
-        if (statements.length === 0 || runner.running || pendingAsk !== null)
+        if (statements.length === 0 || runner.running || runner.applying || pendingAsk !== null)
             return;
         const placeholders = runner.placeholders(statements);
         if (placeholders.length > 0) {
@@ -63,6 +81,22 @@ Rectangle {
             return;
         }
         runner.run(statements);
+    }
+
+    // Apply (Ctrl+S) the shown result's changes: straight away, except on production where the
+    // SQL is shown first.
+    function requestApply() {
+        const model = runner.resultModel(root.shownResult);
+        if (!model || model.changeCount === 0 || runner.applying)
+            return;
+        if (root.isProd)
+            previewDialog.show(runner.changeSql(root.shownResult), true);
+        else
+            runner.apply(root.shownResult);
+    }
+
+    function setDatabase(name: string) {
+        runner.database = name;
     }
 
     function cancel() {
@@ -192,6 +226,9 @@ Rectangle {
         const buffer = Buffers.load(bufferId);
         editor.text = buffer.content ?? "";
         editor.cursorPosition = Math.min(buffer.cursorPos ?? 0, editor.text.length);
+        runner.database = buffer.database ?? "";
+        if (root.connected)
+            runner.loadDatabases();
     }
 
     Timer {
@@ -209,6 +246,9 @@ Rectangle {
         stopOnError: Settings.value("editor.stopOnError")
 
         onResultsChanged: root.updateResultTabs()
+        onDatabaseChanged: Buffers.save(root.bufferId, {
+                                            database: database
+                                        })
         onFinished: {
             root.updateResultTabs();
             const failed = results.find(r => r.state === "failed");
@@ -238,6 +278,39 @@ Rectangle {
         onRejected: root.pendingAsk = null
     }
 
+    ConfirmDialog {
+        id: discardDialog
+
+        property string scope
+
+        objectName: "discardRunDialog"
+        title: qsTr("Staged Changes")
+        confirmText: qsTr("Run")
+        anchors.centerIn: parent
+        onConfirmed: root.runDropping(scope)
+    }
+
+    ChangesPreview {
+        id: previewDialog
+
+        property int index: -1
+
+        sessionName: root.session.name ?? ""
+        applying: runner.applying
+        width: Math.min(720, root.width - 2 * Theme.space.xl)
+        height: Math.min(520, root.height - 2 * Theme.space.xl)
+        anchors.centerIn: parent
+        onAboutToShow: index = root.shownResult
+        onAccepted: runner.apply(index)
+    }
+
+    Timer {
+        id: noticeTimer
+
+        interval: 6000
+        onTriggered: root.notice = ""
+    }
+
     RunGuardDialog {
         id: guardDialog
 
@@ -249,11 +322,19 @@ Rectangle {
     Connections {
         target: Sessions
 
+        // The database expanded in the object tree (an idle tab follows it).
+        function onCurrentDatabaseChanged(sessionId: string, database: string) {
+            if (sessionId === root.sessionId)
+                runner.followDatabase(database);
+        }
+
         function onSessionStateChanged(sessionId: string) {
             if (sessionId !== root.sessionId)
                 return;
             root.session = Sessions.info(sessionId);
             root.sessionState = Sessions.state(sessionId);
+            if (root.sessionState === "connected")
+                runner.loadDatabases();
             if (root.pendingRun === null)
                 return;
             const state = Sessions.state(sessionId);
@@ -321,6 +402,34 @@ Rectangle {
                     text: root.session.name ?? qsTr("No session")
                     font: Theme.font.uiSmall
                     color: Theme.color.textSecondary
+                }
+
+                // The database the statements run in (kept with the buffer). Switching closes the
+                // tab's connection; not while running or with staged changes.
+                ComboBox {
+                    id: databasePicker
+
+                    readonly property string current: runner.database !== "" ? runner.database :
+                                                                               runner.databaseName()
+
+                    objectName: "databasePicker"
+                    visible: runner.databases.length > 0 || runner.database !== ""
+                    enabled: !runner.running && !runner.applying && runner.changeCount === 0
+                    model: runner.databases.includes(current) || current === "" ? runner.databases :
+                                                                                  [current].concat(
+                                                                                      runner.databases)
+                    currentIndex: model.indexOf(current)
+                    font: Theme.font.uiSmall
+                    Layout.preferredWidth: 180
+                    Layout.preferredHeight: Theme.size.controlSmall
+                    Accessible.name: qsTr("Database")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: runner.changeCount > 0 ? qsTr(
+                                                               "Apply or discard the staged changes to switch databases") :
+                                                           qsTr("The database statements run in")
+                    onActivated: index => root.setDatabase(model[index])
+                    popup.onAboutToShow: runner.loadDatabases()
                 }
 
                 Label {
@@ -453,6 +562,19 @@ Rectangle {
                     }
                 }
 
+                // Staged edits of the shown result (§5.3): nothing runs until Apply.
+                StagedBar {
+                    Layout.fillWidth: true
+                    model: runner.resultModel(root.shownResult)
+                    applying: runner.applying
+                    applyError: runner.applyError
+                    notice: root.notice
+                    onApplyRequested: root.requestApply()
+                    onDiscardRequested: runner.discardChanges(root.shownResult)
+                    onPreviewRequested: previewDialog.show(runner.changeSql(root.shownResult),
+                                                           false)
+                }
+
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -466,7 +588,13 @@ Rectangle {
                         sourceComponent: DataGrid {
                             objectName: "queryGrid"
                             model: runner.resultModel(root.shownResult)
+                            readOnly: runner.applying
                             copier: (indexes, format) => runner.copyAs(model, indexes, format)
+                            onApplyRequested: root.requestApply()
+                            onNotice: text => {
+                                root.notice = text;
+                                noticeTimer.restart();
+                            }
                         }
                     }
 

@@ -31,8 +31,9 @@ namespace owl {
 // 2: IDriver::dialect(), 3: IConnection::catalog(), 4: IDriver::connectionForm() / parseUrl(),
 // 5: IDialect::qualifiedName() / browseQuery() / countQuery(),
 // 6: IDialect::rowChangeSql() / beginTransactionSql(),
-// 7: ColumnDef::enumValues / isSet
-inline constexpr int coreApiVersion = 7;
+// 7: ColumnDef::enumValues / isSet,
+// 8: ColumnInfo::tableId / tableColumnId, ICatalog::resolveColumnOrigins()
+inline constexpr int coreApiVersion = 8;
 
 struct SslOptions
 {

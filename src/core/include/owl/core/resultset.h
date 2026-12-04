@@ -13,7 +13,8 @@ namespace owl {
 
 // Description of one result column (docs/specs/driver-api.md §2). The origin fields
 // (schema / table / tableColumn / isPrimaryKey) are filled when the server reports them and make
-// query results editable (specs/data-grid.md §5.1).
+// query results editable (specs/data-grid.md §5.1). PostgreSQL reports only the table's oid and
+// the column's number (tableId / tableColumnId): ICatalog::resolveColumnOrigins() fills the names.
 struct ColumnInfo
 {
     QString name;
@@ -28,6 +29,8 @@ struct ColumnInfo
     QString table;
     QString tableColumn;
     bool isPrimaryKey = false;
+    quint32 tableId = 0; // the base table's id where the engine has one (PostgreSQL oid); 0: none
+    int tableColumnId = 0; // the column's number in that table (PostgreSQL attnum); 0: none
 
     bool operator==(const ColumnInfo &) const = default;
 

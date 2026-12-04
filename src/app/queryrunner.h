@@ -30,9 +30,12 @@ class QueryRunner : public QObject
     QML_ELEMENT
     Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY sessionIdChanged FINAL)
     Q_PROPERTY(QString tabId READ tabId WRITE setTabId NOTIFY tabIdChanged FINAL)
-    // The database the tab's connection opens (empty: the session's); applies from its next
-    // connection.
+    // The database the tab's connection opens (empty: the session's). Changing it closes the
+    // tab's connection (rolling back what it left open); the next run opens one on it.
     Q_PROPERTY(QString database READ database WRITE setDatabase NOTIFY databaseChanged FINAL)
+    // The session's databases for the tab's picker (loadDatabases()); empty when the engine has
+    // one database per connection file (SQLite).
+    Q_PROPERTY(QStringList databases READ databases NOTIFY databasesChanged FINAL)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged FINAL)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY resultsChanged FINAL)
     Q_PROPERTY(
@@ -43,6 +46,12 @@ class QueryRunner : public QObject
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged FINAL)
     // The last entry with rows, -1 = none.
     Q_PROPERTY(int lastResult READ lastResult NOTIFY resultsChanged FINAL)
+    // Editing results (specs/data-grid.md §5.1 rule 2): staged changes being applied, and why
+    // the last Apply failed.
+    Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
+    Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
+    // Staged changes in all of this run's results (a new run drops them).
+    Q_PROPERTY(int changeCount READ changeCount NOTIFY changesChanged FINAL)
 
 public:
     explicit QueryRunner(QObject *parent = nullptr);
@@ -56,12 +65,23 @@ public:
     void setTabId(const QString &id);
     QString database() const { return m_database; }
     void setDatabase(const QString &database);
+    QStringList databases() const { return m_databases; }
+    // The database the object tree made current (SessionManager::currentDatabase()): taken
+    // unless it would cut off a run, an Apply, staged changes or a transaction left open on the
+    // tab's connection (checked there first).
+    Q_INVOKABLE void followDatabase(const QString &database);
+    // Lists the session's databases from the catalog (cached, or loaded), then databasesChanged.
+    Q_INVOKABLE void loadDatabases();
+    // The database statements run in: database, else the session's.
+    Q_INVOKABLE QString databaseName() const;
     bool isRunning() const { return m_running; }
     bool hasMore() const;
     bool stopOnError() const { return m_stopOnError; }
     void setStopOnError(bool stop);
     QVariantList results() const;
     int lastResult() const;
+    bool isApplying() const { return m_applying; }
+    QString applyError() const { return m_applyError; }
 
     // The rows of entry `index`; null when it has none. Owned by the runner until the next run.
     Q_INVOKABLE owl::app::ResultModel *resultModel(int index) const;
@@ -85,6 +105,16 @@ public:
     // Closes the tab's connection (the tab is closing).
     Q_INVOKABLE void release();
 
+    int changeCount() const;
+    // The statements Apply runs for entry `index`, in order (Preview SQL).
+    Q_INVOKABLE QStringList changeSql(int index) const;
+    // Runs entry `index`'s staged changes on the tab's connection, in one transaction (or the
+    // one the user opened; decision 102). The rows stay as edited (the query is not run again);
+    // on the first error everything rolls back and the failing row shows the error. Rows not
+    // fetched yet are dropped first: the connection can't keep a result open meanwhile.
+    Q_INVOKABLE void apply(int index);
+    Q_INVOKABLE void discardChanges(int index);
+
     // Copy as… (data-grid.md §8) for one of this run's results; INSERT names the result's table
     // when every column comes from the same one.
     Q_INVOKABLE bool copyAs(owl::app::ResultModel *model, const QModelIndexList &indexes,
@@ -96,11 +126,15 @@ signals:
     void sessionIdChanged();
     void tabIdChanged();
     void databaseChanged();
+    void databasesChanged();
     void runningChanged();
     void stopOnErrorChanged();
     void resultsChanged();
     // A run is over (all done, stopped at an error, or cancelled).
     void finished();
+    void applyStateChanged();
+    void changesChanged();
+    void applied(int index, int statements);
 
 private:
     struct Entry
@@ -126,16 +160,28 @@ private:
     void stop(const QString &remainingState);
     void setRunning(bool running);
     void clearEntries();
+    // After a result's columns arrived: the names of its base tables (PostgreSQL), their
+    // definitions, then which cells can be edited.
+    void prepareEditing(int index);
+    void loadEditTables(int index, const QList<ColumnInfo> &columns);
+    void applyFinished(int failedStatement, const QString &error);
 
     QPointer<SessionManager> m_sessions;
     QString m_sessionId;
     QString m_tabId;
     QString m_database;
+    QStringList m_databases;
+    QMetaObject::Connection m_databasesConnection;
     bool m_running = false;
     bool m_stopOnError = true;
     std::vector<Entry> m_entries;
     int m_next = 0; // the next entry to run
     QPointer<QueryJob> m_job; // the running one, or the last one while paused
+    quint64 m_generation = 0; // the run: answers for an earlier one are dropped
+    bool m_applying = false;
+    QString m_applyError;
+    QPointer<ResultModel> m_applyModel;
+    QList<int> m_applyRows; // model row of each applied statement
 };
 
 } // namespace owl::app

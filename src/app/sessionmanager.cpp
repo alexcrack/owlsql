@@ -625,12 +625,29 @@ void SessionManager::providePassword(const QString &sessionId, const QString &pa
         s->providePassword(password, remember);
 }
 
+QString SessionManager::currentDatabase(const QString &sessionId) const
+{
+    return m_currentDatabases.value(sessionId);
+}
+
+void SessionManager::setCurrentDatabase(const QString &sessionId, const QString &database)
+{
+    const Session *s = m_open.value(sessionId);
+    // SQLite's "main" is not something to connect to: one database per file.
+    if (!s || !s->driver() || !s->driver()->capabilities().has(Capability::MultipleDatabases)
+        || m_currentDatabases.value(sessionId) == database)
+        return;
+    m_currentDatabases.insert(sessionId, database);
+    emit currentDatabaseChanged(sessionId, database);
+}
+
 void SessionManager::close(const QString &sessionId)
 {
     Session *s = m_open.take(sessionId);
     if (!s)
         return;
     m_openOrder.removeAll(sessionId);
+    m_currentDatabases.remove(sessionId);
     s->disconnect(this);
     s->disconnectFromServer();
     s->deleteLater();

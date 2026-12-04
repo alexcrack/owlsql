@@ -25,6 +25,7 @@ qt_add_qml_module(owlsql_ui
         qml/DataGrid.qml
         qml/JsonConstructor.qml
         qml/BinaryViewer.qml
+        qml/ChangesPreview.qml
         qml/ImportDialog.qml
         qml/NameDialog.qml
         qml/ObjectTab.qml
@@ -32,6 +33,7 @@ qt_add_qml_module(owlsql_ui
         qml/QueryTab.qml
         qml/RunGuardDialog.qml
         qml/SqlEditor.qml
+        qml/StagedBar.qml
         qml/ObjectTreeRow.qml
         qml/PasswordDialog.qml
         qml/SafetyBadge.qml

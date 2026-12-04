@@ -121,6 +121,13 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 3. Never editable: computed expressions, aggregates, views without key metadata,
    truncated values without key (Driver API §6.3), prod sessions in read-only mode.
 
+> **Implemented (M2.1c, decision 210):** rule 2 for PostgreSQL and MySQL query results — the
+> server names a column's base table (PostgreSQL by oid, resolved through the catalog); a join
+> edits each table by its own key, one UPDATE per table and row; deletes only with a single
+> table, no inserts; locked columns explain why in the header tooltip. Apply keeps the rows as
+> edited rather than re-running the query. SQLite results stay read-only until column metadata
+> is compiled in.
+
 ### 5.2 Staging
 
 - Edits go into a `RowChangeSet`: per row the key values, original values, new values, and
@@ -151,7 +158,7 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 > column kind (typed values: integers, decimals and booleans when they parse, else text the server
 > converts); values cut short for display are fetched whole before they can be edited, and
 > binary columns use the binary editor (2.1b-4). After Apply the page is reloaded rather than refreshed with `RETURNING`. Not yet:
-> editing query results (rule 2 of §5.1), "Apply rows immediately", Ctrl+Enter popup editors,
+> "Apply rows immediately", Ctrl+Enter popup editors,
 > paste into cells, the confirmation for setting many cells to NULL.
 
 ---
@@ -223,7 +230,7 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 > picker (the cell editor's button, Alt+Down, Ctrl+Enter): key and display column, 50 rows at a
 > time while scrolling, a search over the display column (anywhere, any case) and the key (from
 > the start; equal for numbers), NULL where allowed. Keys on several columns jump but are typed.
-> Not yet in query results (needs 2.1c's column mapping).
+> Not yet in query results.
 
 ---
 

@@ -3,6 +3,7 @@
 
 #include "owl/core/dberror.h"
 #include "owl/core/result.h"
+#include "owl/core/resultset.h"
 #include "owl/core/value.h"
 
 #include <QAnyStringView>
@@ -207,6 +208,14 @@ public:
     virtual Result<TableDef> table(const ObjectPath &path) = 0;
     // CREATE … text for the DDL tab: tables include their indexes, triggers and comments.
     virtual Result<QString> ddl(const ObjectPath &path) = 0;
+    // Fills schema / table / tableColumn of result columns that carry only the engine's ids
+    // (ColumnInfo::tableId / tableColumnId: PostgreSQL); others are left alone. Nothing to do by
+    // default: engines that report the names already have them.
+    virtual Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns)
+    {
+        (void)columns;
+        return {};
+    }
     // View, routine and search APIs join with the editors (M4) and the command palette (M3).
 };
 

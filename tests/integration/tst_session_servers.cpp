@@ -209,6 +209,13 @@ class TestSessionServers : public QObject
         QVERIFY(childNamed(model, session, server.params.database).isValid());
         QModelIndex parent = childNamed(model, session, u"owl_tree_db"_s);
         QVERIFY(parent.isValid());
+        // The database the user expands becomes current: the badge moves to it.
+        manager.setCurrentDatabase(info.id, u"owl_tree_db"_s);
+        QCOMPARE(parent.data(ObjectTreeModel::BadgeRole).toString(), u"current"_s);
+        QVERIFY(childNamed(model, session, server.params.database)
+                    .data(ObjectTreeModel::BadgeRole)
+                    .toString()
+                    .isEmpty());
         QVERIFY(expandAndWait(model, parent));
         if (const QModelIndex schema = childNamed(model, parent, u"public"_s); schema.isValid()) {
             parent = schema; // PostgreSQL: database → schema → groups
@@ -405,6 +412,18 @@ class TestSessionServers : public QObject
         runner.setSessionId(info.id);
         runner.setTabId(u"tab-1"_s);
         runner.setDatabase(u"owl_tree_db"_s);
+        QCOMPARE(runner.databaseName(), u"owl_tree_db"_s);
+        // The tree's current database: an idle tab follows it, and back.
+        manager.setCurrentDatabase(info.id, server.params.database);
+        QCOMPARE(manager.currentDatabase(info.id), server.params.database);
+        runner.followDatabase(server.params.database);
+        QCOMPARE(runner.databaseName(), server.params.database);
+        runner.followDatabase(u"owl_tree_db"_s);
+        QCOMPARE(runner.databaseName(), u"owl_tree_db"_s);
+        // The tab's database picker lists the session's databases.
+        runner.loadDatabases();
+        QVERIFY(QTest::qWaitFor([&runner] { return runner.databases().contains(u"owl_tree_db"_s); },
+                                15000));
         QSignalSpy finished(&runner, &QueryRunner::finished);
         runner.run(
             {QVariantMap{{u"sql"_s, u"SELECT label FROM tree_t ORDER BY id"_s}, {u"start"_s, 0}},
@@ -422,6 +441,66 @@ class TestSessionServers : public QObject
         if (info.driverId == u"postgres") // "column nope does not exist" at offset 7
             QCOMPARE(results.at(2).toMap().value(u"errorPosition"_s).toInt(), 97);
         QCOMPARE(runner.resultModel(runner.lastResult())->rowCount(), 3);
+
+        // Editing query results (M2.1c): a join's columns change in their own tables, each by
+        // its key in the result; an expression stays read-only.
+        {
+            finished.clear();
+            runner.run(
+                {QVariantMap{{u"sql"_s,
+                              u"SELECT c.id, c.parent_id, p.id AS pid, p.name, UPPER(p.name) AS up "
+                              u"FROM child_t c JOIN parent_t p ON p.id = c.parent_id"_s},
+                             {u"start"_s, 0}}});
+            QVERIFY(finished.wait(15000));
+            ResultModel *rows = runner.resultModel(0);
+            QVERIFY(rows);
+            QVERIFY(QTest::qWaitFor([rows] { return rows->isEditable(); }, 15000));
+            QVERIFY(rows->isCellEditable(0, 1));
+            QVERIFY(rows->isCellEditable(0, 3));
+            QVERIFY(!rows->isCellEditable(0, 4));
+            QVERIFY(!rows->headerData(4, Qt::Horizontal, ResultModel::LockReasonRole)
+                         .toString()
+                         .isEmpty());
+            QVERIFY(!rows->canInsert());
+            QVERIFY(!rows->canDelete()); // two tables: which row would go is unclear
+            QVERIFY(rows->setText(0, 1, u"3"_s));
+            QVERIFY(rows->setText(0, 3, u"beta2"_s));
+            const QStringList sql = runner.changeSql(0);
+            QCOMPARE(sql.size(), 2);
+            QVERIFY2(sql.at(0).contains(u"child_t"_s), qPrintable(sql.join(u'\n')));
+            QVERIFY2(sql.at(1).contains(u"parent_t"_s), qPrintable(sql.join(u'\n')));
+            QSignalSpy applied(&runner, &QueryRunner::applied);
+            runner.apply(0);
+            QVERIFY(QTest::qWaitFor([&runner] { return !runner.isApplying(); }, 15000));
+            QVERIFY2(runner.applyError().isEmpty(), qPrintable(runner.applyError()));
+            QCOMPARE(applied.size(), 1);
+            QCOMPARE(rows->changeCount(), 0);
+            QCOMPARE(rows->index(0, 3).data().toString(), u"beta2"_s); // in place, not re-run
+
+            // One table: rows can be deleted too.
+            finished.clear();
+            runner.run({QVariantMap{{u"sql"_s, u"SELECT id, label FROM tree_t ORDER BY id"_s},
+                                    {u"start"_s, 0}}});
+            QVERIFY(finished.wait(15000));
+            rows = runner.resultModel(0);
+            QVERIFY(QTest::qWaitFor([rows] { return rows->isEditable(); }, 15000));
+            QVERIFY(rows->canDelete());
+            rows->deleteRows({rows->index(2, 0)});
+            runner.apply(0);
+            QVERIFY(QTest::qWaitFor([&runner] { return !runner.isApplying(); }, 15000));
+            QVERIFY2(runner.applyError().isEmpty(), qPrintable(runner.applyError()));
+            QCOMPARE(rows->rowCount(), 2);
+
+            ConnectionParams params = server.params;
+            params.database = u"owl_tree_db"_s;
+            std::unique_ptr<IConnection> check = driver->createConnection();
+            QVERIFY(check->open(params));
+            QCOMPARE(rowsOf(*check, u"SELECT name FROM parent_t WHERE id = 2"_s),
+                     QStringList{u"beta2"_s});
+            QCOMPARE(rowsOf(*check, u"SELECT parent_id FROM child_t WHERE id = 1"_s),
+                     QStringList{u"3"_s});
+            QCOMPARE(rowsOf(*check, u"SELECT count(*) FROM tree_t"_s), QStringList{u"2"_s});
+        }
         runner.release();
 
         manager.close(info.id);

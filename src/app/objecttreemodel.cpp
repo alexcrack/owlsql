@@ -94,6 +94,9 @@ ObjectTreeModel::ObjectTreeModel(SessionStore *store, SessionManager *sessions, 
     if (m_sessions)
         connect(m_sessions, &SessionManager::sessionStateChanged, this,
                 &ObjectTreeModel::sessionStateChanged);
+    if (m_sessions)
+        connect(m_sessions, &SessionManager::currentDatabaseChanged, this,
+                &ObjectTreeModel::currentDatabaseChanged);
     rebuildTop();
 }
 
@@ -267,6 +270,12 @@ QVariant ObjectTreeModel::rawData(const QModelIndex &index, int role) const
                 return rowBadge(o.badges.value(QStringLiteral("rows")).toLongLong());
             if (o.badges.contains(QStringLiteral("type")) && o.ref.kind == kind::Column)
                 return o.badges.value(QStringLiteral("type"));
+            if (o.ref.kind == kind::Database && m_sessions) {
+                // The one the user made current in the tree, else the connection's own.
+                const QString current = m_sessions->currentDatabase(n->sessionId);
+                if (!current.isEmpty())
+                    return current == o.ref.name ? tr("current") : QString();
+            }
             if (o.badges.value(QStringLiteral("current")).toBool())
                 return tr("current");
             return {};
@@ -436,6 +445,19 @@ ObjectTreeModel::Node *ObjectTreeModel::findObject(const QString &sessionId,
         n = next;
     }
     return n;
+}
+
+void ObjectTreeModel::currentDatabaseChanged(const QString &sessionId)
+{
+    const Node *node = sessionNode(sessionId);
+    if (!node)
+        return;
+    for (const auto &child : node->children) {
+        if (child->type == Node::Type::Object && child->object.ref.kind == kind::Database) {
+            const QModelIndex index = indexOf(child.get());
+            emit dataChanged(index, index, {BadgeRole});
+        }
+    }
 }
 
 void ObjectTreeModel::sessionStateChanged(const QString &sessionId)

@@ -14,7 +14,8 @@ Rectangle {
 
     // A table or view to open in a tab (double-click, Enter, "Open").
     signal objectOpened(string sessionId, var path, string title, string icon)
-    signal queryRequested(string sessionId)
+    // `database`: the clicked node's (empty: the session's).
+    signal queryRequested(string sessionId, string database)
 
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
@@ -84,6 +85,7 @@ Rectangle {
             objectName: "objectTree"
             // Expansion by the filter is not the user's: it neither loads nor is remembered.
             property bool filtering: false
+            property bool restoring: false // expanding for ObjectTree, not for the user
 
             function currentIndex(): var {
                 return selectionModel.currentIndex;
@@ -124,8 +126,15 @@ Rectangle {
             onWidthChanged: forceLayout()
             Component.onCompleted: ObjectTree.restoreExpansion() // folders, loaded sessions
             onExpanded: (row, depth) => {
-                if (!filtering)
-                    ObjectTree.expand(index(row, 0));
+                if (filtering)
+                    return;
+                const at = index(row, 0);
+                ObjectTree.expand(at);
+                // A database the user opens becomes the session's current one (query tabs).
+                const node = restoring ? null : ObjectTree.nodeInfo(at);
+                if (node && node.kind === "database" && node.path.length > 0)
+                    Sessions.setCurrentDatabase(node.sessionId, node.path[node.path.length
+                                                                          - 1].name);
             }
             onCollapsed: (row, recursively) => {
                 if (!filtering)
@@ -161,11 +170,13 @@ Rectangle {
                 function onExpandRequested(index: var) {
                     if (tree.filtering)
                         return;
+                    tree.restoring = true; // not the user's choice of database
                     if (tree.rowAtIndex(index) < 0)
                         tree.expandToIndex(index); // shows it (expands its parents only)
                     const row = tree.rowAtIndex(index);
                     if (row >= 0)
                         tree.expand(row);
+                    tree.restoring = false;
                 }
 
                 function onCollapseRequested(index: var) {
@@ -229,7 +240,12 @@ Rectangle {
             visible: contextMenu.onSession || contextMenu.onObject
             height: visible ? implicitHeight : 0
             text: qsTr("New Query")
-            onTriggered: root.queryRequested(contextMenu.sessionId)
+            onTriggered: {
+                const db = contextMenu.onObject ? ObjectTree.pathOf(contextMenu.index).find(p => p.kind
+                                                                                                 === "database") :
+                                                  undefined;
+                root.queryRequested(contextMenu.sessionId, db?.name ?? "");
+            }
         }
         MenuItem {
             visible: contextMenu.onSession

@@ -129,8 +129,14 @@ ApplicationWindow {
         newQueryWith(sessionId, "");
     }
 
-    // A query tab that starts with `text` (e.g. a statement from the Log).
+    // A query tab that starts with `text` (e.g. a statement from the Log), on the session's
+    // current database (the one last expanded in the tree).
     function newQueryWith(sessionId: string, text: string) {
+        newQueryOn(sessionId, text, Sessions.currentDatabase(sessionId));
+    }
+
+    // … running in `database` (empty: the session's).
+    function newQueryOn(sessionId: string, text: string, database: string) {
         if (sessionId === "" || Sessions.info(sessionId).id === undefined) {
             showWelcome();
             return;
@@ -139,9 +145,10 @@ ApplicationWindow {
         const bufferId = Buffers.create(sessionId, title);
         if (bufferId === "")
             return;
-        if (text !== "")
+        if (text !== "" || database !== "")
             Buffers.save(bufferId, {
-                             content: text
+                             content: text,
+                             database: database
                          });
         tabsModel.append({
                              kind: "query",
@@ -236,9 +243,15 @@ ApplicationWindow {
             const loader = tabRepeater.itemAt(index) as Loader;
             const queryTab = loader ? loader.item : null;
             queryTab?.save();
-            if (!confirmed && (Buffers.load(tab.bufferId).content ?? "").trim() !== "") {
+            const staged = queryTab?.changeCount ?? 0;
+            if (!confirmed && ((Buffers.load(tab.bufferId).content ?? "").trim() !== "" || staged
+                               > 0)) {
                 closeQueryDialog.index = index;
-                closeQueryDialog.text = qsTr("Close “%1”? Its SQL is discarded.").arg(tab.title);
+                closeQueryDialog.text = staged > 0 ? qsTr(
+                                                         "Close “%1”? Its SQL and %n staged change(s) are discarded.",
+                                                         "", staged).arg(tab.title) : qsTr(
+                                                         "Close “%1”? Its SQL is discarded.").arg(
+                                                         tab.title);
                 closeQueryDialog.open();
                 return;
             }
@@ -605,7 +618,9 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
-            onQueryRequested: sessionId => window.newQuery(sessionId)
+            onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database
+                                                                         || Sessions.currentDatabase(
+                                                                             sessionId))
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
             SplitView.minimumWidth: 180

@@ -29,6 +29,9 @@ class ResultModel : public QAbstractTableModel
                    columnStateChanged FINAL)
     // Editing (specs/data-grid.md §5): set up by the owner once it knows the row key.
     Q_PROPERTY(bool editable READ isEditable NOTIFY editingChanged FINAL)
+    // Rows can be added (a whole table) / deleted (rows of one table).
+    Q_PROPERTY(bool canInsert READ canInsert NOTIFY editingChanged FINAL)
+    Q_PROPERTY(bool canDelete READ canDelete NOTIFY editingChanged FINAL)
     // Rows with staged changes (edited, inserted or deleted).
     Q_PROPERTY(int changeCount READ changeCount NOTIFY changesChanged FINAL)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changesChanged FINAL)
@@ -50,6 +53,7 @@ public:
         // Header (headerData) roles
         TypeRole, // horizontal: the column's native type
         PrimaryKeyRole, // horizontal: part of the primary key
+        LockReasonRole, // horizontal: why an editable result's column can't be edited ("": it can)
     };
 
     explicit ResultModel(QObject *parent = nullptr);
@@ -77,6 +81,8 @@ public:
     // The result's columns (all of them, in result order); `column` arguments elsewhere are the
     // shown columns, in shown order.
     const QList<ColumnInfo> &columnInfos() const { return m_columns; }
+    // The base table names of the columns, found later (PostgreSQL); the same columns otherwise.
+    void setColumnOrigins(const QList<ColumnInfo> &columns);
     const ColumnInfo &columnInfo(int column) const;
     // "text", "number", "boolean", "date", "json" or "binary" (CategoryRole).
     static QString categoryOf(ValueKind kind);
@@ -99,10 +105,27 @@ public:
 
         bool operator==(const EditColumn &) const = default;
     };
-    // Editing. `keyColumns` identify a row (primary or unique non-null key); `columns` by result
-    // (source) column index. reset() turns editing off.
+    // Editing a table's rows. `keyColumns` identify a row (primary or unique non-null key);
+    // `columns` by result (source) column index. Every column is the table's. reset() turns
+    // editing off.
     void setEditing(const QList<int> &keyColumns, const QHash<int, EditColumn> &columns = {});
-    bool isEditable() const { return !m_keyColumns.isEmpty(); }
+    // One base table of a query result (specs/data-grid.md §5.1 rule 2).
+    struct EditTable
+    {
+        ObjectPath path;
+        QList<int> key; // source columns of its row key
+        QHash<int, QString> columns; // source column → the table's column name (key included)
+
+        bool operator==(const EditTable &) const = default;
+    };
+    // Editing a query result: cells of the tables' columns change in their table, by its row key
+    // (an edited row is one UPDATE per table); rows can be deleted when there is one table, never
+    // inserted. `lockReasons`: why the other columns can't be edited, by source column.
+    void setEditTables(const QList<EditTable> &tables, const QHash<int, EditColumn> &columns,
+                       const QHash<int, QString> &lockReasons = {});
+    bool isEditable() const { return !m_tables.isEmpty(); }
+    bool canInsert() const { return isEditable() && m_wholeTable; }
+    bool canDelete() const { return isEditable() && m_tables.size() == 1; }
     Q_INVOKABLE bool isCellEditable(int row, int column) const;
     int changeCount() const;
     bool canUndo() const { return !m_undo.isEmpty(); }
@@ -159,8 +182,12 @@ public:
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     // The staged changes in row order (deletes, updates, inserts as they come), and the row of
-    // each; column names are the table's (ColumnInfo::tableColumn, else the result's).
+    // each; column names are the table's (ColumnInfo::tableColumn, else the result's). `table`
+    // is the path of the table being browsed (setEditing()); setEditTables() names its own.
     QList<RowChange> changes(const ObjectPath &table, QList<int> *rows = nullptr) const;
+    // The changes were applied as staged: they become the loaded values, deleted rows go away
+    // (a query result is not run again).
+    void acceptChanges();
     void setRowError(int row, const QString &message);
     // Text from a cell editor as a value of the column's kind: numbers and booleans when they
     // parse, else text (the server converts it).
@@ -246,7 +273,14 @@ private:
     QList<bool> m_primaryKey;
     QList<Value> m_cells; // row-major: the result's rows, then one null row per inserted row
     qint64 m_firstRowNumber = 1;
-    QList<int> m_keyColumns;
+    void setTables(const QList<EditTable> &tables, const QHash<int, EditColumn> &columns,
+                   const QHash<int, QString> &lockReasons, bool wholeTable);
+    int tableOf(int src) const; // the edit table a source column belongs to, -1: none
+    QString tableColumnName(int src) const;
+
+    QList<EditTable> m_tables;
+    bool m_wholeTable = false; // setEditing(): every column is the one table's
+    QHash<int, QString> m_lockReasons;
     QHash<int, EditColumn> m_editColumns;
     QMap<int, RowEdit> m_edits;
     int m_inserted = 0;

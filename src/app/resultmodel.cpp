@@ -282,6 +282,8 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
         return c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType;
     case PrimaryKeyRole:
         return m_primaryKey.value(source(section));
+    case LockReasonRole:
+        return isEditable() ? m_lockReasons.value(source(section)) : QString();
     case Qt::ToolTipRole:
         return QString(c.name + u' ' + (c.nativeType.isEmpty() ? kindName(c.kind) : c.nativeType));
     default:
@@ -291,13 +293,21 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
 
 QHash<int, QByteArray> ResultModel::roleNames() const
 {
-    return {{Qt::DisplayRole, "display"},     {Qt::ToolTipRole, "toolTip"},
-            {IsNullRole, "isNull"},           {IsTruncatedRole, "isTruncated"},
-            {CategoryRole, "category"},       {AlignRightRole, "alignRight"},
-            {FamilyRole, "family"},           {TypeRole, "typeName"},
-            {PrimaryKeyRole, "isPrimaryKey"}, {EditStateRole, "editState"},
-            {IsDefaultRole, "isDefault"},     {EditableRole, "editable"},
-            {RowErrorRole, "rowError"},       {Qt::EditRole, "edit"}};
+    return {{Qt::DisplayRole, "display"},
+            {Qt::ToolTipRole, "toolTip"},
+            {IsNullRole, "isNull"},
+            {IsTruncatedRole, "isTruncated"},
+            {CategoryRole, "category"},
+            {AlignRightRole, "alignRight"},
+            {FamilyRole, "family"},
+            {TypeRole, "typeName"},
+            {PrimaryKeyRole, "isPrimaryKey"},
+            {EditStateRole, "editState"},
+            {IsDefaultRole, "isDefault"},
+            {EditableRole, "editable"},
+            {RowErrorRole, "rowError"},
+            {LockReasonRole, "lockReason"},
+            {Qt::EditRole, "edit"}};
 }
 
 void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &primaryKey,
@@ -315,7 +325,9 @@ void ResultModel::reset(const QList<ColumnInfo> &columns, const QStringList &pri
     m_firstRowNumber = firstRowNumber;
     const bool wasEditable = isEditable();
     const bool hadChanges = !m_edits.isEmpty() || !m_undo.isEmpty() || !m_redo.isEmpty();
-    m_keyColumns.clear();
+    m_tables.clear();
+    m_wholeTable = false;
+    m_lockReasons.clear();
     m_editColumns.clear();
     m_edits.clear();
     m_inserted = 0;
@@ -357,6 +369,18 @@ void ResultModel::truncateRows(int rows)
     emit rowsChanged();
 }
 
+void ResultModel::setColumnOrigins(const QList<ColumnInfo> &columns)
+{
+    if (columns.size() != m_columns.size())
+        return;
+    for (qsizetype i = 0; i < columns.size(); ++i) {
+        ColumnInfo &c = m_columns[i];
+        c.schema = columns.at(i).schema;
+        c.table = columns.at(i).table;
+        c.tableColumn = columns.at(i).tableColumn;
+    }
+}
+
 void ResultModel::clear()
 {
     reset({});
@@ -366,19 +390,56 @@ void ResultModel::clear()
 
 void ResultModel::setEditing(const QList<int> &keyColumns, const QHash<int, EditColumn> &columns)
 {
-    const bool was = isEditable();
-    m_keyColumns = keyColumns;
+    QList<EditTable> tables;
+    if (!keyColumns.isEmpty())
+        tables << EditTable{.path = {}, .key = keyColumns, .columns = {}};
+    setTables(tables, columns, {}, !tables.isEmpty());
+}
+
+void ResultModel::setEditTables(const QList<EditTable> &tables,
+                                const QHash<int, EditColumn> &columns,
+                                const QHash<int, QString> &lockReasons)
+{
+    setTables(tables, columns, lockReasons, false);
+}
+
+void ResultModel::setTables(const QList<EditTable> &tables, const QHash<int, EditColumn> &columns,
+                            const QHash<int, QString> &lockReasons, bool wholeTable)
+{
+    m_tables = tables;
+    m_wholeTable = wholeTable;
     m_editColumns = columns;
+    m_lockReasons = lockReasons;
     if (rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {EditableRole});
-    if (was != isEditable())
-        emit editingChanged();
+    if (columnCount() > 0)
+        emit headerDataChanged(Qt::Horizontal, 0, columnCount() - 1);
+    emit editingChanged();
+}
+
+int ResultModel::tableOf(int src) const
+{
+    if (m_wholeTable)
+        return 0;
+    for (int t = 0; t < m_tables.size(); ++t) {
+        if (m_tables.at(t).columns.contains(src))
+            return t;
+    }
+    return -1;
+}
+
+QString ResultModel::tableColumnName(int src) const
+{
+    if (const int t = tableOf(src); t >= 0 && !m_wholeTable)
+        return m_tables.at(t).columns.value(src);
+    const ColumnInfo &c = m_columns.at(src);
+    return c.tableColumn.isEmpty() ? c.name : c.tableColumn;
 }
 
 bool ResultModel::sourceEditable(int row, int src) const
 {
     if (!isEditable() || src < 0 || row < 0 || row >= rowCount()
-        || m_editColumns.value(src).readOnly)
+        || m_editColumns.value(src).readOnly || tableOf(src) < 0)
         return false;
     const auto edit = m_edits.constFind(row);
     if (edit != m_edits.cend() && edit->deleted)
@@ -749,12 +810,10 @@ QString ResultModel::reformatJson(const QString &text, bool compact)
 QList<RowChange::Column> ResultModel::keyOf(int row) const
 {
     QList<RowChange::Column> out;
-    if (row < 0 || row >= baseRows())
+    if (row < 0 || row >= baseRows() || m_tables.isEmpty())
         return out;
-    for (const int src : m_keyColumns) {
-        const ColumnInfo &c = m_columns.at(src);
-        out.append({c.tableColumn.isEmpty() ? c.name : c.tableColumn, originalValue(row, src)});
-    }
+    for (const int src : m_tables.first().key)
+        out.append({tableColumnName(src), originalValue(row, src)});
     return out;
 }
 
@@ -1069,7 +1128,7 @@ void ResultModel::setNull(const QModelIndexList &indexes)
 
 int ResultModel::insertRow()
 {
-    if (!isEditable())
+    if (!canInsert())
         return -1;
     snapshot();
     const int row = rowCount();
@@ -1086,7 +1145,7 @@ int ResultModel::insertRow()
 int ResultModel::duplicateRows(const QModelIndexList &indexes)
 {
     const QList<int> rows = rowsOf(indexes);
-    if (!isEditable() || rows.isEmpty())
+    if (!canInsert() || rows.isEmpty())
         return -1;
     snapshot();
     const int first = rowCount();
@@ -1126,7 +1185,7 @@ void ResultModel::removeInsertedRow(int row)
 void ResultModel::deleteRows(const QModelIndexList &indexes)
 {
     const QList<int> rows = rowsOf(indexes);
-    if (!isEditable() || rows.isEmpty())
+    if (!canDelete() || rows.isEmpty())
         return;
     snapshot();
     const bool allMarked = std::ranges::all_of(
@@ -1224,37 +1283,95 @@ QList<int> ResultModel::rowsOf(const QModelIndexList &indexes) const
 QList<RowChange> ResultModel::changes(const ObjectPath &table, QList<int> *rows) const
 {
     QList<RowChange> out;
-    const auto name = [this](int src) {
-        const ColumnInfo &c = m_columns.at(src);
-        return c.tableColumn.isEmpty() ? c.name : c.tableColumn;
+    const auto pathOf = [&](int t) {
+        return m_tables.at(t).path.isRoot() ? table : m_tables.at(t).path;
+    };
+    // A row's values in table `t` (all of them with -1), in column order.
+    const auto valuesOf = [this](const RowEdit &edit, int t) {
+        QList<int> columns = edit.values.keys();
+        std::ranges::sort(columns);
+        QList<RowChange::Column> values;
+        for (const int src : std::as_const(columns)) {
+            if (t < 0 || tableOf(src) == t)
+                values.append({tableColumnName(src), edit.values.value(src)});
+        }
+        return values;
+    };
+    const auto keyOf = [this](int row, int t) {
+        QList<RowChange::Column> key;
+        for (const int src : m_tables.at(t).key)
+            key.append({tableColumnName(src), originalValue(row, src)});
+        return key;
     };
     for (auto it = m_edits.cbegin(); it != m_edits.cend(); ++it) {
         const int row = it.key();
         const RowEdit &edit = it.value();
-        RowChange change;
-        change.table = table;
+        if (m_tables.isEmpty())
+            break;
         if (edit.inserted) {
-            change.kind = RowChange::Kind::Insert;
-            QList<int> columns = edit.values.keys();
-            std::ranges::sort(columns);
-            for (const int src : std::as_const(columns))
-                change.values.append({name(src), edit.values.value(src)});
-        } else {
-            change.kind = edit.deleted ? RowChange::Kind::Delete : RowChange::Kind::Update;
-            for (const int src : m_keyColumns)
-                change.key.append({name(src), originalValue(row, src)});
-            if (!edit.deleted) {
-                QList<int> columns = edit.values.keys();
-                std::ranges::sort(columns);
-                for (const int src : std::as_const(columns))
-                    change.values.append({name(src), edit.values.value(src)});
-            }
+            out << RowChange{.kind = RowChange::Kind::Insert,
+                             .table = pathOf(0),
+                             .key = {},
+                             .values = valuesOf(edit, -1)};
+            if (rows)
+                *rows << row;
+            continue;
         }
-        out << change;
-        if (rows)
-            *rows << row;
+        if (edit.deleted) {
+            out << RowChange{.kind = RowChange::Kind::Delete,
+                             .table = pathOf(0),
+                             .key = keyOf(row, 0),
+                             .values = {}};
+            if (rows)
+                *rows << row;
+            continue;
+        }
+        for (int t = 0; t < m_tables.size(); ++t) {
+            QList<RowChange::Column> values = valuesOf(edit, t);
+            if (values.isEmpty())
+                continue;
+            out << RowChange{.kind = RowChange::Kind::Update,
+                             .table = pathOf(t),
+                             .key = keyOf(row, t),
+                             .values = std::move(values)};
+            if (rows)
+                *rows << row;
+        }
     }
     return out;
+}
+
+void ResultModel::acceptChanges()
+{
+    if (m_edits.isEmpty())
+        return;
+    const auto width = m_columns.size();
+    QList<int> deleted;
+    for (auto it = m_edits.cbegin(); it != m_edits.cend(); ++it) {
+        const int row = it.key();
+        if (it->deleted) {
+            deleted << row;
+            continue;
+        }
+        for (auto v = it->values.cbegin(); v != it->values.cend(); ++v)
+            m_cells[(qsizetype(row) * width) + v.key()] = v.value();
+    }
+    m_edits.clear();
+    m_inserted = 0; // the inserted rows' cells now hold their values
+    m_undo.clear();
+    m_redo.clear();
+    m_rowErrors.clear();
+    for (const int row : std::views::reverse(deleted)) {
+        beginRemoveRows({}, row, row);
+        m_cells.remove(qsizetype(row) * width, width);
+        endRemoveRows();
+    }
+    if (rowCount() > 0 && columnCount() > 0) {
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
+        emit headerDataChanged(Qt::Vertical, 0, rowCount() - 1);
+    }
+    emit rowsChanged();
+    emit changesChanged();
 }
 
 void ResultModel::setRowError(int row, const QString &message)
