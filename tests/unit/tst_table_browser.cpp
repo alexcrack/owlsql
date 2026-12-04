@@ -365,6 +365,84 @@ private slots:
         QVERIFY(structure.isLoaded());
     }
 
+    // Structure editing state (decision 212): staged rows keep the name they had; SQLite has no
+    // editing yet (slice d), so nothing is planned and the tab says why.
+    void structureEdits()
+    {
+        TableStructure structure(m_manager.get());
+        structure.setSessionId(m_sessionId);
+        structure.setPath(pathTo(u"table"_s, u"gadget"_s));
+        structure.componentComplete();
+        QTRY_VERIFY(structure.isLoaded());
+        QVERIFY(structure.lockReason().contains(u"not available"_s));
+        QVERIFY(!structure.canReorder());
+        QCOMPARE(structure.changeCount(), 0);
+        QCOMPARE(structure.tableName(), u"gadget"_s);
+
+        const auto row = [&structure](int i) {
+            return structure.columns().at(i).toMap();
+        };
+        QVERIFY(structure.setColumnValue(1, u"name"_s, u"title"_s));
+        QCOMPARE(row(1).value(u"name"_s).toString(), u"title"_s);
+        QCOMPARE(row(1).value(u"origin"_s).toString(), u"name"_s);
+        QCOMPARE(row(1).value(u"state"_s).toString(), u"edited"_s);
+        QCOMPARE(row(1).value(u"changed"_s).toStringList(), QStringList{u"name"_s});
+        QCOMPARE(structure.changeCount(), 1);
+        QVERIFY(!structure.setColumnValue(1, u"autoIncrement"_s, true)); // new columns only
+        QVERIFY(!structure.setColumnValue(99, u"name"_s, u"x"_s));
+
+        // Removing an existing column marks it; removing it again restores it.
+        structure.removeColumn(2);
+        QCOMPARE(row(2).value(u"state"_s).toString(), u"removed"_s);
+        QVERIFY(!structure.setColumnValue(2, u"type"_s, u"TEXT"_s));
+        QCOMPARE(structure.changeCount(), 2);
+        structure.removeColumn(2);
+        QCOMPARE(row(2).value(u"state"_s).toString(), QString());
+
+        // New columns go at the end (no reordering here) and move only among themselves.
+        const int first = structure.addColumn(0);
+        QCOMPARE(first, 5);
+        const int second = structure.addColumn();
+        QCOMPARE(second, 6);
+        QCOMPARE(row(5).value(u"state"_s).toString(), u"new"_s);
+        QCOMPARE(row(5).value(u"name"_s).toString(), u"column_1"_s);
+        QVERIFY(structure.setColumnValue(5, u"autoIncrement"_s, true));
+        QVERIFY(!structure.canMove(5, -1));
+        QVERIFY(structure.canMove(6, -1));
+        QVERIFY(structure.moveColumn(6, -1));
+        QCOMPARE(row(5).value(u"name"_s).toString(), u"column_2"_s);
+        QCOMPARE(structure.changeCount(), 3);
+
+        // The change as the dialect gets it.
+        const TableChange change = structure.change();
+        QCOMPARE(change.after.columns.size(), 7);
+        QCOMPARE(change.origins.at(1), u"name"_s);
+        QCOMPARE(change.after.columns.at(1).name, u"title"_s);
+        QVERIFY(change.origins.at(5).isEmpty());
+
+        structure.setTableName(u"widget"_s);
+        structure.setTableComment(u"Things"_s);
+        QCOMPARE(structure.changeCount(), 5);
+        QVERIFY(structure.statements().isEmpty()); // locked: nothing planned
+        structure.removeColumn(6); // new: gone
+        QCOMPARE(structure.columns().size(), 6);
+        structure.revertColumn(1);
+        QCOMPARE(row(1).value(u"name"_s).toString(), u"name"_s);
+
+        structure.discard();
+        QCOMPARE(structure.changeCount(), 0);
+        QCOMPARE(structure.columns().size(), 5);
+        QCOMPARE(structure.tableName(), u"gadget"_s);
+
+        // Views are never edited.
+        TableStructure view(m_manager.get());
+        view.setSessionId(m_sessionId);
+        view.setPath(pathTo(u"view"_s, u"cheap"_s));
+        view.componentComplete();
+        QTRY_VERIFY(view.isLoaded());
+        QVERIFY(view.lockReason().contains(u"Only tables"_s));
+    }
+
     void errorsAndDisconnecting()
     {
         TableBrowser browser(m_manager.get());

@@ -239,6 +239,51 @@ ApplicationWindow {
         saveTabs();
     }
 
+    // A structure tab's Apply (decision 212): not while the table's data tab has staged row
+    // edits — they were made against the columns as they are.
+    function applyStructure(structureTab: var, sessionId: string, path: string) {
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.kind !== "object" || tab.sessionId !== sessionId || tab.path !== path)
+                continue;
+            const loader = tabRepeater.itemAt(i) as Loader;
+            const staged = loader?.item?.changeCount ?? 0;
+            if (staged > 0) {
+                structureBlockedDialog.index = i;
+                structureBlockedDialog.text = qsTr(
+                            "“%1” has %n staged row edit(s). Apply or discard them in its data tab before changing the structure.",
+                            "", staged).arg(tab.title);
+                structureBlockedDialog.open();
+                return;
+            }
+        }
+        structureTab.confirmApply();
+    }
+
+    // Applied: tabs on the table follow a rename; its data tab reads the rows again.
+    function structureApplied(sessionId: string, oldPath: string, path: var) {
+        const key = JSON.stringify(path);
+        const name = path.length > 0 ? path[path.length - 1].name : "";
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.sessionId !== sessionId || tab.path !== oldPath)
+                continue;
+            if (tab.kind === "structure") {
+                tabsModel.setProperty(i, "title", qsTr("%1 · Structure").arg(name));
+                tabsModel.setProperty(i, "path", key);
+            } else if (tab.kind === "object") {
+                if (key !== oldPath) {
+                    tabsModel.setProperty(i, "title", name);
+                    tabsModel.setProperty(i, "path", key);
+                } else {
+                    const loader = tabRepeater.itemAt(i) as Loader;
+                    loader?.item?.reloadData();
+                }
+            }
+        }
+        saveTabs();
+    }
+
     // F4: the structure of the current object tab, else of the table selected in the tree.
     function openCurrentStructure() {
         const tab = tabsModel.get(currentTab);
@@ -310,7 +355,7 @@ ApplicationWindow {
             }
             queryTab?.release(); // closes its connection
             Buffers.remove(tab.bufferId);
-        } else if (tab.kind === "object" && !confirmed) {
+        } else if ((tab.kind === "object" || tab.kind === "structure") && !confirmed) {
             const loader = tabRepeater.itemAt(index) as Loader;
             const changes = loader?.item?.changeCount ?? 0;
             if (changes > 0) {
@@ -755,6 +800,8 @@ ApplicationWindow {
                                 id: structureTab
 
                                 StructureTab {
+                                    id: structureView
+
                                     objectName: "structureTab"
                                     sessionId: tabLoader.sessionId
                                     path: JSON.parse(tabLoader.path)
@@ -764,6 +811,11 @@ ApplicationWindow {
                                                           === "table" ? "table" : "eye", "");
                                     }
                                     onOpenInQuery: sql => window.newQueryWith(sessionId, sql)
+                                    onApplyRequested: window.applyStructure(structureView, sessionId,
+                                                                            tabLoader.path)
+                                    onApplied: newPath => window.structureApplied(sessionId,
+                                                                                  tabLoader.path,
+                                                                                  newPath)
                                 }
                             }
 
@@ -901,6 +953,18 @@ ApplicationWindow {
         anchors.centerIn: parent
         onCommitRequested: queryTab.endTransaction(true, () => window.closeTab(index, true))
         onRollbackRequested: queryTab.endTransaction(false, () => window.closeTab(index, true))
+    }
+
+    ConfirmDialog {
+        id: structureBlockedDialog
+
+        property int index: -1
+
+        objectName: "structureBlockedDialog"
+        title: qsTr("Staged Row Edits")
+        confirmText: qsTr("Go to Data Tab")
+        anchors.centerIn: parent
+        onConfirmed: window.currentTab = index
     }
 
     ConfirmDialog {

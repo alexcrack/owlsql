@@ -54,6 +54,11 @@ Rectangle {
             tableBrowser.apply();
     }
 
+    // Rows again from the server (after the table's structure changed).
+    function reloadData() {
+        tableBrowser.reload();
+    }
+
     function saveState() {
         UiState.setValue(stateKey, {
                              sort: tableBrowser.sort,

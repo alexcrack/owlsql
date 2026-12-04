@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "owl/core/dialect.h"
 
+#include <QSet>
+
 #include <cmath>
 
 using namespace Qt::StringLiterals;
@@ -502,6 +504,46 @@ QList<Placeholder> SqlDialect::placeholders(QStringView statement) const
         out.append({.start = t.start, .length = t.length, .name = text.mid(1).toString()});
     }
     return out;
+}
+
+Result<void> checkTableChange(const TableChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    if (change.after.name.trimmed().isEmpty())
+        return invalid(u"The table needs a name."_s);
+    if (change.origins.size() != change.after.columns.size())
+        return invalid(u"Every column needs its origin (empty for a new one)."_s);
+    if (change.after.columns.isEmpty())
+        return invalid(u"A table needs at least one column."_s);
+    QSet<QString> names;
+    QSet<QString> origins;
+    for (qsizetype i = 0; i < change.after.columns.size(); ++i) {
+        const ColumnDef &c = change.after.columns.at(i);
+        if (c.name.trimmed().isEmpty())
+            return invalid(u"Column %1 needs a name."_s.arg(i + 1));
+        if (names.contains(c.name.toLower()))
+            return invalid(u"Two columns are named “%1”."_s.arg(c.name));
+        names.insert(c.name.toLower());
+        if (c.type.trimmed().isEmpty() && c.generatedExpr.isEmpty())
+            return invalid(u"Column “%1” needs a type."_s.arg(c.name));
+        const QString &origin = change.origins.at(i);
+        if (origin.isEmpty())
+            continue;
+        if (!change.before.column(origin))
+            return invalid(u"Column “%1” is not in the table."_s.arg(origin));
+        if (origins.contains(origin))
+            return invalid(u"Column “%1” appears twice."_s.arg(origin));
+        origins.insert(origin);
+    }
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::tableChanges(const TableChange &) const
+{
+    return fail(DbError::Category::Unsupported,
+                u"Structure editing is not available for this engine yet."_s);
 }
 
 } // namespace owl

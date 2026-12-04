@@ -122,7 +122,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] Table structure editor with DDL preview (decision 212), in slices:
   - [x] a. Read-only Structure tab: columns, indexes & keys, foreign keys, checks, triggers, DDL;
     opened from the data tab, the tree's menu and F4 (#42).
-  - [ ] b. `tableDdl()` diff and editing columns and the table (PostgreSQL, MySQL).
+  - [x] b. `tableChanges()` diff and editing columns and the table (PostgreSQL, MySQL;
+    decision 213) (#43).
   - [ ] c. Indexes, keys, foreign keys and checks.
   - [ ] d. SQLite table-rebuild recipe.
   - [ ] e. New Table.

@@ -20,6 +20,11 @@ public:
     QList<StatementSpan> split(QStringView script) const override;
     StatementClass classify(QStringView statement) const override;
     QString beginTransactionSql() const override;
+    TableEditFeatures tableEditFeatures() const override;
+    // One ALTER TABLE (atomic): DROP / CHANGE / ADD COLUMN clauses in the new column order, with
+    // FIRST / AFTER where a column moves, the table's COMMENT and RENAME TO. CHANGE restates the
+    // whole definition (collation, AUTO_INCREMENT, ON UPDATE and comment included).
+    Result<DdlPlan> tableChanges(const TableChange &change) const override;
 
 protected:
     QString insertDefaultsSql(const QString &qualifiedTable) const override;

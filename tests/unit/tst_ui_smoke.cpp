@@ -605,6 +605,12 @@ private slots:
         QQuickItem *columnsList = findItem(structureTab, u"columnsList"_s);
         QVERIFY(columnsList);
         QTRY_VERIFY(findItem(columnsList, u"structureRows"_s)->property("count").toInt() > 0);
+        // SQLite can't be edited yet (slice d): the reason shows, the name stays a label.
+        QQuickItem *lockReason = findItem(structureTab, u"structureLockReason"_s);
+        QVERIFY(lockReason);
+        QTRY_VERIFY(!lockReason->property("text").toString().isEmpty());
+        QVERIFY(!findItem(structureTab, u"tableNameField"_s)->isVisible());
+        QVERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         QTest::qWait(150);
         saveShot(window, u"structure-columns-"_s + theme);
         QQuickItem *sectionsBar = findItem(structureTab, u"structureSections"_s);

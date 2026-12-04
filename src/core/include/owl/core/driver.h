@@ -33,8 +33,9 @@ namespace owl {
 // 6: IDialect::rowChangeSql() / beginTransactionSql(),
 // 7: ColumnDef::enumValues / isSet,
 // 8: ColumnInfo::tableId / tableColumnId, ICatalog::resolveColumnOrigins(),
-// 9: IConnection::isAutocommit(), IDialect::runsInTransaction()
-inline constexpr int coreApiVersion = 9;
+// 9: IConnection::isAutocommit(), IDialect::runsInTransaction(),
+// 10: IDialect::tableEditFeatures() / tableChanges(), ColumnDef::onUpdate
+inline constexpr int coreApiVersion = 10;
 
 struct SslOptions
 {

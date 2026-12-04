@@ -209,6 +209,110 @@ private slots:
             u"'Infinity'::float8"_s);
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::text(u"it's"_s)), u"'it''s'"_s);
     }
+
+private:
+    static owl::ColumnDef col(const QString &name, const QString &type, bool nullable = true)
+    {
+        owl::ColumnDef c;
+        c.name = name;
+        c.type = type;
+        c.nullable = nullable;
+        return c;
+    }
+
+    static owl::TableChange unchanged(const owl::TableDef &table)
+    {
+        owl::TableChange change{.before = table, .after = table, .origins = {}};
+        for (const owl::ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
+    {
+        QStringList out;
+        if (plan) {
+            for (const owl::DdlStep &step : plan->steps)
+                out << step.sql;
+        }
+        return out;
+    }
+
+private slots:
+    // Structure editing (decision 212): one transaction; drops, renames, column changes, adds,
+    // comments, then the table's own rename.
+    void tableChanges()
+    {
+        owl::TableDef table;
+        table.schema = u"public"_s;
+        table.name = u"users"_s;
+        table.kind = u"table"_s;
+        table.columns = {col(u"id"_s, u"bigint"_s, false), col(u"mail"_s, u"text"_s, false),
+                         col(u"legacy"_s, u"boolean"_s), col(u"status"_s, u"text"_s)};
+        QCOMPARE(m_dialect.tableEditFeatures().columns, true);
+        QCOMPARE(m_dialect.tableEditFeatures().reorder, false);
+
+        owl::TableChange change = unchanged(table);
+        owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.isEmpty());
+
+        // legacy dropped, mail → email (nullable, commented), status typed and defaulted, a new
+        // column, the table renamed and commented.
+        change.after.columns.removeAt(2);
+        change.origins.removeAt(2);
+        change.after.columns[1].name = u"email"_s;
+        change.after.columns[1].nullable = true;
+        change.after.columns[1].comment = u"Login's address"_s;
+        change.after.columns[2].type = u"varchar(20)"_s;
+        change.after.columns[2].defaultExpr = u"'active'"_s;
+        owl::ColumnDef added = col(u"created_at"_s, u"timestamptz"_s, false);
+        added.defaultExpr = u"now()"_s;
+        change.after.columns << added;
+        change.origins << QString();
+        change.after.name = u"accounts"_s;
+        change.after.comment = u"People"_s;
+        plan = m_dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QCOMPARE(
+            sql(plan),
+            (QStringList{
+                uR"(ALTER TABLE "public"."users" DROP COLUMN "legacy")"_s,
+                uR"(ALTER TABLE "public"."users" RENAME COLUMN "mail" TO "email")"_s,
+                uR"(ALTER TABLE "public"."users" ALTER COLUMN "email" DROP NOT NULL)"_s,
+                uR"(ALTER TABLE "public"."users" ALTER COLUMN "status" TYPE varchar(20))"_s,
+                uR"(ALTER TABLE "public"."users" ALTER COLUMN "status" SET DEFAULT 'active')"_s,
+                uR"(ALTER TABLE "public"."users" ADD COLUMN "created_at" timestamptz DEFAULT now() NOT NULL)"_s,
+                uR"(COMMENT ON COLUMN "public"."users"."email" IS 'Login''s address')"_s,
+                uR"(COMMENT ON TABLE "public"."users" IS 'People')"_s,
+                uR"(ALTER TABLE "public"."users" RENAME TO "accounts")"_s}));
+        QVERIFY(plan->steps.at(0).destructive);
+        QVERIFY(plan->steps.at(0).note.contains(u"legacy"_s));
+        QVERIFY(!plan->steps.at(1).destructive);
+
+        // Existing columns keep their order; new ones go last.
+        change = unchanged(table);
+        change.after.columns.move(0, 1);
+        change.origins.move(0, 1);
+        QVERIFY(!m_dialect.tableChanges(change));
+        change = unchanged(table);
+        change.after.columns.prepend(col(u"x"_s, u"int"_s));
+        change.origins.prepend(QString());
+        QVERIFY(!m_dialect.tableChanges(change));
+
+        // Invalid edits fail before any SQL: duplicate names, no type, no columns.
+        change = unchanged(table);
+        change.after.columns[1].name = u"ID"_s;
+        QVERIFY(!m_dialect.tableChanges(change));
+        change = unchanged(table);
+        change.after.columns[1].type.clear();
+        QVERIFY(!m_dialect.tableChanges(change));
+        change = unchanged(table);
+        change.after.columns.clear();
+        change.origins.clear();
+        QVERIFY(!m_dialect.tableChanges(change));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mysqldialect.h"
 
+#include <QSet>
+
 namespace owl::mysql {
 
 namespace {
@@ -247,6 +249,136 @@ QString MySqlDialect::beginTransactionSql() const
 QString MySqlDialect::insertDefaultsSql(const QString &qualifiedTable) const
 {
     return QStringLiteral("INSERT INTO ") + qualifiedTable + QStringLiteral(" () VALUES ()");
+}
+
+TableEditFeatures MySqlDialect::tableEditFeatures() const
+{
+    return {.columns = true, .reorder = true};
+}
+
+Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
+{
+    if (Result<void> ok = checkTableChange(change); !ok)
+        return fail(ok.error());
+    const TableDef &before = change.before;
+    const TableDef &after = change.after;
+    if (after.schema != before.schema)
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Moving a table to another database is not supported."));
+    const auto definition = [this](const ColumnDef &c) {
+        QString out = quoteIdentifier(c.name) + u' ' + c.type.trimmed();
+        if (!c.collation.isEmpty())
+            out += QStringLiteral(" COLLATE ") + c.collation;
+        if (!c.generatedExpr.isEmpty()) {
+            out += QStringLiteral(" AS (%1)").arg(c.generatedExpr);
+        } else {
+            out += c.nullable ? QStringLiteral(" NULL") : QStringLiteral(" NOT NULL");
+            if (!c.defaultExpr.trimmed().isEmpty())
+                out += QStringLiteral(" DEFAULT ") + c.defaultExpr.trimmed();
+            if (c.autoIncrement)
+                out += QStringLiteral(" AUTO_INCREMENT");
+            if (!c.onUpdate.isEmpty())
+                out += QStringLiteral(" ON UPDATE ") + c.onUpdate;
+        }
+        if (!c.comment.isEmpty())
+            out += QStringLiteral(" COMMENT ") + quoteLiteral(Value::text(c.comment));
+        return out;
+    };
+
+    // Fewest moves: the longest run of surviving columns already in their new relative order
+    // stays; every other one is placed after its new predecessor. The clauses run in the new
+    // order, so each lands next to one already in place. A column restated only to move it
+    // costs a table copy (and fails for some defaults under statement-based binlogs).
+    QStringList keptBefore;
+    for (const ColumnDef &c : before.columns) {
+        if (change.origins.contains(c.name))
+            keptBefore << c.name;
+    }
+    QList<qsizetype> order; // the surviving columns' old places, in their new order
+    QStringList keptAfter;
+    for (const QString &origin : change.origins) {
+        if (!origin.isEmpty()) {
+            keptAfter << origin;
+            order << keptBefore.indexOf(origin);
+        }
+    }
+    QSet<QString> staying;
+    {
+        QList<qsizetype> length(order.size(), 1);
+        QList<qsizetype> previous(order.size(), -1);
+        qsizetype best = -1;
+        for (qsizetype i = 0; i < order.size(); ++i) {
+            for (qsizetype j = 0; j < i; ++j) {
+                if (order.at(j) < order.at(i) && length.at(j) + 1 > length.at(i)) {
+                    length[i] = length.at(j) + 1;
+                    previous[i] = j;
+                }
+            }
+            if (best < 0 || length.at(i) > length.at(best))
+                best = i;
+        }
+        for (qsizetype i = best; i >= 0; i = previous.at(i))
+            staying.insert(keptAfter.at(i));
+    }
+
+    QStringList clauses;
+    QStringList dropped;
+    for (const ColumnDef &c : before.columns) {
+        if (!change.origins.contains(c.name)) {
+            clauses << QStringLiteral("DROP COLUMN %1").arg(quoteIdentifier(c.name));
+            dropped << c.name;
+        }
+    }
+    for (qsizetype i = 0; i < after.columns.size(); ++i) {
+        const ColumnDef &now = after.columns.at(i);
+        const QString &origin = change.origins.at(i);
+        const QString position = i == 0
+            ? QStringLiteral(" FIRST")
+            : QStringLiteral(" AFTER %1").arg(quoteIdentifier(after.columns.at(i - 1).name));
+        if (origin.isEmpty()) {
+            // Appended when only new columns follow it.
+            bool last = true;
+            for (qsizetype j = i + 1; j < after.columns.size(); ++j)
+                last = last && change.origins.at(j).isEmpty();
+            clauses << QStringLiteral("ADD COLUMN ") + definition(now)
+                    + (last ? QString() : position);
+            continue;
+        }
+        const ColumnDef *was = before.column(origin);
+        if (!was)
+            continue; // checkTableChange() made sure it is there
+        const bool moved = !staying.contains(origin);
+        ColumnDef same = now;
+        same.name = was->name;
+        if (!was->generatedExpr.isEmpty() && !(same == *was))
+            return fail(
+                DbError::Category::Unsupported,
+                QStringLiteral("Generated column “%1” can't be changed yet.").arg(was->name));
+        if (same == *was && !moved)
+            continue;
+        clauses << QStringLiteral("CHANGE COLUMN %1 %2")
+                       .arg(quoteIdentifier(was->name), definition(now))
+                + (moved ? position : QString());
+    }
+    if (after.comment != before.comment)
+        clauses << QStringLiteral("COMMENT = ") + quoteLiteral(Value::text(after.comment));
+    if (after.name != before.name)
+        clauses << QStringLiteral("RENAME TO %1.%2")
+                       .arg(quoteIdentifier(after.schema), quoteIdentifier(after.name));
+
+    DdlPlan plan;
+    if (clauses.isEmpty())
+        return plan;
+    DdlStep step;
+    step.sql = QStringLiteral("ALTER TABLE %1.%2\n    ")
+                   .arg(quoteIdentifier(before.schema), quoteIdentifier(before.name))
+        + clauses.join(QStringLiteral(",\n    "));
+    step.destructive = !dropped.isEmpty();
+    if (step.destructive)
+        step.note = QStringLiteral("Deletes column(s) %1 and their values.")
+                        .arg(dropped.join(QStringLiteral(", ")));
+    plan.steps.append(step);
+    return plan;
 }
 
 } // namespace owl::mysql

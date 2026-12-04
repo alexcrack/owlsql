@@ -74,9 +74,44 @@ struct RowChange
     bool operator==(const RowChange &) const = default;
 };
 
+// A structure edit (decision 212): the table as loaded and as edited. `origins` names, for each
+// column of `after` (same order), the column of `before` it was — empty for a new column; a
+// column of `before` no origin names is dropped.
+struct TableChange
+{
+    TableDef before;
+    TableDef after;
+    QStringList origins;
+};
+
+// What a structure edit runs, in order. `destructive`: the step loses data (DROP COLUMN…),
+// with `note` saying what. `transactional`: the steps run in one transaction (PostgreSQL);
+// otherwise each commits on its own (MySQL runs one ALTER TABLE, atomic by itself).
+struct DdlStep
+{
+    QString sql;
+    bool destructive = false;
+    QString note;
+};
+struct DdlPlan
+{
+    QList<DdlStep> steps;
+    bool transactional = false;
+};
+
+// Checks what every engine needs of an edit: a table name, column names that are set and
+// unique, a type for each column, and origins that name columns of `before` once each.
+Result<void> checkTableChange(const TableChange &change);
+
+// Which structure edits an engine's dialect can express.
+struct TableEditFeatures
+{
+    bool columns = false; // add / drop / rename / type / null / default / comment, table name
+    bool reorder = false; // existing columns can change position
+};
+
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
 // (the editor uses it for splitting and completion). docs/specs/driver-api.md §5.
-// SQL generation for DDL diffs is added in a later milestone.
 class IDialect
 {
 public:
@@ -103,6 +138,11 @@ public:
     virtual bool runsInTransaction(QStringView statement) const = 0;
     virtual QList<Placeholder> placeholders(QStringView statement) const = 0;
     virtual QList<SqlToken> tokenize(QStringView sql) const = 0;
+    // Structure editing (decision 212): what can be edited, and the statements for an edit.
+    // Fails with a message when the edit is invalid or can't be expressed (an empty name, a
+    // reorder the engine can't do…).
+    virtual TableEditFeatures tableEditFeatures() const = 0;
+    virtual Result<DdlPlan> tableChanges(const TableChange &change) const = 0;
 };
 
 // Shared implementation driven by lexer options; engines subclass it and override what differs.
@@ -125,6 +165,8 @@ public:
     bool runsInTransaction(QStringView statement) const override;
     QList<Placeholder> placeholders(QStringView statement) const override;
     QList<SqlToken> tokenize(QStringView sql) const override;
+    TableEditFeatures tableEditFeatures() const override { return {}; }
+    Result<DdlPlan> tableChanges(const TableChange &change) const override;
 
 protected:
     // Whether qualifiedName() includes a path part of this kind (database, schema).

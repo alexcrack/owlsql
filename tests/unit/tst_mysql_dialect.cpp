@@ -193,6 +193,90 @@ private slots:
                  u"X'00ff'"_s);
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::fromBool(false)), u"FALSE"_s);
     }
+
+private:
+    static owl::ColumnDef col(const QString &name, const QString &type, bool nullable = true)
+    {
+        owl::ColumnDef c;
+        c.name = name;
+        c.type = type;
+        c.nullable = nullable;
+        return c;
+    }
+
+    static owl::TableChange unchanged(const owl::TableDef &table)
+    {
+        owl::TableChange change{.before = table, .after = table, .origins = {}};
+        for (const owl::ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
+    {
+        QStringList out;
+        if (plan) {
+            for (const owl::DdlStep &step : plan->steps)
+                out << step.sql;
+        }
+        return out;
+    }
+
+private slots:
+    // Structure editing (decision 212): one ALTER TABLE, atomic; CHANGE COLUMN restates the
+    // whole definition, positions only where the order changed.
+    void tableChanges()
+    {
+        owl::TableDef table;
+        table.schema = u"shop"_s;
+        table.name = u"users"_s;
+        table.kind = u"table"_s;
+        owl::ColumnDef id = col(u"id"_s, u"int"_s, false);
+        id.autoIncrement = true;
+        owl::ColumnDef updated = col(u"updated"_s, u"timestamp"_s, false);
+        updated.defaultExpr = u"CURRENT_TIMESTAMP"_s;
+        updated.onUpdate = u"CURRENT_TIMESTAMP"_s;
+        table.columns = {id, col(u"mail"_s, u"varchar(100)"_s, false),
+                         col(u"legacy"_s, u"tinyint(1)"_s), updated};
+        QCOMPARE(m_dialect.tableEditFeatures().reorder, true);
+
+        owl::TableChange change = unchanged(table);
+        owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.isEmpty());
+
+        change.after.columns.removeAt(2);
+        change.origins.removeAt(2);
+        change.after.columns[1].name = u"email"_s;
+        change.after.columns[1].comment = u"it's"_s;
+        owl::ColumnDef added = col(u"code"_s, u"varchar(10)"_s);
+        change.after.columns.insert(1, added);
+        change.origins.insert(1, QString());
+        change.after.comment = u"People"_s;
+        change.after.name = u"accounts"_s;
+        plan = m_dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(plan->steps.size(), 1);
+        QCOMPARE(plan->steps.at(0).sql,
+                 u"ALTER TABLE `shop`.`users`\n"
+                 u"    DROP COLUMN `legacy`,\n"
+                 u"    ADD COLUMN `code` varchar(10) NULL AFTER `id`,\n"
+                 u"    CHANGE COLUMN `mail` `email` varchar(100) NOT NULL COMMENT 'it''s',\n"
+                 u"    COMMENT = 'People',\n"
+                 u"    RENAME TO `shop`.`accounts`"_s);
+        QVERIFY(plan->steps.at(0).destructive);
+        QVERIFY(plan->steps.at(0).note.contains(u"legacy"_s));
+
+        // A move restates only the column that moved (the others keep their order), with its
+        // new place; ON UPDATE survives.
+        change = unchanged(table);
+        change.after.columns.move(3, 0);
+        change.origins.move(3, 0);
+        QCOMPARE(sql(m_dialect.tableChanges(change)),
+                 QStringList{u"ALTER TABLE `shop`.`users`\n"
+                             u"    CHANGE COLUMN `updated` `updated` timestamp NOT NULL DEFAULT "
+                             u"CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP FIRST"_s});
+    }
 };
 
 QTEST_GUILESS_MAIN(TestMySqlDialect)
