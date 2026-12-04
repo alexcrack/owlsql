@@ -43,13 +43,15 @@ class TableStructure
     //    origin (the name it had, "" = new), state ("" | "new" | "edited" | "removed"),
     //    changed (names of the edited fields) }]
     Q_PROPERTY(QVariantList columns READ columns NOTIFY editsChanged FINAL)
-    // [{ name, kind: "primary" | "unique" | "index", columns, method, predicate, definition,
-    //    constraint (a UNIQUE constraint, not only an index) }]
-    Q_PROPERTY(QVariantList indexes READ indexes NOTIFY definitionChanged FINAL)
+    // As edited (decision 214), the primary key first, each item also with origin, state and
+    // changed as columns have them, and `goesWith` (a removed column that takes it along):
+    // [{ name, kind: "primary" | "unique" | "index", columns, unique, method, predicate,
+    //    locked (an index part the server doesn't report: it can only be dropped) }]
+    Q_PROPERTY(QVariantList indexes READ indexes NOTIFY editsChanged FINAL)
     // [{ name, columns, refSchema, refTable, refColumns, onUpdate, onDelete }]
-    Q_PROPERTY(QVariantList foreignKeys READ foreignKeys NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QVariantList foreignKeys READ foreignKeys NOTIFY editsChanged FINAL)
     // [{ name, expression }]
-    Q_PROPERTY(QVariantList checks READ checks NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QVariantList checks READ checks NOTIFY editsChanged FINAL)
     // [{ name, timing, events, definition }]
     Q_PROPERTY(QVariantList triggers READ triggers NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QString ddl READ ddl NOTIFY ddlChanged FINAL)
@@ -58,6 +60,8 @@ class TableStructure
     // Editing: why the structure can't be edited ("" when it can).
     Q_PROPERTY(QString lockReason READ lockReason NOTIFY editsChanged FINAL)
     Q_PROPERTY(bool canReorder READ canReorder NOTIFY editsChanged FINAL) // existing columns
+    // What the engine edits: { columns, reorder, keys, foreignKeys, checks }.
+    Q_PROPERTY(QVariantMap editFeatures READ editFeatures NOTIFY editsChanged FINAL)
     Q_PROPERTY(QString tableName READ tableName WRITE setTableName NOTIFY editsChanged FINAL)
     Q_PROPERTY(
         QString tableComment READ tableComment WRITE setTableComment NOTIFY editsChanged FINAL)
@@ -97,6 +101,7 @@ public:
     const std::optional<TableDef> &definition() const { return m_def; }
     QString lockReason() const;
     bool canReorder() const;
+    QVariantMap editFeatures() const;
     QString tableName() const { return m_name; }
     void setTableName(const QString &name);
     QString tableComment() const { return m_comment; }
@@ -127,6 +132,18 @@ public:
     // One place up (-1) or down (1); false when it can't move there.
     Q_INVOKABLE bool moveColumn(int row, int delta);
     Q_INVOKABLE bool canMove(int row, int delta) const;
+    // Keys, foreign keys and checks (decision 214); `section`: "indexes", "foreignKeys",
+    // "checks". Fields: name, columns (a list or "a, lower(b)"), unique, method, predicate;
+    // reference ("schema.table" or "table"), refColumns, onUpdate, onDelete; expression.
+    Q_INVOKABLE bool setItemValue(const QString &section, int row, const QString &field,
+                                  const QVariant &value);
+    // `kind` for indexes: "primary", "unique" or "index". Returns the new row, -1 if it can't.
+    Q_INVOKABLE int addItem(const QString &section, const QString &kind = {});
+    // A new item is taken out; an existing one is marked removed, or back again.
+    Q_INVOKABLE void removeItem(const QString &section, int row);
+    Q_INVOKABLE void revertItem(const QString &section, int row);
+    // Why the section can't be edited ("" when it can).
+    Q_INVOKABLE QString sectionLock(const QString &section) const;
     Q_INVOKABLE void discard();
     // Runs the statements on the database's connection; applied() or applyError after.
     Q_INVOKABLE void apply();
@@ -165,6 +182,22 @@ private:
         QString origin;
         bool removed = false;
     };
+    // A key, index, foreign key or check as edited: its fields as a map (see the properties),
+    // and as loaded (`original`, empty for a new one).
+    struct ItemRow
+    {
+        QVariantMap values;
+        QVariantMap original;
+        QString origin;
+        bool removed = false;
+    };
+    QList<ItemRow> *itemRows(const QString &section);
+    const QList<ItemRow> *itemRows(const QString &section) const;
+    QVariantList itemList(const QList<ItemRow> &rows) const;
+    // The removed column a row's columns name ("" when none).
+    QString goesWith(const ItemRow &row) const;
+    QString newItemName(const QString &suffix) const;
+    void renameReferences(const QString &from, const QString &to);
 
     SessionManager *m_sessions = nullptr;
     QString m_sessionId;
@@ -177,6 +210,9 @@ private:
     QString m_ddl;
     QString m_ddlError;
     QList<EditRow> m_rows;
+    QList<ItemRow> m_keys; // primary key first, then unique keys, then indexes
+    QList<ItemRow> m_foreignKeys;
+    QList<ItemRow> m_checks;
     QString m_name;
     QString m_comment;
     std::optional<Result<DdlPlan>> m_plan; // the preview, rebuilt with every edit

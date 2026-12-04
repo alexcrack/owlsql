@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pgdialect.h"
 
+#include <QRegularExpression>
+
 #include <algorithm>
 #include <cmath>
 
@@ -106,8 +108,33 @@ bool PgDialect::qualifiesWith(QStringView kind) const
 
 TableEditFeatures PgDialect::tableEditFeatures() const
 {
-    return {.columns = true, .reorder = false};
+    return {.columns = true, .reorder = false, .keys = true, .foreignKeys = true, .checks = true};
 }
+
+namespace {
+
+// An index part as CREATE INDEX takes it: a column quoted, a column with options (DESC,
+// COLLATE…) as it is, an expression in parentheses.
+QString indexPart(const PgDialect &dialect, const TableDef &table, const QString &part)
+{
+    static const QRegularExpression plain(
+        uR"(^("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)(\s+(ASC|DESC|NULLS\s+(FIRST|LAST)|COLLATE\s+\S+|[a-z_][a-z0-9_]*_ops))*$)"_s,
+        QRegularExpression::CaseInsensitiveOption);
+    const QString p = part.trimmed();
+    if (table.column(p))
+        return dialect.quoteIdentifier(p);
+    if (plain.match(p).hasMatch())
+        return p;
+    return u'(' + p + u')';
+}
+
+QString fkAction(const QString &action)
+{
+    const QString a = action.trimmed().toUpper();
+    return a.isEmpty() || a == u"NO ACTION"_s ? QString() : a;
+}
+
+} // namespace
 
 Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
 {
@@ -155,6 +182,45 @@ Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
     const auto add = [&plan](const QString &sql) {
         plan.steps.append(DdlStep{.sql = sql, .destructive = false, .note = {}});
     };
+    const TableObjectChanges objects = tableObjectChanges(change);
+    const auto quoteList = [this](const QStringList &names) {
+        QStringList out;
+        for (const QString &n : names)
+            out << quoteIdentifier(n);
+        return out.join(u", "_s);
+    };
+    // Keys and constraints go first (one may need a column about to change), FKs before the
+    // keys they could depend on.
+    const auto dropConstraint = [&](const QString &name, bool destructive, const QString &note) {
+        plan.steps.append(
+            DdlStep{.sql = alter(QStringLiteral("DROP CONSTRAINT %1").arg(quoteIdentifier(name))),
+                    .destructive = destructive,
+                    .note = note});
+    };
+    const auto readded = [](const auto &added, const QString &name) {
+        return std::ranges::any_of(added, [&](const auto &item) { return item.name == name; });
+    };
+    for (const ForeignKeyDef &fk : objects.dropForeignKeys)
+        dropConstraint(fk.name, false, {});
+    for (const ConstraintDef &c : objects.dropChecks)
+        dropConstraint(c.name, false, {});
+    for (const ConstraintDef &u : objects.dropUniques) {
+        const bool gone = !readded(objects.addUniques, u.name);
+        dropConstraint(
+            u.name, gone,
+            gone ? QStringLiteral("Drops unique key “%1”: its values may repeat.").arg(u.name)
+                 : QString());
+    }
+    if (!objects.dropPrimary.isEmpty())
+        dropConstraint(objects.dropPrimary, !objects.addPrimary,
+                       objects.addPrimary
+                           ? QString()
+                           : QStringLiteral("Drops the primary key: rows are no longer "
+                                            "identified by it."));
+    for (const IndexDef &i : objects.dropIndexes)
+        add(QStringLiteral("DROP INDEX %1.%2")
+                .arg(quoteIdentifier(before.schema), quoteIdentifier(i.name)));
+
     for (const ColumnDef &c : before.columns) {
         if (!change.origins.contains(c.name))
             plan.steps.append(
@@ -212,6 +278,56 @@ Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
             definition += QStringLiteral(" NOT NULL");
         add(alter(QStringLiteral("ADD COLUMN ") + definition));
     }
+    // Keys, indexes, checks and FKs as edited; renames.
+    if (objects.addPrimary)
+        add(alter(
+            after.primaryKeyName.isEmpty()
+                ? QStringLiteral("ADD PRIMARY KEY (%1)").arg(quoteList(after.primaryKey))
+                : QStringLiteral("ADD CONSTRAINT %1 PRIMARY KEY (%2)")
+                      .arg(quoteIdentifier(after.primaryKeyName), quoteList(after.primaryKey))));
+    for (const ConstraintDef &u : objects.addUniques)
+        add(alter(QStringLiteral("ADD CONSTRAINT %1 UNIQUE (%2)")
+                      .arg(quoteIdentifier(u.name), quoteList(u.columns))));
+    for (const IndexDef &index : objects.addIndexes) {
+        QStringList parts;
+        for (const QString &part : index.columns)
+            parts << indexPart(*this, after, part);
+        QString sql
+            = QStringLiteral("CREATE %1INDEX %2 ON %3")
+                  .arg(index.unique ? u"UNIQUE "_s : QString(), quoteIdentifier(index.name), table);
+        if (!index.method.isEmpty())
+            sql += QStringLiteral(" USING %1").arg(index.method.toLower());
+        sql += QStringLiteral(" (%1)").arg(parts.join(u", "_s));
+        if (!index.predicate.trimmed().isEmpty())
+            sql += QStringLiteral(" WHERE %1").arg(index.predicate.trimmed());
+        add(sql);
+    }
+    for (const ConstraintDef &c : objects.addChecks)
+        add(alter(QStringLiteral("ADD CONSTRAINT %1 CHECK (%2)")
+                      .arg(quoteIdentifier(c.name), c.expression.trimmed())));
+    for (const ForeignKeyDef &fk : objects.addForeignKeys) {
+        QString sql
+            = QStringLiteral("ADD CONSTRAINT %1 FOREIGN KEY (%2) REFERENCES %3.%4 (%5)")
+                  .arg(quoteIdentifier(fk.name), quoteList(fk.columns),
+                       quoteIdentifier(fk.refSchema.isEmpty() ? before.schema : fk.refSchema),
+                       quoteIdentifier(fk.refTable), quoteList(fk.refColumns));
+        if (const QString a = fkAction(fk.onUpdate); !a.isEmpty())
+            sql += u" ON UPDATE "_s + a;
+        if (const QString a = fkAction(fk.onDelete); !a.isEmpty())
+            sql += u" ON DELETE "_s + a;
+        add(alter(sql));
+    }
+    QList<TableObjectChanges::Rename> constraintRenames
+        = objects.renameUniques + objects.renameForeignKeys + objects.renameChecks;
+    if (!objects.renamePrimary.first.isEmpty())
+        constraintRenames.prepend(objects.renamePrimary);
+    for (const auto &[from, to] : constraintRenames)
+        add(alter(QStringLiteral("RENAME CONSTRAINT %1 TO %2")
+                      .arg(quoteIdentifier(from), quoteIdentifier(to))));
+    for (const auto &[from, to] : objects.renameIndexes)
+        add(QStringLiteral("ALTER INDEX %1.%2 RENAME TO %3")
+                .arg(quoteIdentifier(before.schema), quoteIdentifier(from), quoteIdentifier(to)));
+
     for (qsizetype i = 0; i < after.columns.size(); ++i) {
         const ColumnDef &c = after.columns.at(i);
         const ColumnDef *was = before.column(change.origins.at(i));

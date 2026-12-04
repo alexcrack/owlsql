@@ -34,14 +34,6 @@ class TestMySqlDialect : public QObject
         return c;
     }
 
-    static owl::TableChange unchanged(const owl::TableDef &table)
-    {
-        owl::TableChange change{.before = table, .after = table, .origins = {}};
-        for (const owl::ColumnDef &c : table.columns)
-            change.origins << c.name;
-        return change;
-    }
-
     static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
     {
         QStringList out;
@@ -238,7 +230,7 @@ private slots:
                          col(u"legacy"_s, u"tinyint(1)"_s), updated};
         QCOMPARE(m_dialect.tableEditFeatures().reorder, true);
 
-        owl::TableChange change = unchanged(table);
+        owl::TableChange change = owl::TableChange::unchanged(table);
         owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
         QVERIFY(plan);
         QVERIFY(plan->steps.isEmpty());
@@ -267,13 +259,114 @@ private slots:
 
         // A move restates only the column that moved (the others keep their order), with its
         // new place; ON UPDATE survives.
-        change = unchanged(table);
+        change = owl::TableChange::unchanged(table);
         change.after.columns.move(3, 0);
         change.origins.move(3, 0);
         QCOMPARE(sql(m_dialect.tableChanges(change)),
                  QStringList{u"ALTER TABLE `shop`.`users`\n"
                              u"    CHANGE COLUMN `updated` `updated` timestamp NOT NULL DEFAULT "
                              u"CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP FIRST"_s});
+    }
+
+    // Keys, indexes, foreign keys and checks (decision 214), in the same single ALTER TABLE.
+    void tableChangesKeys()
+    {
+        owl::TableDef table;
+        table.schema = u"shop"_s;
+        table.name = u"orders"_s;
+        table.kind = u"table"_s;
+        table.columns = {col(u"id"_s, u"int"_s, false), col(u"customer"_s, u"int"_s),
+                         col(u"code"_s, u"text"_s), col(u"total"_s, u"numeric"_s)};
+        table.primaryKeyName = u"PRIMARY"_s;
+        table.primaryKey = {u"id"_s};
+        table.uniques = {{.name = u"orders_code_key"_s, .columns = {u"code"_s}, .expression = {}}};
+        table.indexes = {{.name = u"PRIMARY"_s,
+                          .columns = {u"id"_s},
+                          .unique = true,
+                          .primary = true,
+                          .method = {},
+                          .predicate = {},
+                          .definition = {}},
+                         {.name = u"orders_code_key"_s,
+                          .columns = {u"code"_s},
+                          .unique = true,
+                          .primary = false,
+                          .method = {},
+                          .predicate = {},
+                          .definition = {}},
+                         {.name = u"orders_total_idx"_s,
+                          .columns = {u"total"_s},
+                          .unique = false,
+                          .primary = false,
+                          .method = u"BTREE"_s,
+                          .predicate = {},
+                          .definition = {}}};
+        table.foreignKeys = {{.name = u"orders_customer_fkey"_s,
+                              .columns = {u"customer"_s},
+                              .refSchema = u"shop"_s,
+                              .refTable = u"customers"_s,
+                              .refColumns = {u"id"_s},
+                              .onUpdate = u"NO ACTION"_s,
+                              .onDelete = u"CASCADE"_s}};
+        table.checks
+            = {{.name = u"orders_total_check"_s, .columns = {}, .expression = u"total > 0"_s}};
+        QVERIFY(owl::checkTableChange(owl::TableChange::unchanged(table)));
+        QVERIFY(m_dialect.tableChanges(owl::TableChange::unchanged(table))->steps.isEmpty());
+
+        // A column rename alone leaves keys, indexes and FKs on it as they are (the server
+        // renames it there).
+        owl::TableChange change = owl::TableChange::unchanged(table);
+        change.after.columns[1].name = u"customer_id"_s;
+        change.after.foreignKeys[0].columns = {u"customer_id"_s};
+        QCOMPARE(sql(m_dialect.tableChanges(change)),
+                 QStringList{u"ALTER TABLE `shop`.`orders`\n"
+                             u"    CHANGE COLUMN `customer` `customer_id` int NULL"_s});
+
+        // Changed: the FK's delete rule, the index's columns (one renamed, one expression), the
+        // check renamed; dropped: the unique key; added: a unique key and an index; the primary
+        // key now spans two columns.
+        change = owl::TableChange::unchanged(table);
+        change.after.foreignKeys[0].onDelete = u"SET NULL"_s;
+        change.after.indexes[2].columns = {u"total"_s, u"lower(code)"_s};
+        change.after.checks[0].name = u"total_positive"_s;
+        change.after.uniques.clear();
+        change.uniqueOrigins.clear();
+        change.after.uniques << owl::ConstraintDef{.name = u"orders_customer_code_key"_s,
+                                                   .columns = {u"customer"_s, u"code"_s},
+                                                   .expression = {}};
+        change.uniqueOrigins << QString();
+        change.after.indexes.removeAt(1); // the old unique key's index
+        change.indexOrigins.removeAt(1);
+        change.after.primaryKey = {u"id"_s, u"customer"_s};
+        const owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        // The FK keeps its name: MySQL needs its drop in a statement of its own, first.
+        QCOMPARE(plan->steps.size(), 2);
+        QCOMPARE(plan->steps.at(0).sql,
+                 u"ALTER TABLE `shop`.`orders`\n    DROP FOREIGN KEY `orders_customer_fkey`"_s);
+        QCOMPARE(plan->steps.at(1).sql,
+                 u"ALTER TABLE `shop`.`orders`\n"
+                 u"    DROP CONSTRAINT `orders_total_check`,\n"
+                 u"    DROP PRIMARY KEY,\n"
+                 u"    DROP INDEX `orders_code_key`,\n"
+                 u"    DROP INDEX `orders_total_idx`,\n"
+                 u"    ADD PRIMARY KEY (`id`, `customer`),\n"
+                 u"    ADD UNIQUE INDEX `orders_customer_code_key` (`customer`, `code`),\n"
+                 u"    ADD INDEX `orders_total_idx` (`total`, (lower(code))),\n"
+                 u"    ADD CONSTRAINT `total_positive` CHECK (total > 0),\n"
+                 u"    ADD CONSTRAINT `orders_customer_fkey` FOREIGN KEY (`customer`) REFERENCES "
+                 u"`shop`.`customers` (`id`) ON DELETE SET NULL"_s);
+        QVERIFY(plan->steps.at(1).destructive);
+        QVERIFY(plan->steps.at(1).note.contains(u"orders_code_key"_s));
+
+        // An index part the server doesn't report can't be created again.
+        change = owl::TableChange::unchanged(table);
+        change.after.indexes[2].columns = {u"<expression>"_s};
+        QVERIFY(!m_dialect.tableChanges(change));
+        // A prefix part keeps its length.
+        change = owl::TableChange::unchanged(table);
+        change.after.indexes[2].columns = {u"code(10)"_s};
+        QVERIFY(sql(m_dialect.tableChanges(change)).value(0).contains(u"(`code`(10))"_s));
     }
 };
 

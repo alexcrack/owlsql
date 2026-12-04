@@ -391,13 +391,32 @@ private slots:
         QVERIFY(!structure.setColumnValue(1, u"autoIncrement"_s, true)); // new columns only
         QVERIFY(!structure.setColumnValue(99, u"name"_s, u"x"_s));
 
-        // Removing an existing column marks it; removing it again restores it.
+        // Removing an existing column marks it, and takes the foreign key on it along (decision
+        // 214); removing it again restores both.
+        const auto fkOn = [&structure](const QString &column) {
+            for (const QVariant &fk : structure.foreignKeys()) {
+                if (fk.toMap().value(u"columns"_s).toStringList().contains(column))
+                    return fk.toMap();
+            }
+            return QVariantMap();
+        };
         structure.removeColumn(2);
         QCOMPARE(row(2).value(u"state"_s).toString(), u"removed"_s);
         QVERIFY(!structure.setColumnValue(2, u"type"_s, u"TEXT"_s));
-        QCOMPARE(structure.changeCount(), 2);
+        QCOMPARE(fkOn(u"category_id"_s).value(u"state"_s).toString(), u"removed"_s);
+        QCOMPARE(fkOn(u"category_id"_s).value(u"goesWith"_s).toString(), u"category_id"_s);
+        QCOMPARE(structure.changeCount(), 3);
+        QVERIFY(structure.change().after.foreignKeys.size() < structure.foreignKeys().size());
         structure.removeColumn(2);
         QCOMPARE(row(2).value(u"state"_s).toString(), QString());
+        QCOMPARE(fkOn(u"category_id"_s).value(u"state"_s).toString(), QString());
+
+        // A renamed column stays in its keys: the key isn't edited by it.
+        QVERIFY(structure.setColumnValue(2, u"name"_s, u"cat"_s));
+        QCOMPARE(fkOn(u"cat"_s).value(u"state"_s).toString(), QString());
+        QCOMPARE(structure.columns().at(2).toMap().value(u"foreignKey"_s).toBool(), true);
+        structure.revertColumn(2);
+        QVERIFY(!fkOn(u"category_id"_s).isEmpty());
 
         // New columns go at the end (no reordering here) and move only among themselves.
         const int first = structure.addColumn(0);
@@ -428,6 +447,12 @@ private slots:
         QCOMPARE(structure.columns().size(), 6);
         structure.revertColumn(1);
         QCOMPARE(row(1).value(u"name"_s).toString(), u"name"_s);
+
+        // Keys, foreign keys and checks: SQLite can't edit them yet either.
+        QVERIFY(!structure.sectionLock(u"indexes"_s).isEmpty());
+        QCOMPARE(structure.addItem(u"indexes"_s, u"index"_s), -1);
+        QVERIFY(!structure.setItemValue(u"checks"_s, 0, u"name"_s, u"x"_s));
+        QCOMPARE(structure.indexes().first().toMap().value(u"kind"_s).toString(), u"primary"_s);
 
         structure.discard();
         QCOMPARE(structure.changeCount(), 0);

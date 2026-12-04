@@ -192,6 +192,8 @@ struct TableDef
     QVariantMap options;
 
     const ColumnDef *column(QStringView columnName) const;
+    // The index behind the primary key or a UNIQUE constraint (edited as that, not as an index).
+    bool isConstraintIndex(const IndexDef &index) const;
     bool operator==(const TableDef &) const = default;
 };
 

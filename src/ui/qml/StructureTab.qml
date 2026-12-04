@@ -47,6 +47,73 @@ Rectangle {
         }
     }
 
+    readonly property var fkActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"]
+
+    // A section the engine edits (decision 214): "indexes", "foreignKeys", "checks".
+    function sectionEditable(section: string): bool {
+        const features = structure.editFeatures;
+        return root.editable && (section === "indexes" ? features.keys : section === "foreignKeys"
+                                                         ? features.foreignKeys : features.checks);
+    }
+
+    // The fields of a key or index: primary and unique keys have columns only; MySQL's primary
+    // key is always PRIMARY; WHERE is PostgreSQL's.
+    function keyFields(item: var): var {
+        if (!item)
+            return [];
+        const mysql = structure.driverId === "mysql";
+        const fields = [
+                  {
+                      field: "name",
+                      label: qsTr("Name"),
+                      kind: "text",
+                      enabled: !(item.kind === "primary" && mysql) && !item.locked
+                  },
+                  {
+                      field: "columns",
+                      label: qsTr("Columns"),
+                      kind: "code",
+                      placeholder: item.kind === "index" ? "email, lower(name)" : "id",
+                      enabled: !item.locked
+                  }
+              ];
+        if (item.kind === "index") {
+            fields.push({
+                            field: "unique",
+                            label: qsTr("Unique"),
+                            kind: "check",
+                            enabled: !item.locked
+                        });
+            fields.push({
+                            field: "method",
+                            label: qsTr("Method"),
+                            kind: "code",
+                            placeholder: mysql ? "BTREE, HASH, FULLTEXT, SPATIAL" :
+                                                 "btree, hash, gin, gist…",
+                            enabled: !item.locked
+                        });
+            if (!mysql)
+                fields.push({
+                                field: "predicate",
+                                label: qsTr("Where (partial index)"),
+                                kind: "code",
+                                enabled: !item.locked
+                            });
+        }
+        return fields;
+    }
+
+    function itemNote(item: var, hint: string): string {
+        if (!item)
+            return "";
+        if (item.goesWith)
+            return qsTr("Goes with column “%1”, which is removed.").arg(item.goesWith);
+        if (item.locked)
+            return qsTr(
+                        "The server doesn't report this index's expression: it can be removed, not changed.");
+        return hint;
+    }
+
     function previewSql(): string {
         return structure.statements.length > 0 ? structure.statements.join(";\n\n") + ";" : "";
     }
@@ -551,93 +618,435 @@ Rectangle {
                 }
             }
 
-            StructureList {
-                objectName: "indexesList"
-                emptyText: qsTr("No indexes or keys")
-                columns: [
-                    {
-                        title: qsTr("Kind"),
-                        width: 90,
-                        accent: true
-                    },
-                    {
-                        title: qsTr("Name"),
-                        width: 240
-                    },
-                    {
-                        title: qsTr("Columns"),
-                        width: 0,
-                        mono: true
-                    },
-                    {
-                        title: qsTr("Method"),
-                        width: 90,
-                        muted: true
-                    },
-                    {
-                        title: qsTr("Where"),
-                        width: 220,
-                        mono: true,
-                        muted: true
+            RowLayout {
+                spacing: 0
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: Theme.space.s
+                        visible: structure.loaded && !root.isView
+                        spacing: Theme.space.s
+
+                        Button {
+                            objectName: "addIndexButton"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Index")
+                            visible: root.sectionEditable("indexes")
+                            onClicked: indexesList.currentRow = structure.addItem("indexes",
+                                                                                  "index")
+                        }
+
+                        Button {
+                            objectName: "addUniqueButton"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Unique key")
+                            visible: root.sectionEditable("indexes")
+                            onClicked: indexesList.currentRow = structure.addItem("indexes",
+                                                                                  "unique")
+                        }
+
+                        Button {
+                            objectName: "addPrimaryButton"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Primary key")
+                            visible: root.sectionEditable("indexes")
+                            enabled: !structure.indexes.some(i => i.kind === "primary" && i.state
+                                                                  !== "removed")
+                            onClicked: indexesList.currentRow = structure.addItem("indexes",
+                                                                                  "primary")
+                        }
+
+                        Button {
+                            objectName: "indexesRemove"
+                            small: true
+                            visible: root.sectionEditable("indexes")
+                            enabled: indexesList.currentRow >= 0 && indexesList.currentRow
+                                     < structure.indexes.length
+                            text: structure.indexes[indexesList.currentRow]?.state === "removed"
+                                  ? qsTr("Restore") : qsTr("Remove")
+                            onClicked: {
+                                const row = indexesList.currentRow;
+                                const isNew = structure.indexes[row].state === "new";
+                                structure.removeItem("indexes", row);
+                                if (isNew)
+                                    indexesList.currentRow = Math.min(row, structure.indexes.length
+                                                                      - 1);
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.editable && !root.sectionEditable("indexes") ? qsTr(
+                                                                                          "This engine can't edit these here yet.") :
+                                                                                      ""
+                            color: Theme.color.textMuted
+                            font: Theme.font.uiSmall
+                            elide: Text.ElideRight
+                        }
                     }
-                ]
-                rows: structure.indexes.map(i => [i.kind === "primary" ? qsTr("PRIMARY") : i.kind
-                                                                         === "unique" ? qsTr(
-                                                                                            "UNIQUE") :
-                                                                                        qsTr("INDEX"),
-                i.name, root.joined(i.columns), i.method ?? "", i.predicate ?? ""])
+
+                    StructureList {
+                        id: indexesList
+
+                        objectName: "indexesList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        rowStates: structure.indexes.map(i => i.state)
+                        emptyText: qsTr("No indexes or keys")
+                        columns: [
+                            {
+                                title: qsTr("Kind"),
+                                width: 90,
+                                accent: true
+                            },
+                            {
+                                title: qsTr("Name"),
+                                width: 240
+                            },
+                            {
+                                title: qsTr("Columns"),
+                                width: 0,
+                                mono: true
+                            },
+                            {
+                                title: qsTr("Method"),
+                                width: 90,
+                                muted: true
+                            },
+                            {
+                                title: qsTr("Where"),
+                                width: 220,
+                                mono: true,
+                                muted: true
+                            }
+                        ]
+                        rows: structure.indexes.map(i => [i.kind === "primary" ? qsTr("PRIMARY") :
+                                                                                 i.kind
+                                                                                 === "unique" ? qsTr(
+                                                                                                    "UNIQUE") :
+                                                                                                qsTr("INDEX"),
+                        i.name, root.joined(i.columns), i.method ?? "", i.predicate ?? ""])
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: indexesPanel.visible
+                    color: Theme.color.borderDefault
+                }
+
+                StructurePanel {
+                    id: indexesPanel
+
+                    objectName: "indexesPanel"
+                    Layout.preferredWidth: 300
+                    Layout.fillHeight: true
+                    visible: root.sectionEditable("indexes") && item !== null
+                    row: indexesList.currentRow
+                    item: structure.indexes[indexesList.currentRow] ?? null
+                    title: item?.kind === "primary" ? qsTr("Primary key") : item?.kind === "unique" ? qsTr(
+                                                                                                          "Unique key") :
+                                                                                                      qsTr("Index")
+                    note: root.itemNote(item, qsTr(
+                                            "Columns: names or expressions, comma-separated."))
+                    fields: root.keyFields(item)
+                    onEdited: (row, field, value) => structure.setItemValue("indexes", row, field,
+                                                                            value)
+                    onRevertRequested: row => {
+                        const isNew = structure.indexes[row]?.state === "new";
+                        structure.revertItem("indexes", row);
+                        if (isNew)
+                            indexesList.currentRow = Math.min(row, structure.indexes.length - 1);
+                    }
+                }
             }
 
-            StructureList {
-                objectName: "foreignKeysList"
-                emptyText: qsTr("No foreign keys")
-                columns: [
-                    {
-                        title: qsTr("Name"),
-                        width: 220
-                    },
-                    {
-                        title: qsTr("Columns"),
-                        width: 180,
-                        mono: true
-                    },
-                    {
-                        title: qsTr("References"),
-                        width: 0,
-                        mono: true
-                    },
-                    {
-                        title: qsTr("On update"),
-                        width: 110,
-                        muted: true
-                    },
-                    {
-                        title: qsTr("On delete"),
-                        width: 110,
-                        muted: true
+            RowLayout {
+                spacing: 0
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: Theme.space.s
+                        visible: structure.loaded && !root.isView
+                        spacing: Theme.space.s
+
+                        Button {
+                            objectName: "addForeignKeyButton"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Foreign key")
+                            visible: root.sectionEditable("foreignKeys")
+                            onClicked: foreignKeysList.currentRow = structure.addItem("foreignKeys")
+                        }
+
+                        Button {
+                            objectName: "foreignKeysRemove"
+                            small: true
+                            visible: root.sectionEditable("foreignKeys")
+                            enabled: foreignKeysList.currentRow >= 0 && foreignKeysList.currentRow
+                                     < structure.foreignKeys.length
+                            text: structure.foreignKeys[foreignKeysList.currentRow]?.state
+                                  === "removed" ? qsTr("Restore") : qsTr("Remove")
+                            onClicked: {
+                                const row = foreignKeysList.currentRow;
+                                const isNew = structure.foreignKeys[row].state === "new";
+                                structure.removeItem("foreignKeys", row);
+                                if (isNew)
+                                    foreignKeysList.currentRow = Math.min(row,
+                                                                          structure.foreignKeys.length
+                                                                          - 1);
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.editable && !root.sectionEditable("foreignKeys") ? qsTr(
+                                                                                              "This engine can't edit these here yet.") :
+                                                                                          ""
+                            color: Theme.color.textMuted
+                            font: Theme.font.uiSmall
+                            elide: Text.ElideRight
+                        }
                     }
-                ]
-                rows: structure.foreignKeys.map(f => [f.name, root.joined(f.columns),
-                "%1%2 (%3)".arg(f.refSchema ? f.refSchema + "." : "").arg(f.refTable).arg(root.joined(
-                                                                                              f.refColumns)),
-                f.onUpdate, f.onDelete])
+
+                    StructureList {
+                        id: foreignKeysList
+
+                        objectName: "foreignKeysList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        rowStates: structure.foreignKeys.map(i => i.state)
+                        emptyText: qsTr("No foreign keys")
+                        columns: [
+                            {
+                                title: qsTr("Name"),
+                                width: 220
+                            },
+                            {
+                                title: qsTr("Columns"),
+                                width: 180,
+                                mono: true
+                            },
+                            {
+                                title: qsTr("References"),
+                                width: 0,
+                                mono: true
+                            },
+                            {
+                                title: qsTr("On update"),
+                                width: 110,
+                                muted: true
+                            },
+                            {
+                                title: qsTr("On delete"),
+                                width: 110,
+                                muted: true
+                            }
+                        ]
+                        rows: structure.foreignKeys.map(f => [f.name, root.joined(f.columns),
+                        "%1%2 (%3)".arg(f.refSchema ? f.refSchema + "." : "").arg(f.refTable).arg(
+                            root.joined(f.refColumns)), f.onUpdate, f.onDelete])
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: foreignKeysPanel.visible
+                    color: Theme.color.borderDefault
+                }
+
+                StructurePanel {
+                    id: foreignKeysPanel
+
+                    objectName: "foreignKeysPanel"
+                    Layout.preferredWidth: 300
+                    Layout.fillHeight: true
+                    visible: root.sectionEditable("foreignKeys") && item !== null
+                    row: foreignKeysList.currentRow
+                    item: structure.foreignKeys[foreignKeysList.currentRow] ?? null
+                    title: qsTr("Foreign key")
+                    note: root.itemNote(item, "")
+                    fields: [
+                        {
+                            field: "name",
+                            label: qsTr("Name"),
+                            kind: "text"
+                        },
+                        {
+                            field: "columns",
+                            label: qsTr("Columns"),
+                            kind: "code",
+                            placeholder: "customer_id"
+                        },
+                        {
+                            field: "reference",
+                            label: qsTr("References table"),
+                            kind: "code",
+                            placeholder: qsTr("table or schema.table"),
+                            value: item ? (item.refSchema ? item.refSchema + "." : "")
+                                          + item.refTable : ""
+                        },
+                        {
+                            field: "refColumns",
+                            label: qsTr("Referenced columns"),
+                            kind: "code",
+                            placeholder: "id"
+                        },
+                        {
+                            field: "onUpdate",
+                            label: qsTr("On update"),
+                            kind: "combo",
+                            options: root.fkActions
+                        },
+                        {
+                            field: "onDelete",
+                            label: qsTr("On delete"),
+                            kind: "combo",
+                            options: root.fkActions
+                        }
+                    ]
+                    onEdited: (row, field, value) => structure.setItemValue("foreignKeys", row,
+                                                                            field, value)
+                    onRevertRequested: row => {
+                        const isNew = structure.foreignKeys[row]?.state === "new";
+                        structure.revertItem("foreignKeys", row);
+                        if (isNew)
+                            foreignKeysList.currentRow = Math.min(row, structure.foreignKeys.length
+                                                                  - 1);
+                    }
+                }
             }
 
-            StructureList {
-                objectName: "checksList"
-                emptyText: qsTr("No check constraints")
-                columns: [
-                    {
-                        title: qsTr("Name"),
-                        width: 240
-                    },
-                    {
-                        title: qsTr("Expression"),
-                        width: 0,
-                        mono: true
+            RowLayout {
+                spacing: 0
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: Theme.space.s
+                        visible: structure.loaded && !root.isView
+                        spacing: Theme.space.s
+
+                        Button {
+                            objectName: "addCheckButton"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Check")
+                            visible: root.sectionEditable("checks")
+                            onClicked: checksList.currentRow = structure.addItem("checks")
+                        }
+
+                        Button {
+                            objectName: "checksRemove"
+                            small: true
+                            visible: root.sectionEditable("checks")
+                            enabled: checksList.currentRow >= 0 && checksList.currentRow
+                                     < structure.checks.length
+                            text: structure.checks[checksList.currentRow]?.state === "removed"
+                                  ? qsTr("Restore") : qsTr("Remove")
+                            onClicked: {
+                                const row = checksList.currentRow;
+                                const isNew = structure.checks[row].state === "new";
+                                structure.removeItem("checks", row);
+                                if (isNew)
+                                    checksList.currentRow = Math.min(row, structure.checks.length
+                                                                     - 1);
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: root.editable && !root.sectionEditable("checks") ? qsTr(
+                                                                                         "This engine can't edit these here yet.") :
+                                                                                     ""
+                            color: Theme.color.textMuted
+                            font: Theme.font.uiSmall
+                            elide: Text.ElideRight
+                        }
                     }
-                ]
-                rows: structure.checks.map(c => [c.name, c.expression])
+
+                    StructureList {
+                        id: checksList
+
+                        objectName: "checksList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        rowStates: structure.checks.map(i => i.state)
+                        emptyText: qsTr("No check constraints")
+                        columns: [
+                            {
+                                title: qsTr("Name"),
+                                width: 240
+                            },
+                            {
+                                title: qsTr("Expression"),
+                                width: 0,
+                                mono: true
+                            }
+                        ]
+                        rows: structure.checks.map(c => [c.name, c.expression])
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: checksPanel.visible
+                    color: Theme.color.borderDefault
+                }
+
+                StructurePanel {
+                    id: checksPanel
+
+                    objectName: "checksPanel"
+                    Layout.preferredWidth: 300
+                    Layout.fillHeight: true
+                    visible: root.sectionEditable("checks") && item !== null
+                    row: checksList.currentRow
+                    item: structure.checks[checksList.currentRow] ?? null
+                    title: qsTr("Check")
+                    note: root.itemNote(item, "")
+                    fields: [
+                        {
+                            field: "name",
+                            label: qsTr("Name"),
+                            kind: "text"
+                        },
+                        {
+                            field: "expression",
+                            label: qsTr("Expression"),
+                            kind: "area",
+                            placeholder: "price > 0"
+                        }
+                    ]
+                    onEdited: (row, field, value) => structure.setItemValue("checks", row, field,
+                                                                            value)
+                    onRevertRequested: row => {
+                        const isNew = structure.checks[row]?.state === "new";
+                        structure.revertItem("checks", row);
+                        if (isNew)
+                            checksList.currentRow = Math.min(row, structure.checks.length - 1);
+                    }
+                }
             }
 
             ColumnLayout {
@@ -879,7 +1288,9 @@ Rectangle {
                         visible: structure.statements.length > 0
                         text: structure.transactional ? qsTr(
                                                             "Runs in one transaction: all of it or none.") :
-                                                        qsTr("Runs as one statement: all of it or none.")
+                                                        structure.statements.length > 1 ? qsTr(
+                                                                                              "Runs one statement after the other: if one fails, those before it stay applied.") :
+                                                                                          qsTr("Runs as one statement: all of it or none.")
                         font: Theme.font.uiSmall
                         color: Theme.color.textMuted
                     }

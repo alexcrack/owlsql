@@ -14,6 +14,7 @@
 #include "sessionmanager.h"
 #include "sessionstore.h"
 #include "tablebrowser.h"
+#include "tablestructure.h"
 #include "testserver.h"
 
 #include <QSignalSpy>
@@ -536,6 +537,53 @@ class TestSessionServers : public QObject
             runner.setAutocommit(true);
         }
         runner.release();
+
+        // Structure editing through the app (decisions 213, 214): a check, an index and a
+        // column rename, applied on the database's connection; once the server's definition is
+        // back, nothing is left to apply and the FK follows the renamed column.
+        {
+            const QModelIndex child = childNamed(model, tables, u"child_t"_s);
+            QVERIFY(child.isValid());
+            TableStructure structure(&manager);
+            structure.setSessionId(info.id);
+            structure.setPath(model.pathOf(child).toVariant());
+            structure.componentComplete();
+            QVERIFY(QTest::qWaitFor([&] { return structure.isLoaded() && !structure.isLoading(); },
+                                    15000));
+            QCOMPARE(structure.lockReason(), QString());
+            const int check = structure.addItem(u"checks"_s);
+            QVERIFY(check >= 0);
+            QVERIFY(structure.setItemValue(u"checks"_s, check, u"name"_s, u"child_id_positive"_s));
+            QVERIFY(structure.setItemValue(u"checks"_s, check, u"expression"_s, u"id > 0"_s));
+            const int index = structure.addItem(u"indexes"_s, u"index"_s);
+            QVERIFY(structure.setItemValue(u"indexes"_s, index, u"name"_s, u"child_t_pair"_s));
+            QVERIFY(structure.setItemValue(u"indexes"_s, index, u"columns"_s, u"parent_id, id"_s));
+            QVERIFY(structure.setColumnValue(1, u"name"_s, u"parent"_s));
+            QCOMPARE(structure.indexes().at(index).toMap().value(u"columns"_s).toStringList(),
+                     (QStringList{u"parent"_s, u"id"_s}));
+            QVERIFY2(structure.previewError().isEmpty(), qPrintable(structure.previewError()));
+            QVERIFY(!structure.statements().isEmpty());
+
+            QSignalSpy applied(&structure, &TableStructure::applied);
+            QSignalSpy reloaded(&structure, &TableStructure::definitionChanged);
+            structure.apply();
+            QVERIFY(QTest::qWaitFor([&] { return !structure.isApplying(); }, 15000));
+            QVERIFY2(structure.applyError().isEmpty(),
+                     qPrintable(structure.applyError() + u"\n"_s
+                                + structure.statements().join(u";\n"_s)));
+            QCOMPARE(applied.size(), 1);
+            QVERIFY(QTest::qWaitFor([&] { return !reloaded.isEmpty() && !structure.isLoading(); },
+                                    15000));
+            const std::optional<TableDef> &def = structure.definition();
+            if (!def)
+                QFAIL("no definition after the reload");
+            QVERIFY(def->column(u"parent"));
+            QVERIFY(std::ranges::any_of(
+                def->indexes, [](const IndexDef &i) { return i.name == u"child_t_pair"_s; }));
+            QCOMPARE(structure.changeCount(), 0);
+            QVERIFY(structure.statements().isEmpty());
+            QVERIFY(structure.columns().at(1).toMap().value(u"foreignKey"_s).toBool());
+        }
 
         manager.close(info.id);
         QCOMPARE(model.rowCount(session), 0);

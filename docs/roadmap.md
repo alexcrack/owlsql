@@ -124,7 +124,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     opened from the data tab, the tree's menu and F4 (#42).
   - [x] b. `tableChanges()` diff and editing columns and the table (PostgreSQL, MySQL;
     decision 213) (#43).
-  - [ ] c. Indexes, keys, foreign keys and checks.
+  - [x] c. Indexes, keys, foreign keys and checks (decision 214) (#44).
   - [ ] d. SQLite table-rebuild recipe.
   - [ ] e. New Table.
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).

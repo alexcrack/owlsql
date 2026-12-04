@@ -121,14 +121,6 @@ class TestPgCatalog : public QObject
             exec(u"COMMIT"_s);
     }
 
-    static TableChange unchanged(const TableDef &table)
-    {
-        TableChange change{.before = table, .after = table, .origins = {}};
-        for (const ColumnDef &c : table.columns)
-            change.origins << c.name;
-        return change;
-    }
-
     static QStringList columnNames(const TableDef &table)
     {
         QStringList out;
@@ -141,7 +133,7 @@ class TestPgCatalog : public QObject
     // reports round-trips through the dialect.
     void verifyRoundTrip(const TableDef &table)
     {
-        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(unchanged(table));
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(TableChange::unchanged(table));
         QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
         QStringList steps;
         for (const DdlStep &step : plan->steps)
@@ -395,7 +387,7 @@ private slots:
         QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));
         verifyRoundTrip(*before);
 
-        TableChange change = unchanged(*before);
+        TableChange change = TableChange::unchanged(*before);
         change.after.columns.removeAt(2);
         change.origins.removeAt(2);
         change.after.columns[1].name = u"email"_s;
@@ -429,7 +421,7 @@ private slots:
         verifyRoundTrip(*after);
 
         // A failing step rolls the whole plan back: nothing of it is left.
-        change = unchanged(*after);
+        change = TableChange::unchanged(*after);
         change.after.columns[1].name = u"mail"_s;
         change.after.columns[2].type = u"int"_s; // 'x' is no integer
         const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
@@ -452,6 +444,63 @@ private slots:
         QVERIFY(kept);
         QVERIFY(kept->column(u"email"));
         exec(u"DROP TABLE owl_cat.edited"_s);
+    }
+
+    // Keys, indexes, foreign keys and checks (decision 214) applied on the server, then read
+    // back: what the catalog reports plans no change.
+    void tableChangesKeys()
+    {
+        exec(u"CREATE TABLE owl_cat.parent (id int PRIMARY KEY)"_s);
+        exec(
+            u"CREATE TABLE owl_cat.child (id int, parent_id int, code text, amount numeric, "
+            u"CONSTRAINT child_parent_fkey FOREIGN KEY (parent_id) REFERENCES owl_cat.parent (id), "
+            u"CONSTRAINT child_amount_check CHECK (amount > 0), "
+            u"CONSTRAINT child_code_key UNIQUE (code))"_s);
+        exec(u"CREATE INDEX child_amount_idx ON owl_cat.child (amount)"_s);
+        const Result<TableDef> before = cat().table(nodePath(group::Tables, u"child"_s));
+        QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));
+        verifyRoundTrip(*before);
+
+        TableChange change = TableChange::unchanged(*before);
+        change.after.primaryKey = {u"id"_s};
+        change.after.primaryKeyName = u"child_pkey"_s;
+        change.after.columns[0].nullable = false;
+        for (ForeignKeyDef &fk : change.after.foreignKeys)
+            fk.onDelete = u"CASCADE"_s;
+        for (ConstraintDef &c : change.after.checks) {
+            c.name = u"amount_positive"_s;
+        }
+        for (qsizetype i = 0; i < change.after.indexes.size(); ++i) {
+            if (change.after.indexes.at(i).name == u"child_amount_idx"_s) {
+                change.after.indexes[i].name = u"child_amount_lower_idx"_s;
+                change.after.indexes[i].columns = {u"amount"_s, u"lower(code)"_s};
+            }
+        }
+        change.after.uniques.clear();
+        change.uniqueOrigins.clear();
+        change.after.checks << ConstraintDef{
+            .name = u"child_code_check"_s, .columns = {}, .expression = u"code <> ''"_s};
+        change.checkOrigins << QString();
+        applyPlan(change);
+
+        const Result<TableDef> after = cat().table(nodePath(group::Tables, u"child"_s));
+        QVERIFY2(after, qPrintable(after ? QString() : after.error().toString()));
+        QCOMPARE(after->primaryKey, QStringList{u"id"_s});
+        QVERIFY(after->uniques.isEmpty());
+        QCOMPARE(after->foreignKeys.size(), 1);
+        QCOMPARE(after->foreignKeys.first().onDelete, u"CASCADE"_s);
+        QStringList checks;
+        for (const ConstraintDef &c : after->checks)
+            checks << c.name;
+        checks.sort();
+        QCOMPARE(checks, (QStringList{u"amount_positive"_s, u"child_code_check"_s}));
+        bool found = false;
+        for (const IndexDef &i : after->indexes)
+            found = found || (i.name == u"child_amount_lower_idx"_s && i.columns.size() == 2);
+        QVERIFY(found);
+        verifyRoundTrip(*after);
+        exec(u"DROP TABLE owl_cat.child"_s);
+        exec(u"DROP TABLE owl_cat.parent"_s);
     }
 };
 

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "owl/core/dialect.h"
 
+#include <QHash>
 #include <QSet>
 
+#include <algorithm>
 #include <cmath>
 
 using namespace Qt::StringLiterals;
@@ -506,21 +508,70 @@ QList<Placeholder> SqlDialect::placeholders(QStringView statement) const
     return out;
 }
 
+TableChange TableChange::unchanged(const TableDef &table)
+{
+    TableChange change{.before = table,
+                       .after = table,
+                       .origins = {},
+                       .indexOrigins = {},
+                       .uniqueOrigins = {},
+                       .foreignKeyOrigins = {},
+                       .checkOrigins = {}};
+    for (const ColumnDef &c : table.columns)
+        change.origins << c.name;
+    for (const IndexDef &i : table.indexes)
+        change.indexOrigins << i.name;
+    for (const ConstraintDef &u : table.uniques)
+        change.uniqueOrigins << u.name;
+    for (const ForeignKeyDef &fk : table.foreignKeys)
+        change.foreignKeyOrigins << fk.name;
+    for (const ConstraintDef &c : table.checks)
+        change.checkOrigins << c.name;
+    return change;
+}
+
+namespace {
+
+// Each origin names an item of `before` once, or is empty (new).
+template<typename T>
+Result<void> checkOrigins(const QList<T> &before, const QStringList &origins, qsizetype count,
+                          const QString &what)
+{
+    if (origins.size() != count)
+        return fail(DbError::Category::Other,
+                    u"Every %1 needs its origin (empty for a new one)."_s.arg(what));
+    QSet<QString> seen;
+    for (const QString &origin : origins) {
+        if (origin.isEmpty())
+            continue;
+        const bool known
+            = std::ranges::any_of(before, [&](const T &t) { return t.name == origin; });
+        if (!known || seen.contains(origin))
+            return fail(DbError::Category::Other,
+                        u"The %1 “%2” is not in the table, or appears twice."_s.arg(what, origin));
+        seen.insert(origin);
+    }
+    return {};
+}
+
+} // namespace
+
 Result<void> checkTableChange(const TableChange &change)
 {
     const auto invalid = [](const QString &message) {
         return fail(DbError::Category::Other, message);
     };
-    if (change.after.name.trimmed().isEmpty())
+    const TableDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
         return invalid(u"The table needs a name."_s);
-    if (change.origins.size() != change.after.columns.size())
+    if (change.origins.size() != after.columns.size())
         return invalid(u"Every column needs its origin (empty for a new one)."_s);
-    if (change.after.columns.isEmpty())
+    if (after.columns.isEmpty())
         return invalid(u"A table needs at least one column."_s);
     QSet<QString> names;
     QSet<QString> origins;
-    for (qsizetype i = 0; i < change.after.columns.size(); ++i) {
-        const ColumnDef &c = change.after.columns.at(i);
+    for (qsizetype i = 0; i < after.columns.size(); ++i) {
+        const ColumnDef &c = after.columns.at(i);
         if (c.name.trimmed().isEmpty())
             return invalid(u"Column %1 needs a name."_s.arg(i + 1));
         if (names.contains(c.name.toLower()))
@@ -537,7 +588,213 @@ Result<void> checkTableChange(const TableChange &change)
             return invalid(u"Column “%1” appears twice."_s.arg(origin));
         origins.insert(origin);
     }
-    return {};
+
+    // Keys and constraints name columns of the table (index parts may be expressions).
+    const auto columnsOf = [&](const QStringList &columns, const QString &owner) -> Result<void> {
+        if (columns.isEmpty())
+            return invalid(u"“%1” needs at least one column."_s.arg(owner));
+        for (const QString &c : columns) {
+            if (!after.column(c))
+                return invalid(
+                    u"“%1” names “%2”, which is not a column of the table."_s.arg(owner, c));
+        }
+        return {};
+    };
+    const auto named
+        = [&](const QString &name, QSet<QString> &seen, const QString &what) -> Result<void> {
+        if (name.trimmed().isEmpty())
+            return invalid(u"Every %1 needs a name."_s.arg(what));
+        if (seen.contains(name.toLower()))
+            return invalid(u"Two %1s are named “%2”."_s.arg(what, name));
+        seen.insert(name.toLower());
+        return {};
+    };
+    if (!after.primaryKey.isEmpty()) {
+        if (Result<void> ok = columnsOf(after.primaryKey, u"PRIMARY KEY"_s); !ok)
+            return ok;
+    }
+    QSet<QString> indexNames;
+    for (const ConstraintDef &u : after.uniques) {
+        if (Result<void> ok = named(u.name, indexNames, u"key or index"_s); !ok)
+            return ok;
+        if (Result<void> ok = columnsOf(u.columns, u.name); !ok)
+            return ok;
+    }
+    for (const IndexDef &i : after.indexes) {
+        if (after.isConstraintIndex(i))
+            continue;
+        if (Result<void> ok = named(i.name, indexNames, u"key or index"_s); !ok)
+            return ok;
+        if (i.columns.isEmpty() || std::ranges::any_of(i.columns, [](const QString &c) {
+                return c.trimmed().isEmpty();
+            }))
+            return invalid(u"Index “%1” needs its columns."_s.arg(i.name));
+    }
+    QSet<QString> fkNames;
+    for (const ForeignKeyDef &fk : after.foreignKeys) {
+        if (Result<void> ok = named(fk.name, fkNames, u"foreign key"_s); !ok)
+            return ok;
+        if (Result<void> ok = columnsOf(fk.columns, fk.name); !ok)
+            return ok;
+        if (fk.refTable.trimmed().isEmpty())
+            return invalid(u"Foreign key “%1” needs the table it references."_s.arg(fk.name));
+        if (fk.refColumns.size() != fk.columns.size())
+            return invalid(
+                u"Foreign key “%1” needs as many referenced columns as columns."_s.arg(fk.name));
+    }
+    QSet<QString> checkNames;
+    for (const ConstraintDef &c : after.checks) {
+        if (Result<void> ok = named(c.name, checkNames, u"check"_s); !ok)
+            return ok;
+        if (c.expression.trimmed().isEmpty())
+            return invalid(u"Check “%1” needs an expression."_s.arg(c.name));
+    }
+    if (Result<void> ok = checkOrigins(change.before.indexes, change.indexOrigins,
+                                       after.indexes.size(), u"index"_s);
+        !ok)
+        return ok;
+    if (Result<void> ok = checkOrigins(change.before.uniques, change.uniqueOrigins,
+                                       after.uniques.size(), u"unique key"_s);
+        !ok)
+        return ok;
+    if (Result<void> ok = checkOrigins(change.before.foreignKeys, change.foreignKeyOrigins,
+                                       after.foreignKeys.size(), u"foreign key"_s);
+        !ok)
+        return ok;
+    return checkOrigins(change.before.checks, change.checkOrigins, after.checks.size(), u"check"_s);
+}
+
+bool TableObjectChanges::isEmpty() const
+{
+    return dropPrimary.isEmpty() && !addPrimary && renamePrimary.first.isEmpty()
+        && dropIndexes.isEmpty() && addIndexes.isEmpty() && renameIndexes.isEmpty()
+        && dropUniques.isEmpty() && addUniques.isEmpty() && renameUniques.isEmpty()
+        && dropForeignKeys.isEmpty() && addForeignKeys.isEmpty() && renameForeignKeys.isEmpty()
+        && dropChecks.isEmpty() && addChecks.isEmpty() && renameChecks.isEmpty();
+}
+
+namespace {
+
+// Pairs `after` items with the `before` item their origin names: unchanged, renamed, or
+// changed (dropped and added again); `before` items nothing names are dropped.
+template<typename T, typename Same>
+void diffItems(const QList<T> &before, const QList<T> &after, const QStringList &origins, Same same,
+               QList<T> &drop, QList<T> &add, QList<TableObjectChanges::Rename> &rename)
+{
+    QSet<QString> kept;
+    for (qsizetype i = 0; i < after.size(); ++i) {
+        const T &now = after.at(i);
+        const QString origin = origins.value(i);
+        const auto was = std::ranges::find(before, origin, &T::name);
+        if (origin.isEmpty() || was == before.end()) {
+            add << now;
+            continue;
+        }
+        kept.insert(origin);
+        if (!same(*was, now)) {
+            drop << *was;
+            add << now;
+        } else if (was->name != now.name) {
+            rename << TableObjectChanges::Rename{was->name, now.name};
+        }
+    }
+    for (const T &was : before) {
+        if (!kept.contains(was.name))
+            drop << was;
+    }
+}
+
+QString normalizedAction(const QString &action)
+{
+    const QString a = action.trimmed().toUpper();
+    return a.isEmpty() ? u"NO ACTION"_s : a;
+}
+
+} // namespace
+
+TableObjectChanges tableObjectChanges(const TableChange &change)
+{
+    const TableDef &before = change.before;
+    const TableDef &after = change.after;
+    // Column names of `before` as the change renames them.
+    QHash<QString, QString> renamed;
+    for (qsizetype i = 0; i < after.columns.size(); ++i) {
+        const QString origin = change.origins.value(i);
+        if (!origin.isEmpty())
+            renamed.insert(origin, after.columns.at(i).name);
+    }
+    const auto columns = [&renamed](const QStringList &list) {
+        QStringList out;
+        out.reserve(list.size());
+        for (const QString &c : list)
+            out << renamed.value(c, c);
+        return out;
+    };
+
+    TableObjectChanges out;
+    const QStringList primaryWas = columns(before.primaryKey);
+    if (primaryWas != after.primaryKey) {
+        out.dropPrimary = before.primaryKey.isEmpty()
+            ? QString()
+            : (before.primaryKeyName.isEmpty() ? u"PRIMARY"_s : before.primaryKeyName);
+        out.addPrimary = !after.primaryKey.isEmpty();
+    } else if (!after.primaryKey.isEmpty() && !after.primaryKeyName.isEmpty()
+               && after.primaryKeyName != before.primaryKeyName) {
+        out.renamePrimary = {before.primaryKeyName, after.primaryKeyName};
+    }
+
+    // Plain indexes only, with their origins.
+    QList<IndexDef> indexesBefore;
+    for (const IndexDef &i : before.indexes) {
+        if (!before.isConstraintIndex(i))
+            indexesBefore << i;
+    }
+    QList<IndexDef> indexesAfter;
+    QStringList indexOrigins;
+    for (qsizetype i = 0; i < after.indexes.size(); ++i) {
+        // An index that backed a key in `before` stays the key's, whatever it is called now.
+        const QString origin = change.indexOrigins.value(i);
+        const auto was = std::ranges::find(before.indexes, origin, &IndexDef::name);
+        const bool keyIndex
+            = !origin.isEmpty() && was != before.indexes.end() && before.isConstraintIndex(*was);
+        if (!keyIndex && !after.isConstraintIndex(after.indexes.at(i))) {
+            indexesAfter << after.indexes.at(i);
+            indexOrigins << change.indexOrigins.value(i);
+        }
+    }
+    diffItems(
+        indexesBefore, indexesAfter, indexOrigins,
+        [&](const IndexDef &was, const IndexDef &now) {
+            return columns(was.columns) == now.columns && was.unique == now.unique
+                && (now.method.isEmpty()
+                    || was.method.compare(now.method, Qt::CaseInsensitive) == 0)
+                && was.predicate.trimmed() == now.predicate.trimmed();
+        },
+        out.dropIndexes, out.addIndexes, out.renameIndexes);
+    diffItems(
+        before.uniques, after.uniques, change.uniqueOrigins,
+        [&](const ConstraintDef &was, const ConstraintDef &now) {
+            return columns(was.columns) == now.columns;
+        },
+        out.dropUniques, out.addUniques, out.renameUniques);
+    diffItems(
+        before.foreignKeys, after.foreignKeys, change.foreignKeyOrigins,
+        [&](const ForeignKeyDef &was, const ForeignKeyDef &now) {
+            const QString wasSchema = was.refSchema.isEmpty() ? before.schema : was.refSchema;
+            const QString nowSchema = now.refSchema.isEmpty() ? before.schema : now.refSchema;
+            return columns(was.columns) == now.columns && wasSchema == nowSchema
+                && was.refTable == now.refTable && was.refColumns == now.refColumns
+                && normalizedAction(was.onUpdate) == normalizedAction(now.onUpdate)
+                && normalizedAction(was.onDelete) == normalizedAction(now.onDelete);
+        },
+        out.dropForeignKeys, out.addForeignKeys, out.renameForeignKeys);
+    diffItems(
+        before.checks, after.checks, change.checkOrigins,
+        [](const ConstraintDef &was, const ConstraintDef &now) {
+            return was.expression.trimmed() == now.expression.trimmed();
+        },
+        out.dropChecks, out.addChecks, out.renameChecks);
+    return out;
 }
 
 Result<DdlPlan> SqlDialect::tableChanges(const TableChange &) const

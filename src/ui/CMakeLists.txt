@@ -19,6 +19,7 @@ qt_add_qml_module(owlsql_ui
         qml/Sidebar.qml
         qml/StatusBar.qml
         qml/StructureList.qml
+        qml/StructurePanel.qml
         qml/StructureTab.qml
         qml/TransactionDialog.qml
         qml/WelcomePage.qml
