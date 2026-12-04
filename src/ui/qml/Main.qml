@@ -236,9 +236,15 @@ ApplicationWindow {
             const loader = tabRepeater.itemAt(index) as Loader;
             const queryTab = loader ? loader.item : null;
             queryTab?.save();
-            if (!confirmed && (Buffers.load(tab.bufferId).content ?? "").trim() !== "") {
+            const staged = queryTab?.changeCount ?? 0;
+            if (!confirmed && ((Buffers.load(tab.bufferId).content ?? "").trim() !== "" || staged
+                               > 0)) {
                 closeQueryDialog.index = index;
-                closeQueryDialog.text = qsTr("Close “%1”? Its SQL is discarded.").arg(tab.title);
+                closeQueryDialog.text = staged > 0 ? qsTr(
+                                                         "Close “%1”? Its SQL and %n staged change(s) are discarded.",
+                                                         "", staged).arg(tab.title) : qsTr(
+                                                         "Close “%1”? Its SQL is discarded.").arg(
+                                                         tab.title);
                 closeQueryDialog.open();
                 return;
             }

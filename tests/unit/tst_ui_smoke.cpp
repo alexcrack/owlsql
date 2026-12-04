@@ -393,7 +393,10 @@ private slots:
         for (QQuickItem *up = grid; up && !preview; up = up->parentItem())
             preview = up->findChild<QObject *>(u"previewDialog"_s);
         QVERIFY(preview);
-        QVERIFY(QMetaObject::invokeMethod(preview, "show", Q_ARG(bool, false)));
+        QQuickItem *previewButton
+            = findItem(findItem(window->contentItem(), u"stagedBar"_s), u"previewChanges"_s);
+        QVERIFY(previewButton);
+        QVERIFY(QMetaObject::invokeMethod(previewButton, "clicked"));
         QTRY_VERIFY(preview->property("opened").toBool());
         QTRY_VERIFY(findItem(window->contentItem(), u"previewSql"_s));
         QVERIFY(findItem(window->contentItem(), u"previewSql"_s)

@@ -31,6 +31,7 @@ public:
     Result<QList<ObjectNode>> children(const ObjectPath &path) override;
     Result<TableDef> table(const ObjectPath &path) override;
     Result<QString> ddl(const ObjectPath &path) override;
+    Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
 
     // Forgets per-connection facts (the current database); called when the connection reopens.
     void reset()

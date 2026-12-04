@@ -380,6 +380,8 @@ Item {
             required property string display
             required property string typeName
             required property bool isPrimaryKey
+            // Query results (§5.1 rule 2): why this column can't be edited when others can.
+            required property string lockReason
             readonly property bool isFk: root.fkByColumn[column] === true
             readonly property var sortKey: root.sortOf(display)
 
@@ -428,10 +430,21 @@ Item {
                         color: Theme.color.accentText
                     }
 
+                    OwlIcon {
+                        objectName: "columnLock"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: headerCell.lockReason !== ""
+                        name: "lock"
+                        size: Theme.size.iconSmall
+                        color: Theme.color.textMuted
+                    }
+
                     Label {
-                        width: parent.width - (headerCell.isPrimaryKey ? Theme.size.iconSmall
-                                                                         + Theme.space.xxs : 0) - (
-                                   headerCell.isFk ? Theme.size.iconSmall + Theme.space.xxs : 0) - (
+                        readonly property int icons: (headerCell.isPrimaryKey ? 1 : 0) + (
+                                                         headerCell.isFk ? 1 : 0) + (
+                                                         headerCell.lockReason !== "" ? 1 : 0)
+
+                        width: parent.width - icons * (Theme.size.iconSmall + Theme.space.xxs) - (
                                    sortMark.visible ? sortMark.width + Theme.space.xxs : 0)
                         text: headerCell.display
                         font.weight: Font.DemiBold
@@ -473,9 +486,14 @@ Item {
 
             ToolTip.visible: headerHover.hovered
             ToolTip.delay: 700
-            ToolTip.text: headerCell.display + " " + headerCell.typeName + (root.browser ? "\n" + qsTr(
-                                                                                               "Click to sort, Shift+click to add a sort key") :
-                                                                                           "")
+            ToolTip.text: headerCell.display + " " + headerCell.typeName + (headerCell.lockReason
+                                                                            !== "" ? "\n" + qsTr(
+                                                                                         "Read-only: %1").arg(
+                                                                                         headerCell.lockReason) :
+                                                                                     "") + (root.browser
+                                                                                            ? "\n" + qsTr(
+                                                                                                  "Click to sort, Shift+click to add a sort key") :
+                                                                                              "")
 
             HoverHandler {
                 id: headerHover
@@ -1041,19 +1059,19 @@ Item {
         }
         MenuItem {
             text: qsTr("Insert Row")
-            visible: root.editable
+            visible: root.editable && root.model.canInsert
             height: visible ? implicitHeight : 0
             onTriggered: root.insertRow()
         }
         MenuItem {
             text: qsTr("Duplicate Rows")
-            visible: root.editable
+            visible: root.editable && root.model.canInsert
             height: visible ? implicitHeight : 0
             onTriggered: root.duplicateSelection()
         }
         MenuItem {
             text: qsTr("Delete Rows")
-            visible: root.editable
+            visible: root.editable && root.model.canDelete
             height: visible ? implicitHeight : 0
             onTriggered: root.deleteSelection()
         }

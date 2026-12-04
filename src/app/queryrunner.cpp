@@ -2,12 +2,19 @@
 #include "queryrunner.h"
 
 #include "appcontext.h"
+#include "owl/core/catalogcache.h"
+#include "owl/core/connectionworker.h"
 #include "owl/core/dialect.h"
+#include "resultediting.h"
 #include "session.h"
 #include "sessionmanager.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
+
+#include <algorithm>
+#include <array>
+#include <memory>
 
 using namespace Qt::StringLiterals;
 
@@ -183,7 +190,10 @@ void QueryRunner::clearEntries()
         if (e.model)
             e.model->deleteLater(); // QML may still show it until the next frame
     }
+    const bool hadChanges = changeCount() > 0;
     m_entries.clear();
+    if (hadChanges)
+        emit changesChanged();
 }
 
 QVariantList QueryRunner::placeholders(const QVariantList &statements) const
@@ -272,10 +282,15 @@ QVariantMap QueryRunner::review(const QVariantList &statements) const
 
 void QueryRunner::run(const QVariantList &statements)
 {
-    if (m_running || statements.isEmpty())
+    if (m_running || m_applying || statements.isEmpty())
         return;
     delete m_job; // a paused result's cursor
     clearEntries();
+    ++m_generation;
+    if (!m_applyError.isEmpty()) {
+        m_applyError.clear();
+        emit applyStateChanged();
+    }
     for (const QVariant &v : statements) {
         const QVariantMap m = v.toMap();
         Entry e;
@@ -332,6 +347,8 @@ void QueryRunner::runNext()
                     return;
                 e.model = new ResultModel(this);
                 e.model->reset(columns, {}, 1);
+                connect(e.model, &ResultModel::changesChanged, this, &QueryRunner::changesChanged);
+                prepareEditing(index);
             });
     connect(job, &QueryJob::rowsReady, this, [this, index](const RowBatch &batch) {
         Entry &e = m_entries[index];
@@ -430,6 +447,219 @@ void QueryRunner::release()
     delete m_job;
     if (Session *s = session())
         s->releaseTab(m_tabId);
+}
+
+QString QueryRunner::databaseName() const
+{
+    if (!m_database.isEmpty())
+        return m_database;
+    const Session *s = session();
+    return s ? s->info().params.database : QString();
+}
+
+void QueryRunner::prepareEditing(int index)
+{
+    Session *s = session();
+    ResultModel *model = resultModel(index);
+    if (!s || !s->driver() || !model || s->defaultExecOptions().readOnly)
+        return;
+    const QList<ColumnInfo> &columns = model->columnInfos();
+    const bool named
+        = std::ranges::any_of(columns, [](const ColumnInfo &c) { return !c.table.isEmpty(); });
+    const bool ids = std::ranges::any_of(
+        columns, [](const ColumnInfo &c) { return c.tableId != 0 && c.table.isEmpty(); });
+    if (!ids) {
+        if (named)
+            loadEditTables(index, columns);
+        return;
+    }
+    // The tab's connection may still be reading the rows: the names come over the database's
+    // shared one.
+    ConnectionWorker *worker = s->workerFor(databaseName());
+    if (!worker)
+        return;
+    QPointer<QueryRunner> self(this);
+    const quint64 generation = m_generation;
+    worker->runTask([self, worker, columns, index, generation](IConnection *c) {
+        QList<ColumnInfo> resolved = columns;
+        if (c)
+            (void)c->catalog().resolveColumnOrigins(resolved);
+        QMetaObject::invokeMethod(
+            worker,
+            [self, resolved, index, generation] {
+                if (self && self->m_generation == generation)
+                    self->loadEditTables(index, resolved);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void QueryRunner::loadEditTables(int index, const QList<ColumnInfo> &columns)
+{
+    Session *s = session();
+    ResultModel *model = resultModel(index);
+    if (!s || !s->driver() || !model)
+        return;
+    model->setColumnOrigins(columns);
+    // The base tables, as catalog paths: database (MySQL: the column's), schema, table.
+    const bool schemas = s->driver()->capabilities().has(Capability::Schemas);
+    auto tables = std::make_shared<QList<ResultEditing::BaseTable>>();
+    for (const ColumnInfo &c : columns) {
+        if (c.table.isEmpty() || std::ranges::any_of(*tables, [&c](const auto &t) {
+                return t.name == c.table && t.schema == c.schema;
+            }))
+            continue;
+        const QString database = schemas || c.schema.isEmpty() ? databaseName() : c.schema;
+        ObjectPath path = ObjectPath{}.child({.kind = kind::Database, .name = database, .oid = {}});
+        if (schemas)
+            path = path.child({.kind = kind::Schema, .name = c.schema, .oid = {}});
+        path = path.child({.kind = kind::Table,
+                           .name = c.table,
+                           .oid = c.tableId != 0 ? QString::number(c.tableId) : QString()});
+        tables->append({.schema = c.schema, .name = c.table, .path = path, .def = std::nullopt});
+    }
+    if (tables->isEmpty())
+        return;
+
+    // Each definition from the catalog (cached, or loaded); the plan once all are in.
+    auto remaining = std::make_shared<qsizetype>(tables->size());
+    QPointer<QueryRunner> self(this);
+    QPointer<ResultModel> target(model);
+    const quint64 generation = m_generation;
+    const auto done = [self, target, tables, remaining, columns, generation] {
+        if (--*remaining > 0 || !self || !target || self->m_generation != generation)
+            return;
+        const ResultEditing::Plan plan = ResultEditing::plan(columns, *tables);
+        target->setEditTables(plan.tables, plan.columns, plan.lockReasons);
+    };
+    for (qsizetype i = 0; i < tables->size(); ++i) {
+        const ObjectPath path = tables->at(i).path;
+        CatalogCache *cache = s->catalogFor(path.find(kind::Database));
+        if (!cache) {
+            done();
+            continue;
+        }
+        if (std::optional<TableDef> def = cache->table(path)) {
+            (*tables)[i].def = std::move(def);
+            done();
+            continue;
+        }
+        auto connections = std::make_shared<std::array<QMetaObject::Connection, 2>>();
+        const auto arrived = [tables, i, cache, connections, done](bool ok) {
+            QObject::disconnect(connections->at(0));
+            QObject::disconnect(connections->at(1));
+            if (ok)
+                (*tables)[i].def = cache->table(tables->at(i).path);
+            done();
+        };
+        connections->at(0) = connect(cache, &CatalogCache::loaded, this,
+                                     [path, arrived](CatalogCache::What what, const ObjectPath &p) {
+                                         if (what == CatalogCache::What::Table && p == path)
+                                             arrived(true);
+                                     });
+        connections->at(1) = connect(
+            cache, &CatalogCache::loadFailed, this,
+            [path, arrived](CatalogCache::What what, const ObjectPath &p, const DbError &) {
+                if (what == CatalogCache::What::Table && p == path)
+                    arrived(false);
+            });
+        cache->loadTable(path);
+    }
+}
+
+int QueryRunner::changeCount() const
+{
+    int n = 0;
+    for (const Entry &e : m_entries)
+        n += e.model ? e.model->changeCount() : 0;
+    return n;
+}
+
+QStringList QueryRunner::changeSql(int index) const
+{
+    const IDialect *dia = dialect();
+    const ResultModel *model = resultModel(index);
+    QStringList out;
+    if (!dia || !model)
+        return out;
+    for (const RowChange &change : model->changes({}))
+        out << dia->rowChangeSql(change);
+    return out;
+}
+
+void QueryRunner::apply(int index)
+{
+    Session *s = session();
+    ResultModel *model = resultModel(index);
+    ConnectionWorker *worker = s ? s->workerForTab(m_tabId, m_database) : nullptr;
+    if (m_applying || m_running || !model || !worker || !s->driver() || model->changeCount() == 0)
+        return;
+    const IDialect &dia = s->driver()->dialect();
+    QList<int> rows;
+    QStringList statements;
+    QList<bool> mustMatch;
+    for (const RowChange &change : model->changes({}, &rows)) {
+        statements << dia.rowChangeSql(change);
+        mustMatch << (change.kind != RowChange::Kind::Insert);
+    }
+    if (m_applyModel) {
+        for (const int row : std::as_const(m_applyRows))
+            m_applyModel->setRowError(row, {});
+    }
+    m_applyModel = model;
+    m_applyRows = rows;
+    m_applying = true;
+    m_applyError.clear();
+    emit applyStateChanged();
+
+    QPointer<QueryRunner> self(this);
+    const QString begin = dia.beginTransactionSql();
+    const ExecOptions options = s->defaultExecOptions();
+    worker->runTask([self, worker, statements, mustMatch, begin, options](IConnection *c) {
+        const ResultEditing::Outcome outcome
+            = ResultEditing::run(c, statements, mustMatch, begin, options);
+        QMetaObject::invokeMethod(
+            worker,
+            [self, outcome] {
+                if (self)
+                    self->applyFinished(outcome.failed, outcome.error);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void QueryRunner::applyFinished(int failedStatement, const QString &error)
+{
+    m_applying = false;
+    if (!error.isEmpty()) {
+        m_applyError = error;
+        if (m_applyModel && failedStatement >= 0 && failedStatement < m_applyRows.size())
+            m_applyModel->setRowError(m_applyRows.at(failedStatement), error);
+        emit applyStateChanged();
+        return;
+    }
+    const auto count = static_cast<int>(m_applyRows.size());
+    m_applyRows.clear();
+    int index = -1;
+    for (int i = 0; std::cmp_less(i, m_entries.size()); ++i) {
+        if (m_entries.at(i).model == m_applyModel)
+            index = i;
+    }
+    if (m_applyModel)
+        m_applyModel->acceptChanges();
+    emit applyStateChanged();
+    if (index >= 0)
+        emit applied(index, count);
+}
+
+void QueryRunner::discardChanges(int index)
+{
+    if (ResultModel *model = resultModel(index))
+        model->discardChanges();
+    if (!m_applyError.isEmpty()) {
+        m_applyError.clear();
+        emit applyStateChanged();
+    }
 }
 
 QString QueryRunner::formatAs(ResultModel *model, const QModelIndexList &indexes,

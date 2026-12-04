@@ -25,6 +25,7 @@ qt_add_qml_module(owlsql_app
         objecttree.h objecttree.cpp
         objecttreemodel.h objecttreemodel.cpp
         queryrunner.h queryrunner.cpp
+        resultediting.h resultediting.cpp
         resultmodel.h resultmodel.cpp
         secretstore.h secretstore.cpp
         session.h session.cpp

@@ -664,6 +664,12 @@ PgCursor::PgCursor(PgConnection &connection, PgResult first, int previewLimit, b
         c.precision = mods.precision;
         c.scale = mods.scale;
         c.length = mods.length;
+        // A plain column of a table (or view): its names come from the catalog when the result
+        // is made editable (ICatalog::resolveColumnOrigins).
+        if (const Oid table = PQftable(r, i); table != InvalidOid) {
+            c.tableId = table;
+            c.tableColumnId = qMax(0, PQftablecol(r, i));
+        }
         m_columns.append(c);
         m_types.append(typeOid);
     }

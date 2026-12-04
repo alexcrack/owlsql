@@ -47,7 +47,7 @@ Rectangle {
         if (root.changeCount === 0 || tableBrowser.applying)
             return;
         if (root.isProd)
-            previewDialog.show(true);
+            previewDialog.show(tableBrowser.changeSql(), true);
         else
             tableBrowser.apply();
     }
@@ -341,94 +341,15 @@ Rectangle {
         }
 
         // Staged changes (§5.3): nothing runs until Apply.
-        Rectangle {
-            objectName: "stagedBar"
+        StagedBar {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(stagedRow.implicitHeight, Theme.size.toolbar)
-            visible: root.changeCount > 0 || tableBrowser.applyError !== "" || root.notice !== ""
-            color: tableBrowser.applyError !== "" ? Theme.color.dangerSubtle :
-                                                    Theme.color.warningSubtle
-
-            RowLayout {
-                id: stagedRow
-
-                anchors.fill: parent
-                anchors.leftMargin: Theme.space.s
-                anchors.rightMargin: Theme.space.s
-                spacing: Theme.space.s
-
-                OwlIcon {
-                    name: tableBrowser.applyError !== "" ? "alert-circle" : "pencil"
-                    size: Theme.size.iconSmall
-                    color: tableBrowser.applyError !== "" ? Theme.color.danger : Theme.color.warning
-                }
-
-                Label {
-                    objectName: "stagedText"
-                    Layout.fillWidth: true
-                    text: {
-                        if (tableBrowser.applyError !== "")
-                            return qsTr("Apply failed: %1").arg(tableBrowser.applyError);
-                        const staged = root.changeCount > 0 ? qsTr("%n change(s) staged", "",
-                                                                   root.changeCount) : "";
-                        return [staged, root.notice].filter(t => t !== "").join(" · ");
-                    }
-                    color: tableBrowser.applyError !== "" ? Theme.color.danger :
-                                                            Theme.color.textPrimary
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 3
-                    elide: Text.ElideRight
-                }
-
-                BusyIndicator {
-                    visible: tableBrowser.applying
-                    running: visible
-                    Layout.preferredWidth: Theme.size.iconSmall
-                    Layout.preferredHeight: Theme.size.iconSmall
-                }
-
-                ToolButton {
-                    icon.name: "arrow-back-up"
-                    enabled: grid.model.canUndo && !tableBrowser.applying
-                    ToolTip.text: qsTr("Undo (Ctrl+Z)")
-                    onClicked: grid.model.undo()
-                }
-
-                ToolButton {
-                    icon.name: "arrow-forward-up"
-                    enabled: grid.model.canRedo && !tableBrowser.applying
-                    ToolTip.text: qsTr("Redo (Ctrl+Shift+Z)")
-                    onClicked: grid.model.redo()
-                }
-
-                Button {
-                    text: qsTr("Preview SQL")
-                    small: true
-                    variant: "ghost"
-                    enabled: root.changeCount > 0
-                    onClicked: previewDialog.show(false)
-                }
-
-                Button {
-                    objectName: "discardChanges"
-                    text: qsTr("Discard")
-                    small: true
-                    enabled: root.changeCount > 0 && !tableBrowser.applying
-                    onClicked: tableBrowser.discardChanges()
-                }
-
-                Button {
-                    objectName: "applyChanges"
-                    text: qsTr("Apply")
-                    small: true
-                    variant: "primary"
-                    enabled: root.changeCount > 0 && !tableBrowser.applying
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Run the changes in one transaction (Ctrl+S)")
-                    onClicked: root.requestApply()
-                }
-            }
+            model: tableBrowser.model
+            applying: tableBrowser.applying
+            applyError: tableBrowser.applyError
+            notice: root.notice
+            onApplyRequested: root.requestApply()
+            onDiscardRequested: tableBrowser.discardChanges()
+            onPreviewRequested: previewDialog.show(tableBrowser.changeSql(), false)
         }
 
         Item {
@@ -559,80 +480,15 @@ Rectangle {
 
     // The statements Apply runs, as they run (literals inlined). On production Apply goes
     // through here.
-    Dialog {
+    ChangesPreview {
         id: previewDialog
 
-        property bool confirming: false
-        property var statements: []
-
-        function show(confirming: bool) {
-            previewDialog.confirming = confirming;
-            previewDialog.statements = tableBrowser.changeSql();
-            open();
-        }
-
-        objectName: "previewDialog"
-        title: confirming ? qsTr("Apply on production?") : qsTr("Pending Changes")
-        modal: true
+        sessionName: Sessions.info(root.sessionId).name ?? ""
+        applying: tableBrowser.applying
         width: Math.min(720, root.width - 2 * Theme.space.xl)
         height: Math.min(520, root.height - 2 * Theme.space.xl)
         anchors.centerIn: parent
         onAccepted: tableBrowser.apply()
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: Theme.space.s
-
-            Label {
-                Layout.fillWidth: true
-                visible: previewDialog.confirming
-                wrapMode: Text.Wrap
-                text: qsTr(
-                          "“%1” is a production session. These statements run in one transaction:").arg(
-                          Sessions.info(root.sessionId).name ?? "")
-            }
-
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                TextArea {
-                    id: previewSql
-
-                    objectName: "previewSql"
-                    readOnly: true
-                    selectByMouse: true
-                    font: Theme.font.code
-                    wrapMode: TextEdit.Wrap
-                    text: previewDialog.statements.join(";\n") + (previewDialog.statements.length
-                                                                  > 0 ? ";" : "")
-                }
-            }
-        }
-
-        footer: DialogButtonBox {
-            Button {
-                text: qsTr("Copy")
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: {
-                    previewSql.selectAll();
-                    previewSql.copy();
-                    previewSql.deselect();
-                }
-            }
-
-            Button {
-                text: qsTr("Close")
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-
-            Button {
-                text: qsTr("Apply")
-                variant: previewDialog.confirming ? "danger" : "primary"
-                enabled: previewDialog.statements.length > 0 && !tableBrowser.applying
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            }
-        }
     }
 
     // Leaving the page with staged changes.

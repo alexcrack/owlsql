@@ -5,6 +5,7 @@
 #include "owl/core/catalogcache.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/dialect.h"
+#include "resultediting.h"
 #include "resultmodel.h"
 #include "session.h"
 #include "sessionmanager.h"
@@ -173,34 +174,12 @@ void TableBrowser::withTableDef()
     const auto apply = [this, s](const std::optional<TableDef> &def) {
         m_haveDef = true;
         m_primaryKey = def ? def->primaryKey : QStringList();
-        // The row key for editing (decision 101): the primary key, else a unique key whose
-        // columns are all NOT NULL; never ctid / rowid / all columns.
-        m_rowKey = m_primaryKey;
+        m_rowKey = def ? ResultEditing::rowKeyOf(*def) : QStringList();
         m_editColumns.clear();
         m_foreignKeys = def ? def->foreignKeys : QList<ForeignKeyDef>();
         if (def) {
-            const auto usable = [&def](const QStringList &columns) {
-                return !columns.isEmpty() && std::ranges::all_of(columns, [&](const QString &c) {
-                    const ColumnDef *col = def->column(c);
-                    return col && !col->nullable;
-                });
-            };
-            for (const ConstraintDef &u : def->uniques) {
-                if (m_rowKey.isEmpty() && usable(u.columns))
-                    m_rowKey = u.columns;
-            }
-            for (const IndexDef &i : def->indexes) {
-                if (m_rowKey.isEmpty() && i.unique && i.predicate.isEmpty() && usable(i.columns))
-                    m_rowKey = i.columns;
-            }
-            for (const ColumnDef &c : def->columns) {
-                m_editColumns.insert(c.name,
-                                     {.readOnly = !c.generatedExpr.isEmpty(),
-                                      .noCopy = c.autoIncrement,
-                                      .notNull = !c.nullable,
-                                      .choices = c.enumValues,
-                                      .multiple = c.isSet});
-            }
+            for (const ColumnDef &c : def->columns)
+                m_editColumns.insert(c.name, ResultEditing::editColumnOf(c));
             for (const ForeignKeyDef &fk : def->foreignKeys) {
                 if (fk.columns.size() == 1 && fk.refColumns.size() == 1
                     && m_editColumns.contains(fk.columns.first()))
@@ -839,51 +818,13 @@ void TableBrowser::apply()
     const QString begin = dia.beginTransactionSql();
     const ExecOptions options = s->defaultExecOptions();
     worker->runTask([self, worker, statements, mustMatch, begin, options](IConnection *c) {
-        int failed = -1;
-        QString error;
-        const auto run = [&](const QString &sql, StatementOrigin origin,
-                             qint64 *affected) -> std::optional<DbError> {
-            Result<std::unique_ptr<IResultCursor>> r
-                = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
-            if (!r)
-                return r.error();
-            if (affected)
-                *affected = (*r)->affectedRows();
-            (*r)->close();
-            return std::nullopt;
-        };
-        if (!c) {
-            error = tr("Not connected");
-        } else {
-            // Inside a transaction the user opened, nothing is committed for them.
-            const bool own = c->txState() == TxState::Idle;
-            if (own) {
-                if (const auto e = run(begin, StatementOrigin::Internal, nullptr))
-                    error = e->message;
-            }
-            for (int i = 0; error.isEmpty() && i < statements.size(); ++i) {
-                qint64 affected = -1;
-                if (const auto e = run(statements.at(i), StatementOrigin::User, &affected)) {
-                    failed = i;
-                    error = e->message;
-                } else if (mustMatch.at(i) && affected == 0) {
-                    failed = i;
-                    error = tr("No row matched: it was changed or deleted since it was loaded.");
-                }
-            }
-            if (own) {
-                if (!error.isEmpty())
-                    run(QStringLiteral("ROLLBACK"), StatementOrigin::Internal, nullptr);
-                else if (const auto e
-                         = run(QStringLiteral("COMMIT"), StatementOrigin::Internal, nullptr))
-                    error = e->message;
-            }
-        }
+        const ResultEditing::Outcome outcome
+            = ResultEditing::run(c, statements, mustMatch, begin, options);
         QMetaObject::invokeMethod(
             worker,
-            [self, failed, error] {
+            [self, outcome] {
                 if (self)
-                    self->applyFinished(failed, error);
+                    self->applyFinished(outcome.failed, outcome.error);
             },
             Qt::QueuedConnection);
     });

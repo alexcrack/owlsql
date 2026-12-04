@@ -406,6 +406,40 @@ Result<QList<ObjectNode>> PgCatalog::relationGroup(const ObjectPath &path, const
     return fail(badPath(path));
 }
 
+Result<void> PgCatalog::resolveColumnOrigins(QList<ColumnInfo> &columns)
+{
+    QStringList oids;
+    for (const ColumnInfo &c : std::as_const(columns)) {
+        if (c.tableId != 0 && c.tableColumnId > 0 && c.table.isEmpty()
+            && !oids.contains(QString::number(c.tableId)))
+            oids << QString::number(c.tableId);
+    }
+    if (oids.isEmpty())
+        return {};
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT a.attrelid::bigint, a.attnum, n.nspname, c.relname, "
+                                     "a.attname FROM pg_catalog.pg_attribute a "
+                                     "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                     "WHERE a.attrelid = ANY($1::oid[]) AND a.attnum > 0 "
+                                     "AND NOT a.attisdropped"),
+                      {Value::text(u'{' + oids.join(u',') + u'}')});
+    if (!rows)
+        return fail(rows.error());
+    for (const Row &r : *rows) {
+        const qint64 table = integer(r.at(0));
+        const qint64 number = integer(r.at(1));
+        for (ColumnInfo &c : columns) {
+            if (qint64{c.tableId} == table && c.tableColumnId == number && c.table.isEmpty()) {
+                c.schema = text(r.at(2));
+                c.table = text(r.at(3));
+                c.tableColumn = text(r.at(4));
+            }
+        }
+    }
+    return {};
+}
+
 Result<QString> PgCatalog::relationOid(const ObjectPath &path)
 {
     for (qsizetype i = path.parts.size() - 1; i >= 0; --i) {
