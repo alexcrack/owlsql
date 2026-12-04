@@ -32,8 +32,9 @@ namespace owl {
 // 5: IDialect::qualifiedName() / browseQuery() / countQuery(),
 // 6: IDialect::rowChangeSql() / beginTransactionSql(),
 // 7: ColumnDef::enumValues / isSet,
-// 8: ColumnInfo::tableId / tableColumnId, ICatalog::resolveColumnOrigins()
-inline constexpr int coreApiVersion = 8;
+// 8: ColumnInfo::tableId / tableColumnId, ICatalog::resolveColumnOrigins(),
+// 9: IConnection::isAutocommit(), IDialect::runsInTransaction()
+inline constexpr int coreApiVersion = 9;
 
 struct SslOptions
 {
@@ -185,7 +186,12 @@ public:
         m_observer = std::move(observer);
     }
 
+    // Manual transactions (decision 014): off = statements stay in a transaction until COMMIT /
+    // ROLLBACK. MySQL switches the server's autocommit; PostgreSQL and SQLite open one with an
+    // implicit BEGIN before a statement that runs outside one (IDialect::runsInTransaction()).
+    // Applies to this connection only (a new one starts with auto-commit on).
     virtual Result<void> setAutocommit(bool on) = 0;
+    virtual bool isAutocommit() const = 0;
     virtual TxState txState() const = 0;
 
     // Notices/warnings produced since the last call.

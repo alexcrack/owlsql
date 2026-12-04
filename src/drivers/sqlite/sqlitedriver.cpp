@@ -3,6 +3,7 @@
 
 #include "owl/core/formbuilder.h"
 #include "sqlitecatalog.h"
+#include "sqlitedialect.h"
 
 #include <QDir>
 #include <QMutex>
@@ -280,6 +281,16 @@ public:
         sqlite3 *conn = db();
         if (!conn)
             return fail(DbError::Category::Connection, QStringLiteral("Not connected"));
+        // Manual transactions: open one first.
+        if (!m_autocommit && txState() == TxState::Idle
+            && m_dialect.runsInTransaction(statement.sql)) {
+            Result<std::unique_ptr<IResultCursor>> begin = execute(
+                {.sql = QStringLiteral("BEGIN"), .params = {}, .origin = StatementOrigin::Internal},
+                options);
+            if (!begin)
+                return fail(begin.error());
+            (*begin)->close();
+        }
 
         const QByteArray sql = statement.sql.toUtf8();
         sqlite3_stmt *stmt = nullptr;
@@ -337,11 +348,11 @@ public:
 
     Result<void> setAutocommit(bool on) override
     {
-        if (on)
-            return {};
-        return fail(DbError::Category::Unsupported,
-                    QStringLiteral("Manual transaction mode arrives with transactions (M2)"));
+        m_autocommit = on; // an open transaction stays open until COMMIT / ROLLBACK
+        return {};
     }
+
+    bool isAutocommit() const override { return m_autocommit; }
 
     TxState txState() const override
     {
@@ -423,6 +434,8 @@ private:
 
     std::shared_ptr<Handle> m_handle = std::make_shared<Handle>();
     SqliteCatalog m_catalog{*this};
+    SqliteDialect m_dialect;
+    bool m_autocommit = true;
 };
 
 } // namespace

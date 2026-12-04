@@ -97,6 +97,10 @@ public:
     virtual QString beginTransactionSql() const = 0;
     virtual QList<StatementSpan> split(QStringView script) const = 0;
     virtual StatementClass classify(QStringView statement) const = 0;
+    // With auto-commit off, whether a statement run outside a transaction first opens one
+    // (an implicit BEGIN, as psql does): not transaction control itself, nor what the engine
+    // refuses inside a transaction (VACUUM, CREATE DATABASE…), nor an empty statement.
+    virtual bool runsInTransaction(QStringView statement) const = 0;
     virtual QList<Placeholder> placeholders(QStringView statement) const = 0;
     virtual QList<SqlToken> tokenize(QStringView sql) const = 0;
 };
@@ -118,12 +122,16 @@ public:
     QString beginTransactionSql() const override;
     QList<StatementSpan> split(QStringView script) const override;
     StatementClass classify(QStringView statement) const override;
+    bool runsInTransaction(QStringView statement) const override;
     QList<Placeholder> placeholders(QStringView statement) const override;
     QList<SqlToken> tokenize(QStringView sql) const override;
 
 protected:
     // Whether qualifiedName() includes a path part of this kind (database, schema).
     virtual bool qualifiesWith(QStringView kind) const;
+    // Whether a statement starting with these words (upper or lower case) may run inside a
+    // transaction; true by default.
+    virtual bool allowedInTransaction(const QList<QStringView> &leadingWords) const;
     // Statements whose body contains ';' inside BEGIN…END (triggers, BEGIN ATOMIC functions).
     virtual bool opensCompoundBody(const QList<QStringView> &leadingWords) const;
     virtual QString quoteBytes(const QByteArray &bytes) const; // X'hex' by default

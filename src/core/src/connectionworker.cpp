@@ -2,9 +2,11 @@
 #include "owl/core/connectionworker.h"
 
 #include <QMutexLocker>
+#include <QSet>
 #include <QThread>
 
 #include <deque>
+#include <utility>
 
 namespace owl {
 
@@ -23,8 +25,13 @@ public:
         : m_owner(owner)
     { }
 
+    // User statements finished since the last call (transaction counting).
+    int takeUserStatements() { return std::exchange(m_userFinished, 0); }
+
     void statementStarted(quint64 id, const Statement &statement) override
     {
+        if (statement.origin == StatementOrigin::User)
+            m_user.insert(id);
         QMetaObject::invokeMethod(
             m_owner,
             [o = m_owner, id, at = QDateTime::currentDateTime(), statement] {
@@ -36,6 +43,8 @@ public:
     void statementFinished(quint64 id, qint64 durationMs, qint64 rows, qint64 affected,
                            const DbError *error) override
     {
+        if (m_user.remove(id))
+            ++m_userFinished;
         std::optional<DbError> e;
         if (error)
             e = *error;
@@ -49,6 +58,8 @@ public:
 
 private:
     ConnectionWorker *m_owner;
+    QSet<quint64> m_user; // user statements running (worker thread only)
+    int m_userFinished = 0;
 };
 
 // Runs on the worker thread. Talks back to the main thread only through queued calls on
@@ -65,10 +76,13 @@ public:
     {
         closeAll(/*reportClosed=*/false);
         m_connection = m_driver->createConnection();
-        m_connection->setObserver(std::make_shared<Observer>(m_owner));
+        m_observer = std::make_shared<Observer>(m_owner);
+        m_connection->setObserver(m_observer);
         Result<void> result = m_connection->open(params);
         for (qsizetype i = 0; result && i < startupStatements.size(); ++i)
             result = runStartup(startupStatements.at(i));
+        if (result && !m_autocommit)
+            result = m_connection->setAutocommit(false);
         if (!result) {
             m_connection->close();
             m_connection.reset();
@@ -80,7 +94,11 @@ public:
             m_owner->m_cancelHandle = m_connection->cancelHandle();
         }
         toMain([o = m_owner, info = m_connection->serverInfo()] { o->onOpened(info); });
+        reportTransaction();
     }
+
+    // For the next connection; the open one gets it as a queued task (ConnectionWorker).
+    void setAutocommitFlag(bool on) { m_autocommit = on; }
 
     void close() { closeAll(/*reportClosed=*/true); }
 
@@ -152,6 +170,7 @@ private:
             if (job->task) {
                 const bool open = m_connection && m_connection->isOpen();
                 job->task(open ? m_connection.get() : nullptr);
+                reportTransaction();
                 continue;
             }
             run(std::move(job));
@@ -247,6 +266,7 @@ private:
 
     void pause()
     {
+        reportTransaction();
         m_paused = true;
         m_owner->m_runningJob = 0;
         toMain([o = m_owner, id = m_current->id] { o->jobPaused(id); });
@@ -285,6 +305,7 @@ private:
         m_current.reset();
         m_paused = false;
         m_owner->m_runningJob = 0;
+        reportTransaction();
 
         if (cancelled) {
             toMain([o = m_owner, id] { o->jobCancelled(id); });
@@ -310,11 +331,26 @@ private:
             m_owner->m_cancelHandle.reset();
         }
         if (m_connection) {
-            m_connection->close();
+            m_connection->close(); // the server rolls back what was left open
             m_connection.reset();
         }
+        reportTransaction();
         if (reportClosed)
             toMain([o = m_owner] { o->onClosed(); });
+    }
+
+    // After every job, task, open and close: the connection's transaction, if it changed.
+    void reportTransaction()
+    {
+        const TxState state
+            = m_connection && m_connection->isOpen() ? m_connection->txState() : TxState::Idle;
+        const int finished = m_observer ? m_observer->takeUserStatements() : 0;
+        m_txStatements = state == TxState::Idle ? 0 : m_txStatements + finished;
+        if (state == m_reportedState && m_txStatements == m_reportedStatements)
+            return;
+        m_reportedState = state;
+        m_reportedStatements = m_txStatements;
+        toMain([o = m_owner, state, n = m_txStatements] { o->onTransaction(state, n); });
     }
 
 public:
@@ -341,6 +377,11 @@ private:
     ConnectionWorker *m_owner;
     IDriver *m_driver;
     std::unique_ptr<IConnection> m_connection;
+    std::shared_ptr<Observer> m_observer;
+    bool m_autocommit = true;
+    int m_txStatements = 0;
+    TxState m_reportedState = TxState::Idle;
+    int m_reportedStatements = 0;
     std::deque<std::shared_ptr<detail::JobShared>> m_queue;
     std::shared_ptr<detail::JobShared> m_current;
     std::unique_ptr<IResultCursor> m_cursor;
@@ -393,6 +434,33 @@ void ConnectionWorker::open(const ConnectionParams &params, const QStringList &s
 {
     setState(State::Connecting);
     post([ex = m_executor, params, startupStatements] { ex->open(params, startupStatements); });
+}
+
+void ConnectionWorker::setAutocommit(bool on)
+{
+    if (on == m_autocommit)
+        return;
+    m_autocommit = on;
+    post([ex = m_executor, on] { ex->setAutocommitFlag(on); });
+    // In queue order, after a paused result is closed (like any statement).
+    // A queued call to a deleted worker is dropped, as for the executor's other reports.
+    runTask([owner = this, on](IConnection *c) {
+        if (!c)
+            return; // applied when it opens
+        if (Result<void> r = c->setAutocommit(on); !r) {
+            QMetaObject::invokeMethod(
+                owner, [owner, e = r.error().message] { emit owner->autocommitFailed(e); },
+                Qt::QueuedConnection);
+        }
+    });
+    emit transactionChanged();
+}
+
+void ConnectionWorker::onTransaction(TxState state, int statements)
+{
+    m_txState = state;
+    m_txStatements = statements;
+    emit transactionChanged();
 }
 
 void ConnectionWorker::runTask(std::function<void(IConnection *)> task)

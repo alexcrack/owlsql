@@ -147,13 +147,21 @@ ResultEditing::Outcome ResultEditing::run(IConnection *connection, const QString
         out.error = tr("Not connected");
         return out;
     }
-    // Inside a transaction the user opened, nothing is committed for them.
-    const bool own = connection->txState() == TxState::Idle;
-    if (own) {
-        if (const auto e = exec(beginSql, StatementOrigin::Internal, nullptr)) {
-            out.error = e->message;
-            return out;
-        }
+    // Auto-commit: our own transaction. Manual mode: the changes open the user's transaction
+    // and stay in it, uncommitted (rolled back whole when they fail). Inside a transaction the
+    // user already has: a savepoint, so a failure undoes only these statements.
+    const bool idle = connection->txState() == TxState::Idle;
+    const bool own = idle && connection->isAutocommit();
+    const bool savepoint = !idle;
+    const QString savepointName = u"owl_apply"_s;
+    const auto begin = [&]() -> std::optional<DbError> {
+        if (idle)
+            return exec(beginSql, StatementOrigin::Internal, nullptr);
+        return exec(u"SAVEPOINT "_s + savepointName, StatementOrigin::Internal, nullptr);
+    };
+    if (const auto e = begin()) {
+        out.error = e->message;
+        return out;
     }
     for (int i = 0; out.error.isEmpty() && i < statements.size(); ++i) {
         qint64 affected = -1;
@@ -165,10 +173,19 @@ ResultEditing::Outcome ResultEditing::run(IConnection *connection, const QString
             out.error = tr("No row matched: it was changed or deleted since it was loaded.");
         }
     }
-    if (own) {
-        if (!out.error.isEmpty())
+    if (!out.error.isEmpty()) {
+        if (savepoint) {
+            exec(u"ROLLBACK TO SAVEPOINT "_s + savepointName, StatementOrigin::Internal, nullptr);
+            exec(u"RELEASE SAVEPOINT "_s + savepointName, StatementOrigin::Internal, nullptr);
+        } else {
             exec(u"ROLLBACK"_s, StatementOrigin::Internal, nullptr);
-        else if (const auto e = exec(u"COMMIT"_s, StatementOrigin::Internal, nullptr))
+        }
+    } else if (savepoint) {
+        if (const auto e
+            = exec(u"RELEASE SAVEPOINT "_s + savepointName, StatementOrigin::Internal, nullptr))
+            out.error = e->message;
+    } else if (own) {
+        if (const auto e = exec(u"COMMIT"_s, StatementOrigin::Internal, nullptr))
             out.error = e->message;
     }
     return out;

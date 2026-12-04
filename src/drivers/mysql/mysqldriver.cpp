@@ -483,6 +483,7 @@ public:
     Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
                                                      const ExecOptions &options) override;
     Result<void> setAutocommit(bool on) override;
+    bool isAutocommit() const override { return m_autocommit; }
     TxState txState() const override;
     QList<ServerMessage> takeMessages() override { return std::exchange(m_messages, {}); }
     ICatalog &catalog() override { return m_catalog; }
@@ -511,6 +512,7 @@ private:
     MySqlCatalog m_catalog{*this};
     bool m_busy = false;
     bool m_readOnly = false;
+    bool m_autocommit = true;
 };
 
 // --- MySqlConnection ----------------------------------------------------------------------------
@@ -575,12 +577,19 @@ TxState MySqlConnection::txState() const
     return inTransaction() ? TxState::InTransaction : TxState::Idle;
 }
 
+// The server's own switch: with it off every statement joins the open transaction (DDL still
+// commits implicitly). Turning it on commits an open one, so callers end that first.
 Result<void> MySqlConnection::setAutocommit(bool on)
 {
-    if (on)
-        return {};
-    return fail(DbError::Category::Unsupported,
-                QStringLiteral("Manual transaction mode arrives with transactions (M2)"));
+    if (!m_mysql)
+        return fail(DbError::Category::Connection, QStringLiteral("Not connected"));
+    if (m_busy)
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Another result is still being read on this connection"));
+    if (Result<void> r = run(on ? "SET autocommit = 1" : "SET autocommit = 0"); !r)
+        return r;
+    m_autocommit = on;
+    return {};
 }
 
 Result<void> MySqlConnection::run(const char *sql)

@@ -298,6 +298,37 @@ private slots:
         QCOMPARE(one.results().at(1).toMap().value(u"state"_s).toString(), u"skipped"_s);
     }
 
+    // Manual commit (decision 211): the tab's transaction stays open; disconnecting asks first.
+    void manualCommitGuardsClose()
+    {
+        QueryRunner runner(m_manager.get());
+        runner.setSessionId(m_sessionId);
+        runner.setTabId(u"tab-tx"_s);
+        QVERIFY(runAndWait(runner, statements({u"CREATE TABLE IF NOT EXISTS tx (x INTEGER)"_s})));
+        QCOMPARE(runner.txState(), u"idle"_s);
+        runner.setAutocommit(false);
+        QVERIFY(!runner.autocommit());
+        QVERIFY(runAndWait(runner, statements({u"INSERT INTO tx VALUES (1)"_s})));
+        QTRY_COMPARE(runner.txState(), u"open"_s);
+        QCOMPARE(runner.txStatements(), 1);
+        QVERIFY(runner.txActivity().isValid());
+        QCOMPARE(m_manager->openTransactions(m_sessionId), 1);
+        QCOMPARE(m_manager->openTransactions(), 1);
+
+        QSignalSpy ask(m_manager.get(), &SessionManager::closeConfirmationNeeded);
+        m_manager->requestClose(m_sessionId);
+        QCOMPARE(ask.size(), 1);
+        QCOMPARE(ask.at(0).at(1).toInt(), 1);
+        QCOMPARE(m_manager->state(m_sessionId), u"connected"_s);
+
+        runner.rollback();
+        QTRY_COMPARE(runner.txState(), u"idle"_s);
+        QCOMPARE(m_manager->openTransactions(m_sessionId), 0);
+        m_manager->requestClose(m_sessionId);
+        QCOMPARE(ask.size(), 1);
+        QCOMPARE(m_manager->state(m_sessionId), u""_s);
+    }
+
     // Rows past the session's fetch size stay on the server until fetchMore().
     void fetchMore()
     {

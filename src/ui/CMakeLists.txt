@@ -18,6 +18,7 @@ qt_add_qml_module(owlsql_ui
         qml/LogView.qml
         qml/Sidebar.qml
         qml/StatusBar.qml
+        qml/TransactionDialog.qml
         qml/WelcomePage.qml
         qml/WorkspaceTabBar.qml
         qml/ConfirmDialog.qml

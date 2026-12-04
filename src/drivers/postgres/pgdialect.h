@@ -20,6 +20,9 @@ protected:
     bool
     qualifiesWith(QStringView kind) const override; // schemas only: a connection is one database
     bool opensCompoundBody(const QList<QStringView> &leadingWords) const override;
+    // Not VACUUM, CREATE / DROP DATABASE or TABLESPACE, ALTER SYSTEM, … CONCURRENTLY, REINDEX
+    // DATABASE / SYSTEM, DISCARD ALL (the server refuses them inside a transaction).
+    bool allowedInTransaction(const QList<QStringView> &leadingWords) const override;
     QString quoteBytes(const QByteArray &bytes) const override;
 };
 

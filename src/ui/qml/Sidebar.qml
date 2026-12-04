@@ -253,7 +253,7 @@ Rectangle {
             text: contextMenu.isOpen ? qsTr("Disconnect") : qsTr("Connect")
             onTriggered: {
                 if (contextMenu.isOpen) {
-                    Sessions.close(contextMenu.sessionId);
+                    Sessions.requestClose(contextMenu.sessionId);
                 } else {
                     const row = tree.rowAtIndex(contextMenu.index);
                     if (row >= 0 && !tree.isExpanded(row))

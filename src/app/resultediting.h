@@ -44,8 +44,10 @@ public:
     static Plan plan(const QList<ColumnInfo> &columns, const QList<BaseTable> &tables);
 
     // Runs the statements in one transaction on a worker thread (decision 102): its own BEGIN /
-    // COMMIT, or none inside one the user opened. An UPDATE / DELETE that matches no row fails
-    // (`mustMatch`). The first error rolls back. `failed`: the failing statement, -1 for none.
+    // COMMIT with auto-commit on; with it off they open the user's transaction and stay
+    // uncommitted; inside a transaction already open, a savepoint. An UPDATE / DELETE that
+    // matches no row fails (`mustMatch`). The first error rolls back what they did. `failed`:
+    // the failing statement, -1 for none.
     struct Outcome
     {
         int failed = -1;

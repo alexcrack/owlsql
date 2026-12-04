@@ -473,6 +473,24 @@ StatementClass SqlDialect::classify(QStringView statement) const
     return classifyFrom(statement, significant(statement, tokens), 0);
 }
 
+bool SqlDialect::runsInTransaction(QStringView statement) const
+{
+    const QList<SqlToken> tokens = tokenize(statement);
+    QList<QStringView> words;
+    for (const SqlToken &t : tokens) {
+        if (t.type == SqlToken::Type::Word && words.size() < 4)
+            words << t.text(statement);
+    }
+    return !words.isEmpty() && classify(statement) != StatementClass::Tx
+        && allowedInTransaction(words);
+}
+
+bool SqlDialect::allowedInTransaction(const QList<QStringView> &leadingWords) const
+{
+    (void)leadingWords;
+    return true;
+}
+
 QList<Placeholder> SqlDialect::placeholders(QStringView statement) const
 {
     QList<Placeholder> out;

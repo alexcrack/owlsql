@@ -109,6 +109,11 @@ public:
     Q_INVOKABLE void providePassword(const QString &sessionId, const QString &password,
                                      bool remember) const;
     Q_INVOKABLE void close(const QString &sessionId);
+    // Disconnect from the UI: straight away, or closeConfirmationNeeded when transactions are
+    // open (disconnecting rolls them back); the dialog then calls close().
+    Q_INVOKABLE void requestClose(const QString &sessionId);
+    // Open transactions in a session, or in all open sessions ("": quitting).
+    Q_INVOKABLE int openTransactions(const QString &sessionId = {}) const;
     // "" (closed) | "connecting" | "needsPassword" | "connected" | "failed"
     Q_INVOKABLE QString state(const QString &sessionId) const;
     // { id, name, level, tag, state, error, product, version, driverName } — empty when unknown.
@@ -127,6 +132,7 @@ signals:
     void openSessionsChanged();
     void activeSessionChanged();
     void currentDatabaseChanged(const QString &sessionId, const QString &database);
+    void closeConfirmationNeeded(const QString &sessionId, int transactions);
     void sessionStateChanged(const QString &sessionId);
     void passwordRequested(const QString &sessionId, const QString &name);
     void sessionFailed(const QString &sessionId, const QString &message);

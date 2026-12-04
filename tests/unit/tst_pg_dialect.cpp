@@ -162,6 +162,33 @@ private slots:
         QCOMPARE(m_dialect.classify(sql), expected);
     }
 
+    // Manual commit opens a transaction before a statement, except where it can't run in one.
+    void runsInTransaction_data()
+    {
+        QTest::addColumn<QString>("sql");
+        QTest::addColumn<bool>("expected");
+        QTest::newRow("select") << u"SELECT 1"_s << true;
+        QTest::newRow("update") << u"update t set x = 1"_s << true;
+        QTest::newRow("ddl") << u"CREATE TABLE t (x int)"_s << true;
+        QTest::newRow("begin") << u"BEGIN"_s << false;
+        QTest::newRow("commit") << u"commit"_s << false;
+        QTest::newRow("empty") << u"  -- nothing"_s << false;
+        QTest::newRow("vacuum") << u"VACUUM t"_s << false;
+        QTest::newRow("index concurrently") << u"CREATE INDEX CONCURRENTLY i ON t (x)"_s << false;
+        QTest::newRow("create database") << u"CREATE DATABASE d"_s << false;
+        QTest::newRow("drop tablespace") << u"DROP TABLESPACE s"_s << false;
+        QTest::newRow("alter system") << u"ALTER SYSTEM SET work_mem = '4MB'"_s << false;
+        QTest::newRow("reindex database") << u"REINDEX DATABASE d"_s << false;
+        QTest::newRow("reindex table") << u"REINDEX TABLE t"_s << true;
+    }
+
+    void runsInTransaction()
+    {
+        QFETCH(QString, sql);
+        QFETCH(bool, expected);
+        QCOMPARE(m_dialect.runsInTransaction(sql), expected);
+    }
+
     void placeholders()
     {
         const QString sql

@@ -227,6 +227,7 @@ public:
     }
 
     Result<void> setAutocommit(bool) override { return {}; }
+    bool isAutocommit() const override { return true; }
     TxState txState() const override { return TxState::Idle; }
     QList<ServerMessage> takeMessages() override { return std::exchange(m_messages, {}); }
 

@@ -500,6 +500,40 @@ class TestSessionServers : public QObject
             QCOMPARE(rowsOf(*check, u"SELECT parent_id FROM child_t WHERE id = 1"_s),
                      QStringList{u"3"_s});
             QCOMPARE(rowsOf(*check, u"SELECT count(*) FROM tree_t"_s), QStringList{u"2"_s});
+
+            // Manual commit (decision 211): statements open a transaction that waits for Commit;
+            // Apply inside it uses a savepoint and leaves its changes uncommitted.
+            const QStringList before = rowsOf(*check, u"SELECT name FROM parent_t WHERE id = 1"_s);
+            runner.setAutocommit(false);
+            for (const bool commit : {false, true}) {
+                finished.clear();
+                runner.run(
+                    {QVariantMap{{u"sql"_s, u"UPDATE parent_t SET name = name WHERE id = 1"_s},
+                                 {u"start"_s, 0}},
+                     QVariantMap{{u"sql"_s, u"SELECT id, name FROM parent_t ORDER BY id"_s},
+                                 {u"start"_s, 50}}});
+                QVERIFY(finished.wait(15000));
+                QVERIFY(
+                    QTest::qWaitFor([&runner] { return runner.txState() == u"open"_s; }, 15000));
+                QCOMPARE(runner.txStatements(), 2);
+                rows = runner.resultModel(1);
+                QVERIFY(QTest::qWaitFor([rows] { return rows->isEditable(); }, 15000));
+                QVERIFY(rows->setText(0, 1, u"in-tx"_s));
+                runner.apply(1);
+                QVERIFY(QTest::qWaitFor([&runner] { return !runner.isApplying(); }, 15000));
+                QVERIFY2(runner.applyError().isEmpty(), qPrintable(runner.applyError()));
+                QCOMPARE(runner.txState(), u"open"_s);
+                QCOMPARE(rowsOf(*check, u"SELECT name FROM parent_t WHERE id = 1"_s), before);
+                if (commit)
+                    runner.commit();
+                else
+                    runner.rollback();
+                QVERIFY(
+                    QTest::qWaitFor([&runner] { return runner.txState() == u"idle"_s; }, 15000));
+                QCOMPARE(rowsOf(*check, u"SELECT name FROM parent_t WHERE id = 1"_s),
+                         commit ? QStringList{u"in-tx"_s} : before);
+            }
+            runner.setAutocommit(true);
         }
         runner.release();
 

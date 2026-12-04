@@ -11,6 +11,10 @@ class SqliteDialect : public SqlDialect
 {
 public:
     SqliteDialect();
+
+protected:
+    // Not VACUUM, ATTACH or DETACH (SQLite refuses them inside a transaction).
+    bool allowedInTransaction(const QList<QStringView> &leadingWords) const override;
 };
 
 } // namespace owl::sqlite
