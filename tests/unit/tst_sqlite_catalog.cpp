@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SQLite catalog on an in-memory fixture schema: tree levels, TableDef (keys, uniques, foreign
-// keys, indexes incl. partial / expression ones, triggers, generated columns), DDL.
+// keys, indexes incl. partial / expression ones, triggers, generated columns), DDL; the structure
+// editor's plans (decision 215) run against it: native ALTERs and the rebuild.
+#include "sqlitedialect.h"
 #include "sqlitedriver.h"
 
 #include <QTest>
@@ -41,6 +43,80 @@ class TestSqliteCatalog : public QObject
         Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
         QVERIFY2(c, qPrintable(c ? QString() : c.error().toString()));
         (*c)->close();
+    }
+
+    // The first value of the first row, as text.
+    QString value(const QString &sql)
+    {
+        Statement s;
+        s.sql = sql;
+        Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
+        if (!c)
+            return u"error: "_s + c.error().message;
+        Result<RowBatch> batch = (*c)->fetch(1);
+        (*c)->close();
+        if (!batch || batch->rowCount() == 0)
+            return {};
+        const Value &v = batch->at(0, 0);
+        return v.kind() == ValueKind::Int ? QString::number(v.toInt()) : v.toText();
+    }
+
+    // Runs a plan as TableStructure::apply() does: settings set and restored around one
+    // transaction, a failIfRows step failing with its note. Returns the error.
+    QString run(const DdlPlan &plan)
+    {
+        QString error;
+        const auto exec = [&](const QString &sql, bool *rows = nullptr) {
+            Statement s;
+            s.sql = sql;
+            Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
+            if (!c) {
+                error = c.error().message;
+                return false;
+            }
+            if (rows) {
+                Result<RowBatch> batch = (*c)->fetch(1);
+                *rows = batch && batch->rowCount() > 0;
+            }
+            (*c)->close();
+            return true;
+        };
+        QStringList restores;
+        for (const DdlSetting &setting : plan.settings) {
+            restores.prepend(setting.restore.arg(value(setting.read)));
+            exec(setting.set);
+        }
+        bool ok = exec(u"BEGIN"_s);
+        for (const DdlStep &step : plan.steps) {
+            bool rows = false;
+            ok = ok && exec(step.sql, step.failIfRows ? &rows : nullptr);
+            if (ok && rows) {
+                error = step.note;
+                ok = false;
+            }
+        }
+        exec(ok ? u"COMMIT"_s : u"ROLLBACK"_s);
+        for (const QString &restore : restores)
+            exec(restore);
+        return error;
+    }
+
+    TableDef table(const QString &name)
+    {
+        const Result<TableDef> def = m_conn->catalog().table(tablePath(name));
+        if (!def)
+            qWarning() << def.error().toString();
+        return def ? *def : TableDef{};
+    }
+
+    static QStringList sql(const Result<DdlPlan> &plan)
+    {
+        QStringList out;
+        if (plan) {
+            for (const DdlStep &step : plan->steps)
+                out << step.sql;
+        }
+        return out;
     }
 
     ObjectPath mainPath() const { return ObjectPath{}.child(ref(kind::Database, u"main"_s)); }
@@ -137,7 +213,8 @@ private slots:
         QCOMPARE(orders->primaryKey, (QStringList{u"customer_id"_s, u"line"_s}));
         QVERIFY(orders->options.value(u"withoutRowid"_s).toBool());
         QVERIFY(!orders->column(u"line")->autoIncrement);
-        QCOMPARE(orders->column(u"total")->generatedExpr, u"VIRTUAL"_s);
+        QCOMPARE(orders->column(u"total")->generatedExpr, u"amount * 1.2"_s);
+        QVERIFY(!orders->column(u"total")->generatedStored);
         QCOMPARE(orders->foreignKeys.size(), 1);
         const ForeignKeyDef &fk = orders->foreignKeys.first();
         QCOMPARE(fk.refTable, u"customer"_s);
@@ -172,6 +249,189 @@ private slots:
                                         .child(ref(kind::View, u"big_orders"_s)));
         QVERIFY(view->startsWith(u"CREATE VIEW big_orders"_s));
         QVERIFY(!m_conn->catalog().ddl(mainPath()));
+    }
+
+    // What the PRAGMAs leave out comes from the CREATE TABLE text.
+    void createTableText()
+    {
+        exec(u"CREATE TABLE parsed (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             u"code TEXT COLLATE NOCASE CHECK (code <> ''), "
+             u"twice INTEGER GENERATED ALWAYS AS (id * 2) STORED, "
+             u"half REAL AS (id / 2.0), "
+             u"CONSTRAINT short_code CHECK (length(code) < 10))"_s);
+        const TableDef t = table(u"parsed"_s);
+        QVERIFY(t.options.value(u"definitionParsed"_s).toBool());
+        QCOMPARE(t.options.value(u"autoincrement"_s).toString(), u"id"_s);
+        QCOMPARE(t.column(u"code")->collation, u"NOCASE"_s);
+        QCOMPARE(t.column(u"twice")->generatedExpr, u"id * 2"_s);
+        QVERIFY(t.column(u"twice")->generatedStored);
+        QCOMPARE(t.column(u"half")->generatedExpr, u"id / 2.0"_s);
+        QVERIFY(!t.column(u"half")->generatedStored);
+        QCOMPARE(t.checks.size(), 2);
+        QCOMPARE(t.checks.at(0).name, u"parsed_check1"_s);
+        QCOMPARE(t.checks.at(0).expression, u"code <> ''"_s);
+        QCOMPARE(t.options.value(u"unnamedChecks"_s).toStringList(),
+                 QStringList{u"parsed_check1"_s});
+        QCOMPARE(t.checks.at(1).name, u"short_code"_s);
+        QCOMPARE(t.checks.at(1).expression, u"length(code) < 10"_s);
+    }
+
+    // Renames, a nullable column added, a plain one dropped, an index: plain ALTER TABLEs.
+    void nativeChanges()
+    {
+        exec(u"CREATE TABLE native_t (id INTEGER PRIMARY KEY, name TEXT, note TEXT)"_s);
+        exec(u"INSERT INTO native_t (name, note) VALUES ('a', 'x'), ('b', 'y')"_s);
+        const sqlite::SqliteDialect dialect;
+        const TableDef before = table(u"native_t"_s);
+        QVERIFY(sql(dialect.tableChanges(TableChange::unchanged(before))).isEmpty());
+
+        TableChange change = TableChange::unchanged(before);
+        change.after.name = u"native_t2"_s;
+        change.after.columns[1].name = u"title"_s;
+        change.after.columns.removeAt(2);
+        change.origins.removeAt(2);
+        ColumnDef added;
+        added.name = u"rank"_s;
+        added.type = u"INTEGER"_s;
+        added.defaultExpr = u"5"_s;
+        added.nullable = false;
+        change.after.columns.append(added);
+        change.origins.append(QString());
+        IndexDef index;
+        index.name = u"native_title"_s;
+        index.columns = {u"title"_s};
+        change.after.indexes.append(index);
+        change.indexOrigins.append(QString());
+        const Result<DdlPlan> plan = dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(
+            sql(plan),
+            (QStringList{
+                uR"(ALTER TABLE "main"."native_t" RENAME COLUMN "name" TO "title")"_s,
+                uR"(ALTER TABLE "main"."native_t" DROP COLUMN "note")"_s,
+                uR"(ALTER TABLE "main"."native_t" ADD COLUMN "rank" INTEGER NOT NULL DEFAULT 5)"_s,
+                uR"(CREATE INDEX "main"."native_title" ON "native_t" ("title"))"_s,
+                uR"(ALTER TABLE "main"."native_t" RENAME TO "native_t2")"_s}));
+        QVERIFY(plan->settings.isEmpty());
+        QVERIFY(plan->steps.at(1).destructive);
+        QCOMPARE(run(*plan), QString());
+        const TableDef after = table(u"native_t2"_s);
+        QCOMPARE(after.columns.size(), 3);
+        QCOMPARE(after.column(u"title")->name, u"title"_s);
+        QCOMPARE(value(u"SELECT group_concat(title || rank) FROM native_t2"_s), u"a5,b5"_s);
+        QVERIFY(sql(dialect.tableChanges(TableChange::unchanged(after))).isEmpty());
+    }
+
+    // A type change rebuilds the table: rows, checks, collations, generated columns, the
+    // AUTOINCREMENT key, foreign keys, indexes (an expression one as it was) and triggers survive.
+    void rebuild()
+    {
+        exec(u"CREATE TABLE rebuilt (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             u"code TEXT NOT NULL COLLATE NOCASE, qty INTEGER DEFAULT 1 CHECK (qty >= 0), "
+             u"parent INTEGER REFERENCES rebuilt(id) ON DELETE SET NULL, "
+             u"twice INTEGER AS (qty * 2) STORED, "
+             u"CONSTRAINT code_len CHECK (length(code) < 20), UNIQUE (code))"_s);
+        exec(u"CREATE INDEX rebuilt_qty ON rebuilt (qty) WHERE qty > 0"_s);
+        exec(u"CREATE INDEX rebuilt_lower ON rebuilt (lower(code))"_s);
+        exec(u"CREATE TABLE rebuilt_log (n)"_s);
+        exec(u"CREATE TRIGGER rebuilt_ins AFTER INSERT ON rebuilt BEGIN "
+             u"INSERT INTO rebuilt_log VALUES (new.id); END"_s);
+        exec(u"CREATE TABLE rebuilt_child (r INTEGER REFERENCES rebuilt(id))"_s);
+        exec(u"INSERT INTO rebuilt (code, qty) VALUES ('a', 1), ('b', 2)"_s);
+        exec(u"UPDATE rebuilt SET parent = 1 WHERE id = 2"_s);
+        exec(u"INSERT INTO rebuilt_child VALUES (2)"_s);
+        const sqlite::SqliteDialect dialect;
+        const TableDef before = table(u"rebuilt"_s);
+        QVERIFY(sql(dialect.tableChanges(TableChange::unchanged(before))).isEmpty());
+
+        TableChange change = TableChange::unchanged(before);
+        const auto qty = std::ranges::find(change.after.columns, u"qty"_s, &ColumnDef::name);
+        QVERIFY(qty != change.after.columns.end());
+        qty->type = u"REAL"_s;
+        const Result<DdlPlan> plan = dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        const QStringList steps = sql(plan);
+        QCOMPARE(plan->settings.size(), 2);
+        QVERIFY(plan->transactional);
+        QCOMPARE(steps.first(), uR"(CREATE TABLE "main"."owl_new_rebuilt" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "code" TEXT NOT NULL COLLATE NOCASE,
+    "qty" REAL DEFAULT 1,
+    "parent" INTEGER,
+    "twice" INTEGER GENERATED ALWAYS AS (qty * 2) STORED,
+    UNIQUE ("code"),
+    CHECK (qty >= 0),
+    CONSTRAINT "code_len" CHECK (length(code) < 20),
+    FOREIGN KEY ("parent") REFERENCES "rebuilt" ("id") ON DELETE SET NULL
+))"_s);
+        QCOMPARE(
+            steps.at(1),
+            uR"(INSERT INTO "main"."owl_new_rebuilt" ("id", "code", "qty", "parent") SELECT "id", "code", "qty", "parent" FROM "main"."rebuilt")"_s);
+        QVERIFY(steps.contains(u"CREATE INDEX rebuilt_lower ON rebuilt (lower(code))"_s));
+        QCOMPARE(steps.last(), uR"(PRAGMA "main".foreign_key_check("rebuilt"))"_s);
+        QCOMPARE(run(*plan), QString());
+
+        QCOMPARE(value(u"PRAGMA foreign_keys"_s), u"1"_s); // restored
+        QCOMPARE(value(u"PRAGMA legacy_alter_table"_s), u"0"_s);
+        const TableDef after = table(u"rebuilt"_s);
+        QCOMPARE(after.column(u"qty")->type, u"REAL"_s);
+        QCOMPARE(after.column(u"code")->collation, u"NOCASE"_s);
+        QCOMPARE(after.options.value(u"autoincrement"_s).toString(), u"id"_s);
+        QCOMPARE(after.checks.size(), 2);
+        QCOMPARE(after.uniques.size(), 1);
+        QCOMPARE(after.foreignKeys.size(), 1);
+        QCOMPARE(after.foreignKeys.first().onDelete, u"SET NULL"_s);
+        QCOMPARE(after.indexes.size(), before.indexes.size());
+        QCOMPARE(after.triggers.size(), 1);
+        QCOMPARE(value(u"SELECT group_concat(id || code || qty || twice || ifnull(parent, '-')) "
+                       u"FROM rebuilt"_s),
+                 u"1a1.02-,2b2.041"_s); // twice is INTEGER
+        QCOMPARE(value(u"SELECT count(*) FROM rebuilt_child"_s), u"1"_s); // FKs off meanwhile
+        exec(u"INSERT INTO rebuilt (code) VALUES ('c')"_s);
+        QCOMPARE(value(u"SELECT max(n) FROM rebuilt_log"_s), u"3"_s); // the trigger runs
+        QVERIFY(sql(dialect.tableChanges(TableChange::unchanged(after))).isEmpty());
+    }
+
+    // A failing step rolls everything back and still restores the settings.
+    void rebuildRollsBack()
+    {
+        exec(u"CREATE TABLE strict_t (id INTEGER PRIMARY KEY, v TEXT)"_s);
+        exec(u"INSERT INTO strict_t (v) VALUES (NULL)"_s);
+        exec(u"CREATE TABLE ref_t (id INTEGER PRIMARY KEY)"_s);
+        const sqlite::SqliteDialect dialect;
+        TableChange change = TableChange::unchanged(table(u"strict_t"_s));
+        change.after.columns[1].nullable = false; // a NULL is there
+        Result<DdlPlan> plan = dialect.tableChanges(change);
+        QVERIFY(plan);
+        QVERIFY(run(*plan).contains(u"NOT NULL"_s));
+        QVERIFY(table(u"strict_t"_s).column(u"v")->nullable);
+        QCOMPARE(value(u"PRAGMA foreign_keys"_s), u"1"_s);
+
+        // A foreign key the rows break: foreign_key_check returns them.
+        change = TableChange::unchanged(table(u"strict_t"_s));
+        change.after.columns[1].type = u"INTEGER"_s;
+        exec(u"UPDATE strict_t SET v = 42"_s);
+        ForeignKeyDef fk;
+        fk.name = u"to_ref"_s;
+        fk.columns = {u"v"_s};
+        fk.refTable = u"ref_t"_s;
+        fk.refColumns = {u"id"_s};
+        change.after.foreignKeys.append(fk);
+        change.foreignKeyOrigins.append(QString());
+        plan = dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(run(*plan), plan->steps.last().note);
+        QVERIFY(table(u"strict_t"_s).foreignKeys.isEmpty());
+        QCOMPARE(value(u"PRAGMA foreign_keys"_s), u"1"_s);
+
+        // Comments can't be stored; an unread definition isn't rebuilt.
+        change = TableChange::unchanged(table(u"strict_t"_s));
+        change.after.comment = u"x"_s;
+        QVERIFY(!dialect.tableChanges(change));
+        change = TableChange::unchanged(table(u"strict_t"_s));
+        change.before.options.remove(u"definitionParsed"_s);
+        change.after.columns[1].type = u"BLOB"_s;
+        QVERIFY(!dialect.tableChanges(change));
     }
 };
 

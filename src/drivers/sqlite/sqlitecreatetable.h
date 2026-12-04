@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+#include <optional>
+
+namespace owl::sqlite {
+
+// What SQLite's PRAGMAs don't report about a table, read from its CREATE TABLE text (decision
+// 215): CHECK constraints (column and table level), each column's COLLATE, generated expression
+// and kind, and the AUTOINCREMENT column. The structure editor's rebuild recreates the table from
+// it, so a text it can't follow is reported as unparsed rather than guessed at.
+struct CreateTableInfo
+{
+    struct Column
+    {
+        QString name;
+        QString collation;
+        QString generatedExpr;
+        bool generatedStored = false;
+        bool autoincrement = false;
+    };
+    struct Check
+    {
+        QString name; // empty: unnamed
+        QString expression;
+    };
+    QList<Column> columns; // in declaration order
+    QList<Check> checks; // column and table checks, in declaration order
+};
+
+std::optional<CreateTableInfo> parseCreateTable(const QString &sql);
+
+} // namespace owl::sqlite

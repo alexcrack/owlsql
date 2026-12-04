@@ -115,6 +115,7 @@ struct ColumnDef
     QString defaultExpr; // SQL expression as the server reports it; empty = none
     bool autoIncrement = false; // serial / identity / AUTO_INCREMENT / SQLite rowid alias
     QString generatedExpr; // generated (computed) columns
+    bool generatedStored = false; // STORED, not VIRTUAL
     QString collation;
     QString comment;
     // The allowed values of an enum type (PostgreSQL enum, MySQL ENUM / SET), in their order;

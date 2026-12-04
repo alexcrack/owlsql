@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SqlDialect behaviour through the SQLite dialect: splitting, classification, placeholders,
-// quoting (specs/driver-api.md §5, specs/sql-editor.md §3).
+// quoting (specs/driver-api.md §5, specs/sql-editor.md §3); the CREATE TABLE reader and the
+// structure editor's plans (decision 215).
+#include "sqlitecreatetable.h"
 #include "sqlitedialect.h"
 
 #include <QTest>
@@ -15,6 +17,42 @@ class TestSqliteDialect : public QObject
     Q_OBJECT
 
     owl::sqlite::SqliteDialect m_dialect;
+
+    static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
+    {
+        QStringList out;
+        if (plan) {
+            for (const owl::DdlStep &step : plan->steps)
+                out << step.sql;
+        }
+        return out;
+    }
+
+    // id INTEGER PRIMARY KEY, name TEXT, an index on name; read from its CREATE TABLE.
+    static owl::TableDef people()
+    {
+        owl::TableDef t;
+        t.schema = u"main"_s;
+        t.name = u"people"_s;
+        t.kind = u"table"_s;
+        owl::ColumnDef id;
+        id.name = u"id"_s;
+        id.type = u"INTEGER"_s;
+        id.nullable = false;
+        id.autoIncrement = true;
+        owl::ColumnDef name;
+        name.name = u"name"_s;
+        name.type = u"TEXT"_s;
+        t.columns = {id, name};
+        t.primaryKey = {u"id"_s};
+        owl::IndexDef index;
+        index.name = u"people_name"_s;
+        index.columns = {u"name"_s};
+        index.definition = u"CREATE INDEX people_name ON people (name)"_s;
+        t.indexes = {index};
+        t.options.insert(u"definitionParsed"_s, true);
+        return t;
+    }
 
     QStringList split(const QString &script) const
     {
@@ -237,6 +275,107 @@ private slots:
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::decimal(u"1.50"_s)), u"1.50"_s);
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::bytes(QByteArray("\x00\xff", 2))),
                  u"X'00ff'"_s);
+    }
+
+    void parseCreateTable()
+    {
+        using owl::sqlite::parseCreateTable;
+        const std::optional<owl::sqlite::CreateTableInfo> info
+            = parseCreateTable(u"CREATE TABLE \"a, b\" ( -- a comment (\n"
+                               u"  [x y] DECIMAL(10, 2) DEFAULT ('(') COLLATE \"BINARY\", /* , */\n"
+                               u"  `z` TEXT CONSTRAINT named CHECK (z IN ('a', 'b)')) NOT NULL,\n"
+                               u"  g AS (\"x y\" + 1),\n"
+                               u"  CONSTRAINT pk PRIMARY KEY (\"x y\"), CHECK (g > 0)) STRICT"_s);
+        if (!info)
+            QFAIL("not parsed");
+        QCOMPARE(info->columns.size(), 3);
+        QCOMPARE(info->columns.at(0).name, u"x y"_s);
+        QCOMPARE(info->columns.at(0).collation, u"BINARY"_s);
+        QCOMPARE(info->columns.at(1).name, u"z"_s);
+        QCOMPARE(info->columns.at(2).generatedExpr, u"\"x y\" + 1"_s);
+        QVERIFY(!info->columns.at(2).generatedStored);
+        QCOMPARE(info->checks.size(), 2);
+        QCOMPARE(info->checks.at(0).name, u"named"_s);
+        QCOMPARE(info->checks.at(0).expression, u"z IN ('a', 'b)')"_s);
+        QCOMPARE(info->checks.at(1).name, QString());
+        QCOMPARE(info->checks.at(1).expression, u"g > 0"_s);
+
+        QVERIFY(!parseCreateTable(u"CREATE TABLE t (x TEXT DEFAULT 'open"_s));
+        QVERIFY(!parseCreateTable(u"CREATE TABLE t (x, (y)"_s));
+        QVERIFY(!parseCreateTable(u"CREATE TABLE t AS SELECT 1"_s));
+    }
+
+    void tableChangesNative()
+    {
+        const owl::TableDef t = people();
+        QVERIFY(sql(m_dialect.tableChanges(owl::TableChange::unchanged(t))).isEmpty());
+        QVERIFY(!m_dialect.tableEditFeatures().comments);
+
+        // No ALTER INDEX: a rename drops and creates.
+        owl::TableChange change = owl::TableChange::unchanged(t);
+        change.after.indexes[0].name = u"people_by_name"_s;
+        QCOMPARE(sql(m_dialect.tableChanges(change)),
+                 (QStringList{uR"(DROP INDEX "main"."people_name")"_s,
+                              uR"(CREATE INDEX "main"."people_by_name" ON "people" ("name"))"_s}));
+
+        // A column added NOT NULL without a default, or a reorder, needs the rebuild.
+        change = owl::TableChange::unchanged(t);
+        owl::ColumnDef added;
+        added.name = u"age"_s;
+        added.nullable = false;
+        change.after.columns.append(added);
+        change.origins.append(QString());
+        owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->settings.size(), 2);
+        QVERIFY(sql(plan).first().startsWith(uR"(CREATE TABLE "main"."owl_new_people")"_s));
+
+        change = owl::TableChange::unchanged(t);
+        change.after.columns.swapItemsAt(0, 1);
+        change.origins.swapItemsAt(0, 1);
+        plan = m_dialect.tableChanges(change);
+        QVERIFY(plan);
+        const QStringList steps = sql(plan);
+        QCOMPARE(steps.first(), uR"(CREATE TABLE "main"."owl_new_people" (
+    "name" TEXT,
+    "id" INTEGER PRIMARY KEY
+))"_s);
+        QCOMPARE(
+            steps.at(1),
+            uR"(INSERT INTO "main"."owl_new_people" ("name", "id") SELECT "name", "id" FROM "main"."people")"_s);
+        QCOMPARE(steps.at(2), uR"(DROP TABLE "main"."people")"_s);
+        QVERIFY(!plan->steps.at(2).destructive);
+        QCOMPARE(steps.at(3), uR"(ALTER TABLE "main"."owl_new_people" RENAME TO "people")"_s);
+        QCOMPARE(steps.at(4), u"PRAGMA legacy_alter_table = OFF"_s);
+        QCOMPARE(steps.at(5), u"CREATE INDEX people_name ON people (name)"_s); // as it was
+        QVERIFY(plan->steps.last().failIfRows);
+
+        // Dropping an indexed column: its index goes first (DROP COLUMN refuses an indexed one).
+        change = owl::TableChange::unchanged(t);
+        change.after.columns.removeAt(1);
+        change.origins.removeAt(1);
+        change.after.indexes.clear();
+        change.indexOrigins.clear();
+        QCOMPARE(sql(m_dialect.tableChanges(change)),
+                 (QStringList{uR"(DROP INDEX "main"."people_name")"_s,
+                              uR"(ALTER TABLE "main"."people" DROP COLUMN "name")"_s}));
+        change.after.indexes = t.indexes;
+        change.indexOrigins = {u"people_name"_s};
+        change.after.indexes[0].columns = {u"id"_s}; // changed: dropped, created after
+        QCOMPARE(sql(m_dialect.tableChanges(change)),
+                 (QStringList{uR"(DROP INDEX "main"."people_name")"_s,
+                              uR"(ALTER TABLE "main"."people" DROP COLUMN "name")"_s,
+                              uR"(CREATE INDEX "main"."people_name" ON "people" ("id"))"_s}));
+
+        // A dropped column in the primary key: rebuilt.
+        change = owl::TableChange::unchanged(t);
+        change.after.columns.removeAt(0);
+        change.origins.removeAt(0);
+        change.after.primaryKey.clear();
+        plan = m_dialect.tableChanges(change);
+        QVERIFY(plan);
+        QVERIFY(sql(plan).first().startsWith(u"CREATE TABLE"_s));
+        QVERIFY(plan->steps.at(2).destructive); // DROP TABLE: the column and the key go
     }
 
     void tokenizerMarksUnterminated()

@@ -377,6 +377,13 @@ public:
 > all), `TableEditFeatures` gains `keys`, `foreignKeys` and `checks`, and
 > `tableObjectChanges(TableChange)` gives every dialect the same drops / adds / renames of keys,
 > indexes, foreign keys and checks to render.
+>
+> **`coreApiVersion` 12 (M2, decision 215):** `DdlPlan::settings` — connection settings a plan
+> needs (`read`, `set`, `restore` with `%1` for the value read), set before BEGIN and restored
+> afterwards whatever happened; `DdlStep::failIfRows` — a check that fails the change, with its
+> `note`, when it returns a row; `TableEditFeatures::comments` (PostgreSQL and MySQL: true);
+> `ColumnDef::generatedStored` (STORED rather than VIRTUAL); `checkTableChange(change,
+> typesRequired)` (SQLite columns may have no type).
 
 ---
 

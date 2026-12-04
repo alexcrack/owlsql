@@ -84,14 +84,15 @@ Rectangle {
                             kind: "check",
                             enabled: !item.locked
                         });
-            fields.push({
-                            field: "method",
-                            label: qsTr("Method"),
-                            kind: "code",
-                            placeholder: mysql ? "BTREE, HASH, FULLTEXT, SPATIAL" :
-                                                 "btree, hash, gin, gist…",
-                            enabled: !item.locked
-                        });
+            if (structure.driverId !== "sqlite") // SQLite has one kind of index
+                fields.push({
+                                field: "method",
+                                label: qsTr("Method"),
+                                kind: "code",
+                                placeholder: mysql ? "BTREE, HASH, FULLTEXT, SPATIAL" :
+                                                     "btree, hash, gin, gist…",
+                                enabled: !item.locked
+                            });
             if (!mysql)
                 fields.push({
                                 field: "predicate",
@@ -213,7 +214,7 @@ Rectangle {
 
                 Label {
                     Layout.fillWidth: true
-                    visible: !root.editable
+                    visible: !root.editable || !structure.editFeatures.comments
                     text: structure.table.comment ?? ""
                     color: Theme.color.textSecondary
                     elide: Text.ElideRight
@@ -222,7 +223,7 @@ Rectangle {
                 TextField {
                     objectName: "tableCommentField"
                     Layout.fillWidth: true
-                    visible: root.editable
+                    visible: root.editable && structure.editFeatures.comments
                     text: structure.tableComment
                     placeholderText: qsTr("Comment")
                     Accessible.name: qsTr("Table comment")
@@ -563,6 +564,7 @@ Rectangle {
 
                         Label {
                             Layout.leftMargin: Theme.space.m
+                            visible: structure.editFeatures.comments
                             text: qsTr("Comment")
                         }
                         TextField {
@@ -570,6 +572,7 @@ Rectangle {
 
                             objectName: "columnComment"
                             Layout.fillWidth: true
+                            visible: structure.editFeatures.comments
                             Layout.leftMargin: Theme.space.m
                             Layout.rightMargin: Theme.space.m
                             enabled: !panelFields.locked
@@ -1291,6 +1294,16 @@ Rectangle {
                                                         structure.statements.length > 1 ? qsTr(
                                                                                               "Runs one statement after the other: if one fails, those before it stay applied.") :
                                                                                           qsTr("Runs as one statement: all of it or none.")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textMuted
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: structure.changesSettings && structure.statements.length > 0
+                        text: qsTr(
+                                  "The PRAGMAs at the top are set back to their current values afterwards, whatever happens.")
+                        wrapMode: Text.Wrap
                         font: Theme.font.uiSmall
                         color: Theme.color.textMuted
                     }

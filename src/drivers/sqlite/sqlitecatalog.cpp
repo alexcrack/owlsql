@@ -2,6 +2,7 @@
 #include "sqlitecatalog.h"
 
 #include "owl/core/catalogsupport.h"
+#include "sqlitecreatetable.h"
 #include "sqlitedialect.h"
 
 #include <QRegularExpression>
@@ -269,8 +270,10 @@ Result<TableDef> SqliteCatalog::table(const ObjectPath &path)
         if (integer(row.at(5)) > 0)
             pk.append({integer(row.at(5)), c.name});
         const qint64 hidden = integer(row.at(6));
-        if (hidden == 2 || hidden == 3) // generated VIRTUAL / STORED; the expression is in the DDL
+        if (hidden == 2 || hidden == 3) { // generated VIRTUAL / STORED; the expression: below
             c.generatedExpr = hidden == 2 ? QStringLiteral("VIRTUAL") : QStringLiteral("STORED");
+            c.generatedStored = hidden == 3;
+        }
         t.columns.append(c);
     }
     std::ranges::sort(pk);
@@ -289,6 +292,46 @@ Result<TableDef> SqliteCatalog::table(const ObjectPath &path)
     }
     if (t.kind == kind::View)
         return t;
+
+    // What the PRAGMAs leave out, from the CREATE TABLE text (decision 215): checks, collations,
+    // generated expressions, AUTOINCREMENT. Unnamed checks get "<table>_check<n>" (listed in
+    // options.unnamedChecks); options.definitionParsed says the text was followed.
+    auto create = query(m_conn,
+                        QStringLiteral("SELECT sql FROM %1.sqlite_schema WHERE type = 'table' "
+                                       "AND name = ?")
+                            .arg(db),
+                        {Value::text(target->name)});
+    if (!create)
+        return fail(create.error());
+    const std::optional<CreateTableInfo> parsed
+        = create->isEmpty() ? std::nullopt : parseCreateTable(text(create->first().at(0)));
+    if (parsed) {
+        for (const CreateTableInfo::Column &pc : parsed->columns) {
+            for (ColumnDef &c : t.columns) {
+                if (c.name.compare(pc.name, Qt::CaseInsensitive) != 0)
+                    continue;
+                c.collation = pc.collation;
+                if (!pc.generatedExpr.isEmpty()) {
+                    c.generatedExpr = pc.generatedExpr;
+                    c.generatedStored = pc.generatedStored;
+                }
+                if (pc.autoincrement)
+                    t.options.insert(QStringLiteral("autoincrement"), c.name);
+            }
+        }
+        QStringList unnamed;
+        for (const CreateTableInfo::Check &check : parsed->checks) {
+            QString checkName = check.name;
+            if (checkName.isEmpty()) {
+                checkName = QStringLiteral("%1_check%2").arg(target->name).arg(unnamed.size() + 1);
+                unnamed << checkName;
+            }
+            t.checks.append({.name = checkName, .columns = {}, .expression = check.expression});
+        }
+        if (!unnamed.isEmpty())
+            t.options.insert(QStringLiteral("unnamedChecks"), unnamed);
+        t.options.insert(QStringLiteral("definitionParsed"), true);
+    }
 
     // seq, name, unique, origin (c / u / pk), partial
     auto indexes = query(m_conn, QStringLiteral("PRAGMA %1.index_list(%2)").arg(db, name));

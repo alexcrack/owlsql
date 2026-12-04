@@ -12,6 +12,13 @@ class SqliteDialect : public SqlDialect
 public:
     SqliteDialect();
 
+    // Structure editing (decision 215): native ADD / RENAME / DROP COLUMN, CREATE / DROP INDEX and
+    // RENAME TO where they are enough; anything else rebuilds the table (create, copy, drop,
+    // rename, recreate indexes and triggers, foreign_key_check) in one transaction with foreign
+    // keys off. No comments: SQLite has none.
+    TableEditFeatures tableEditFeatures() const override;
+    Result<DdlPlan> tableChanges(const TableChange &change) const override;
+
 protected:
     // Not VACUUM, ATTACH or DETACH (SQLite refuses them inside a transaction).
     bool allowedInTransaction(const QList<QStringView> &leadingWords) const override;

@@ -421,6 +421,8 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
             || extra.contains(u"PERSISTENT", Qt::CaseInsensitive) || extra.contains(u"STORED");
         if (generated && !extra.contains(u"DEFAULT_GENERATED")) {
             c.generatedExpr = text(r.at(8));
+            c.generatedStored = extra.contains(u"STORED", Qt::CaseInsensitive)
+                || extra.contains(u"PERSISTENT", Qt::CaseInsensitive);
         } else if (!r.at(4).isNull()) {
             // MariaDB reports SQL expressions ('abc', NULL, current_timestamp()); MySQL reports
             // the plain value, or an expression when EXTRA says DEFAULT_GENERATED.
