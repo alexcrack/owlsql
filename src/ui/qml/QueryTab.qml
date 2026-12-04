@@ -95,6 +95,15 @@ Rectangle {
             runner.apply(root.shownResult);
     }
 
+    function setDatabase(name: string) {
+        if (name === runner.database)
+            return;
+        runner.database = name;
+        Buffers.save(bufferId, {
+                         database: name
+                     });
+    }
+
     function cancel() {
         pendingRun = null;
         runner.cancel();
@@ -222,6 +231,9 @@ Rectangle {
         const buffer = Buffers.load(bufferId);
         editor.text = buffer.content ?? "";
         editor.cursorPosition = Math.min(buffer.cursorPos ?? 0, editor.text.length);
+        runner.database = buffer.database ?? "";
+        if (root.connected)
+            runner.loadDatabases();
     }
 
     Timer {
@@ -317,6 +329,8 @@ Rectangle {
                 return;
             root.session = Sessions.info(sessionId);
             root.sessionState = Sessions.state(sessionId);
+            if (root.sessionState === "connected")
+                runner.loadDatabases();
             if (root.pendingRun === null)
                 return;
             const state = Sessions.state(sessionId);
@@ -384,6 +398,34 @@ Rectangle {
                     text: root.session.name ?? qsTr("No session")
                     font: Theme.font.uiSmall
                     color: Theme.color.textSecondary
+                }
+
+                // The database the statements run in (kept with the buffer). Switching closes the
+                // tab's connection; not while running or with staged changes.
+                ComboBox {
+                    id: databasePicker
+
+                    readonly property string current: runner.database !== "" ? runner.database :
+                                                                               runner.databaseName()
+
+                    objectName: "databasePicker"
+                    visible: runner.databases.length > 0 || runner.database !== ""
+                    enabled: !runner.running && !runner.applying && runner.changeCount === 0
+                    model: runner.databases.includes(current) || current === "" ? runner.databases :
+                                                                                  [current].concat(
+                                                                                      runner.databases)
+                    currentIndex: model.indexOf(current)
+                    font: Theme.font.uiSmall
+                    Layout.preferredWidth: 180
+                    Layout.preferredHeight: Theme.size.controlSmall
+                    Accessible.name: qsTr("Database")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: runner.changeCount > 0 ? qsTr(
+                                                               "Apply or discard the staged changes to switch databases") :
+                                                           qsTr("The database statements run in")
+                    onActivated: index => root.setDatabase(model[index])
+                    popup.onAboutToShow: runner.loadDatabases()
                 }
 
                 Label {

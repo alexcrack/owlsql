@@ -62,12 +62,13 @@ ResultEditing::Plan ResultEditing::plan(const QList<ColumnInfo> &columns,
             continue;
         }
         const qsizetype ti = std::distance(tables.cbegin(), t);
-        if (!t->def) {
+        const std::optional<TableDef> &def = t->def;
+        if (!def) {
             out.lockReasons.insert(src,
                                    tr("The definition of %1 could not be read.").arg(label(*t)));
             continue;
         }
-        if (t->def->kind != kind::Table) {
+        if (def->kind != kind::Table) {
             out.lockReasons.insert(src, tr("%1 is a view.").arg(label(*t)));
             continue;
         }
@@ -84,9 +85,10 @@ ResultEditing::Plan ResultEditing::plan(const QList<ColumnInfo> &columns,
     for (qsizetype ti = 0; ti < tables.size(); ++ti) {
         const BaseTable &t = tables.at(ti);
         const Found &f = found.at(ti);
-        if (f.sources.isEmpty())
+        const std::optional<TableDef> &tableDef = t.def;
+        if (f.sources.isEmpty() || !tableDef)
             continue;
-        const QStringList key = rowKeyOf(*t.def);
+        const QStringList key = rowKeyOf(*tableDef);
         QList<int> keySources;
         for (const QString &k : key) {
             if (const auto it = f.first.constFind(k); it != f.first.cend())
@@ -107,7 +109,7 @@ ResultEditing::Plan ResultEditing::plan(const QList<ColumnInfo> &columns,
         for (const int src : f.sources) {
             const ColumnInfo &c = columns.at(src);
             const QString name = c.tableColumn.isEmpty() ? c.name : c.tableColumn;
-            const ColumnDef *def = t.def->column(name);
+            const ColumnDef *def = tableDef->column(name);
             if (!def) {
                 out.lockReasons.insert(src, tr("%1 has no column %2.").arg(label(t), name));
                 continue;

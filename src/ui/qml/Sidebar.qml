@@ -14,7 +14,8 @@ Rectangle {
 
     // A table or view to open in a tab (double-click, Enter, "Open").
     signal objectOpened(string sessionId, var path, string title, string icon)
-    signal queryRequested(string sessionId)
+    // `database`: the clicked node's (empty: the session's).
+    signal queryRequested(string sessionId, string database)
 
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
@@ -229,7 +230,12 @@ Rectangle {
             visible: contextMenu.onSession || contextMenu.onObject
             height: visible ? implicitHeight : 0
             text: qsTr("New Query")
-            onTriggered: root.queryRequested(contextMenu.sessionId)
+            onTriggered: {
+                const db = contextMenu.onObject ? ObjectTree.pathOf(contextMenu.index).find(p => p.kind
+                                                                                                 === "database") :
+                                                  undefined;
+                root.queryRequested(contextMenu.sessionId, db?.name ?? "");
+            }
         }
         MenuItem {
             visible: contextMenu.onSession

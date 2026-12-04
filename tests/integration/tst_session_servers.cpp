@@ -405,6 +405,11 @@ class TestSessionServers : public QObject
         runner.setSessionId(info.id);
         runner.setTabId(u"tab-1"_s);
         runner.setDatabase(u"owl_tree_db"_s);
+        QCOMPARE(runner.databaseName(), u"owl_tree_db"_s);
+        // The tab's database picker lists the session's databases.
+        runner.loadDatabases();
+        QVERIFY(QTest::qWaitFor([&runner] { return runner.databases().contains(u"owl_tree_db"_s); },
+                                15000));
         QSignalSpy finished(&runner, &QueryRunner::finished);
         runner.run(
             {QVariantMap{{u"sql"_s, u"SELECT label FROM tree_t ORDER BY id"_s}, {u"start"_s, 0}},

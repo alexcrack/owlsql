@@ -30,9 +30,12 @@ class QueryRunner : public QObject
     QML_ELEMENT
     Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY sessionIdChanged FINAL)
     Q_PROPERTY(QString tabId READ tabId WRITE setTabId NOTIFY tabIdChanged FINAL)
-    // The database the tab's connection opens (empty: the session's); applies from its next
-    // connection.
+    // The database the tab's connection opens (empty: the session's). Changing it closes the
+    // tab's connection (rolling back what it left open); the next run opens one on it.
     Q_PROPERTY(QString database READ database WRITE setDatabase NOTIFY databaseChanged FINAL)
+    // The session's databases for the tab's picker (loadDatabases()); empty when the engine has
+    // one database per connection file (SQLite).
+    Q_PROPERTY(QStringList databases READ databases NOTIFY databasesChanged FINAL)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged FINAL)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY resultsChanged FINAL)
     Q_PROPERTY(
@@ -62,6 +65,11 @@ public:
     void setTabId(const QString &id);
     QString database() const { return m_database; }
     void setDatabase(const QString &database);
+    QStringList databases() const { return m_databases; }
+    // Lists the session's databases from the catalog (cached, or loaded), then databasesChanged.
+    Q_INVOKABLE void loadDatabases();
+    // The database statements run in: database, else the session's.
+    Q_INVOKABLE QString databaseName() const;
     bool isRunning() const { return m_running; }
     bool hasMore() const;
     bool stopOnError() const { return m_stopOnError; }
@@ -114,6 +122,7 @@ signals:
     void sessionIdChanged();
     void tabIdChanged();
     void databaseChanged();
+    void databasesChanged();
     void runningChanged();
     void stopOnErrorChanged();
     void resultsChanged();
@@ -147,7 +156,6 @@ private:
     void stop(const QString &remainingState);
     void setRunning(bool running);
     void clearEntries();
-    QString databaseName() const; // the database the tab's statements run in
     // After a result's columns arrived: the names of its base tables (PostgreSQL), their
     // definitions, then which cells can be edited.
     void prepareEditing(int index);
@@ -158,6 +166,8 @@ private:
     QString m_sessionId;
     QString m_tabId;
     QString m_database;
+    QStringList m_databases;
+    QMetaObject::Connection m_databasesConnection;
     bool m_running = false;
     bool m_stopOnError = true;
     std::vector<Entry> m_entries;

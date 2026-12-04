@@ -117,6 +117,12 @@ void QueryRunner::setDatabase(const QString &database)
     if (database == m_database)
         return;
     m_database = database;
+    // The tab's connection is on the old database: the next run opens one on the new.
+    if (!m_running && !m_applying) {
+        delete m_job;
+        if (Session *s = session())
+            s->releaseTab(m_tabId);
+    }
     emit databaseChanged();
 }
 
@@ -455,6 +461,42 @@ QString QueryRunner::databaseName() const
         return m_database;
     const Session *s = session();
     return s ? s->info().params.database : QString();
+}
+
+void QueryRunner::loadDatabases()
+{
+    Session *s = session();
+    CatalogCache *cache = s ? s->catalog() : nullptr;
+    if (!cache || !s->driver() || !s->driver()->capabilities().has(Capability::MultipleDatabases))
+        return;
+    const auto take = [this](const QList<ObjectNode> &nodes) {
+        const Session *current = session();
+        QStringList names;
+        for (const ObjectNode &n : nodes) {
+            if (n.ref.kind == kind::Database && current && current->isDatabaseVisible(n.ref.name))
+                names << n.ref.name;
+        }
+        if (names != m_databases) {
+            m_databases = names;
+            emit databasesChanged();
+        }
+    };
+    if (const std::optional<QList<ObjectNode>> nodes = cache->children({})) {
+        take(*nodes);
+        return;
+    }
+    QObject::disconnect(m_databasesConnection);
+    QPointer<CatalogCache> source(cache);
+    m_databasesConnection
+        = connect(cache, &CatalogCache::loaded, this,
+                  [this, source, take](CatalogCache::What what, const ObjectPath &path) {
+                      if (what != CatalogCache::What::Children || !path.isRoot() || !source)
+                          return;
+                      QObject::disconnect(m_databasesConnection);
+                      if (const std::optional<QList<ObjectNode>> nodes = source->children({}))
+                          take(*nodes);
+                  });
+    cache->loadChildren({});
 }
 
 void QueryRunner::prepareEditing(int index)

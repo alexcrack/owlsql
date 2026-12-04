@@ -131,6 +131,11 @@ ApplicationWindow {
 
     // A query tab that starts with `text` (e.g. a statement from the Log).
     function newQueryWith(sessionId: string, text: string) {
+        newQueryOn(sessionId, text, "");
+    }
+
+    // … running in `database` (empty: the session's).
+    function newQueryOn(sessionId: string, text: string, database: string) {
         if (sessionId === "" || Sessions.info(sessionId).id === undefined) {
             showWelcome();
             return;
@@ -139,9 +144,10 @@ ApplicationWindow {
         const bufferId = Buffers.create(sessionId, title);
         if (bufferId === "")
             return;
-        if (text !== "")
+        if (text !== "" || database !== "")
             Buffers.save(bufferId, {
-                             content: text
+                             content: text,
+                             database: database
                          });
         tabsModel.append({
                              kind: "query",
@@ -611,7 +617,7 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
-            onQueryRequested: sessionId => window.newQuery(sessionId)
+            onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database)
             visible: window.sidebarVisible
             SplitView.preferredWidth: UiState.value("layout.sidebarWidth", 260)
             SplitView.minimumWidth: 180
