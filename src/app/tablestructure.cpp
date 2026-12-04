@@ -216,8 +216,11 @@ void TableStructure::takeDefinition()
     } else {
         // Changed elsewhere while edits are staged: they stay; a column that is gone is new now.
         QSet<QString> names;
-        for (const ColumnDef &c : m_def->columns)
-            names.insert(c.name);
+        const std::optional<TableDef> &now = m_def;
+        if (now) {
+            for (const ColumnDef &c : now->columns)
+                names.insert(c.name);
+        }
         for (EditRow &row : m_rows) {
             if (!row.origin.isEmpty() && !names.contains(row.origin)) {
                 row.origin.clear();

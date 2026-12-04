@@ -153,13 +153,14 @@ Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
     DdlPlan plan;
     plan.transactional = true;
     const auto add = [&plan](const QString &sql) {
-        plan.steps.append(DdlStep{sql, false, {}});
+        plan.steps.append(DdlStep{.sql = sql, .destructive = false, .note = {}});
     };
     for (const ColumnDef &c : before.columns) {
         if (!change.origins.contains(c.name))
             plan.steps.append(
-                DdlStep{alter(QStringLiteral("DROP COLUMN %1").arg(quoteIdentifier(c.name))), true,
-                        QStringLiteral("Deletes column “%1” and its values.").arg(c.name)});
+                DdlStep{.sql = alter(QStringLiteral("DROP COLUMN %1").arg(quoteIdentifier(c.name))),
+                        .destructive = true,
+                        .note = QStringLiteral("Deletes column “%1” and its values.").arg(c.name)});
     }
     for (qsizetype i = 0; i < after.columns.size(); ++i) {
         const QString &origin = change.origins.at(i);

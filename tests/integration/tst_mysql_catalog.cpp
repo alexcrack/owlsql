@@ -68,6 +68,7 @@ class TestMySqlCatalog : public QObject
     mysql::MySqlDriver m_driver;
     std::unique_ptr<IConnection> m_conn;
     bool m_checks = false; // CHECK constraints reported (MySQL 8.0.16+, MariaDB)
+    bool m_expressionDefaults = false; // DEFAULT (expr) (MySQL 8.0.13+)
 
     void exec(const QString &sql)
     {
@@ -89,6 +90,48 @@ class TestMySqlCatalog : public QObject
         return groupPath(group::Tables).child(ref(kind::Table, name));
     }
 
+    // Runs a structure edit's plan as the structure tab does (decision 212).
+    void applyPlan(const TableChange &change)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->steps.isEmpty());
+        if (plan->transactional)
+            exec(m_driver.dialect().beginTransactionSql());
+        for (const DdlStep &step : plan->steps)
+            exec(step.sql);
+        if (plan->transactional)
+            exec(u"COMMIT"_s);
+    }
+
+    static TableChange unchanged(const TableDef &table)
+    {
+        TableChange change{.before = table, .after = table, .origins = {}};
+        for (const ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList columnNames(const TableDef &table)
+    {
+        QStringList out;
+        for (const ColumnDef &c : table.columns)
+            out << c.name;
+        return out;
+    }
+
+    // The catalog's own definition, planned back against itself, is no change at all: what it
+    // reports round-trips through the dialect.
+    void verifyRoundTrip(const TableDef &table)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(unchanged(table));
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QStringList steps;
+        for (const DdlStep &step : plan->steps)
+            steps << step.sql;
+        QVERIFY2(steps.isEmpty(), qPrintable(steps.join(u"; "_s)));
+    }
+
 private slots:
     void initTestCase()
     {
@@ -100,6 +143,7 @@ private slots:
         QVERIFY(m_conn->open(m_server.params));
         const ServerInfo info = m_conn->serverInfo();
         m_checks = info.product == u"MariaDB"_s || info.versionNumber >= 80016;
+        m_expressionDefaults = info.product != u"MariaDB"_s && info.versionNumber >= 80013;
         for (const QString &sql : fixture)
             exec(sql);
     }
@@ -268,58 +312,16 @@ private slots:
         QVERIFY(!cat().ddl(customerPath.child(ref(kind::Group, group::Columns))));
     }
 
-private:
-    // Runs a structure edit's plan as the structure tab does (decision 212).
-    void applyPlan(const TableChange &change)
-    {
-        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
-        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
-        QVERIFY(!plan->steps.isEmpty());
-        if (plan->transactional)
-            exec(m_driver.dialect().beginTransactionSql());
-        for (const DdlStep &step : plan->steps)
-            exec(step.sql);
-        if (plan->transactional)
-            exec(u"COMMIT"_s);
-    }
-
-    static TableChange unchanged(const TableDef &table)
-    {
-        TableChange change{.before = table, .after = table, .origins = {}};
-        for (const ColumnDef &c : table.columns)
-            change.origins << c.name;
-        return change;
-    }
-
-    static QStringList columnNames(const TableDef &table)
-    {
-        QStringList out;
-        for (const ColumnDef &c : table.columns)
-            out << c.name;
-        return out;
-    }
-
-    // The catalog's own definition, planned back against itself, is no change at all: what it
-    // reports round-trips through the dialect.
-    void verifyRoundTrip(const TableDef &table)
-    {
-        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(unchanged(table));
-        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
-        QStringList steps;
-        for (const DdlStep &step : plan->steps)
-            steps << step.sql;
-        QVERIFY2(steps.isEmpty(), qPrintable(steps.join(u"; "_s)));
-    }
-
-private slots:
     // Structure editing (decision 212): one ALTER TABLE drops, renames, adds and moves columns
     // (ON UPDATE and expression defaults restated as they were), renames and comments the table.
     void tableChanges()
     {
+        // An expression default (MySQL 8.0.13+) must survive being restated.
+        const QString token = m_expressionDefaults ? u"DEFAULT (uuid())"_s : u"DEFAULT 'none'"_s;
         exec(u"CREATE TABLE owl_cat.edit_me (id int AUTO_INCREMENT PRIMARY KEY, "
              u"mail varchar(100) NOT NULL, legacy tinyint(1), "
              u"updated timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
-             u"token varchar(36) DEFAULT (uuid())) COMMENT 'Old'"_s);
+             u"token varchar(36) %1) COMMENT 'Old'"_s.arg(token));
         exec(u"INSERT INTO owl_cat.edit_me (mail, legacy) VALUES ('a@b', 1)"_s);
         const Result<TableDef> before = cat().table(tablePath(u"edit_me"_s));
         QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));

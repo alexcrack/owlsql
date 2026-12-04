@@ -25,6 +25,33 @@ class TestMySqlDialect : public QObject
         return out;
     }
 
+    static owl::ColumnDef col(const QString &name, const QString &type, bool nullable = true)
+    {
+        owl::ColumnDef c;
+        c.name = name;
+        c.type = type;
+        c.nullable = nullable;
+        return c;
+    }
+
+    static owl::TableChange unchanged(const owl::TableDef &table)
+    {
+        owl::TableChange change{.before = table, .after = table, .origins = {}};
+        for (const owl::ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
+    {
+        QStringList out;
+        if (plan) {
+            for (const owl::DdlStep &step : plan->steps)
+                out << step.sql;
+        }
+        return out;
+    }
+
 private slots:
     // Table browsing (specs/data-grid.md §2): the object as this engine's connection names it.
     void browseQueries()
@@ -194,35 +221,6 @@ private slots:
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::fromBool(false)), u"FALSE"_s);
     }
 
-private:
-    static owl::ColumnDef col(const QString &name, const QString &type, bool nullable = true)
-    {
-        owl::ColumnDef c;
-        c.name = name;
-        c.type = type;
-        c.nullable = nullable;
-        return c;
-    }
-
-    static owl::TableChange unchanged(const owl::TableDef &table)
-    {
-        owl::TableChange change{.before = table, .after = table, .origins = {}};
-        for (const owl::ColumnDef &c : table.columns)
-            change.origins << c.name;
-        return change;
-    }
-
-    static QStringList sql(const owl::Result<owl::DdlPlan> &plan)
-    {
-        QStringList out;
-        if (plan) {
-            for (const owl::DdlStep &step : plan->steps)
-                out << step.sql;
-        }
-        return out;
-    }
-
-private slots:
     // Structure editing (decision 212): one ALTER TABLE, atomic; CHANGE COLUMN restates the
     // whole definition, positions only where the order changed.
     void tableChanges()
