@@ -18,6 +18,7 @@ ApplicationWindow {
     property bool bottomPanelVisible: UiState.value("layout.bottomPanelVisible",
                                                     false) // decision 068
     readonly property int tabCount: tabsModel.count
+    property bool quitConfirmed: false // open transactions: the user agreed to roll them back
     property int currentTab: 0
 
     width: UiState.value("window.width", 1280)
@@ -72,7 +73,7 @@ ApplicationWindow {
             welcomePage.startImport();
             break;
         case "session.disconnect":
-            Sessions.close(Sessions.activeSession);
+            Sessions.requestClose(Sessions.activeSession);
             break;
         case "tree.refresh":
             sidebar.refreshCurrent();
@@ -243,6 +244,19 @@ ApplicationWindow {
             const loader = tabRepeater.itemAt(index) as Loader;
             const queryTab = loader ? loader.item : null;
             queryTab?.save();
+            // An open transaction: commit or roll it back first (closing would roll it back).
+            if (!confirmed && (queryTab?.txState ?? "idle") !== "idle") {
+                closeTxDialog.index = index;
+                closeTxDialog.queryTab = queryTab;
+                closeTxDialog.text = queryTab.txState === "failed" ? qsTr(
+                                                                         "“%1” has a failed transaction. Roll it back and close the tab?").arg(
+                                                                         tab.title) : qsTr(
+                                                                         "“%1” has an open transaction (%n statement(s)). Commit or roll it back before closing; the tab's SQL is discarded.",
+                                                                         "", queryTab.txStatements).arg(
+                                                                         tab.title);
+                closeTxDialog.open();
+                return;
+            }
             const staged = queryTab?.changeCount ?? 0;
             if (!confirmed && ((Buffers.load(tab.bufferId).content ?? "").trim() !== "" || staged
                                > 0)) {
@@ -733,7 +747,10 @@ ApplicationWindow {
         }
     }
 
-    footer: StatusBar {}
+    footer: StatusBar {
+        // tabCount: re-read once a tab's loader has its item.
+        queryTab: window.tabCount >= 0 && window.currentTab >= 0 ? window.currentQueryTab() : null
+    }
 
     // Prod session active: a 2 px danger frame around the window content (decision 063).
     Rectangle {
@@ -765,6 +782,63 @@ ApplicationWindow {
         function onPasswordRequested(sessionId: string, name: string) {
             passwordDialog.ask(sessionId, name);
         }
+
+        function onCloseConfirmationNeeded(sessionId: string, open: int) {
+            disconnectDialog.sessionId = sessionId;
+            disconnectDialog.text = qsTr(
+                        "“%1” has %n open transaction(s). Disconnecting rolls them back.", "",
+                        open).arg(Sessions.info(sessionId).name ?? "");
+            disconnectDialog.open();
+        }
+    }
+
+    ConfirmDialog {
+        id: disconnectDialog
+
+        property string sessionId
+
+        objectName: "disconnectTxDialog"
+        title: qsTr("Disconnect")
+        confirmText: qsTr("Roll Back and Disconnect")
+        anchors.centerIn: parent
+        onConfirmed: Sessions.close(sessionId)
+    }
+
+    // Quitting with open transactions asks first; they are rolled back.
+    onClosing: close => {
+        const open = Sessions.openTransactions("");
+        if (open === 0 || quitConfirmed)
+            return;
+        close.accepted = false;
+        quitDialog.text = qsTr("%n transaction(s) are open. Quitting rolls them back.", "", open);
+        quitDialog.open();
+    }
+
+    ConfirmDialog {
+        id: quitDialog
+
+        objectName: "quitTxDialog"
+        title: qsTr("Quit")
+        confirmText: qsTr("Roll Back and Quit")
+        anchors.centerIn: parent
+        onConfirmed: {
+            window.quitConfirmed = true;
+            window.close();
+        }
+    }
+
+    TransactionDialog {
+        id: closeTxDialog
+
+        property int index: -1
+        property var queryTab: null
+
+        objectName: "closeTxDialog"
+        title: qsTr("Close Tab")
+        canCommit: queryTab?.txState === "open"
+        anchors.centerIn: parent
+        onCommitRequested: queryTab.endTransaction(true, () => window.closeTab(index, true))
+        onRollbackRequested: queryTab.endTransaction(false, () => window.closeTab(index, true))
     }
 
     ConfirmDialog {

@@ -365,7 +365,9 @@ screenshots both). Button variants: `variant: "primary" | "secondary" | "ghost" 
 - **Bottom panel**: collapsed by default; opens itself on an error or server notice; Ctrl+J
   toggles; tabs Log / History / Messages.
 - **Status bar** (left → right): session + server version + safety badge · transaction state
-  (Auto-commit toggle, or `TX open (3)` with Commit / Rollback) · active tab metrics (rows, time,
+  of the current query tab (Auto-commit / Manual commit toggle while idle; "Transaction open · N
+  statement(s)" in amber with Commit / Rollback, red when failed or idle over 5 minutes on prod;
+  decision 211) · active tab metrics (rows, time,
   fetch progress) · cursor (Ln/Col) or grid selection (count, sum, avg for numbers).
 - **Object tabs**: one workspace tab per object, inner tabs Data | Structure | Indexes |
   Foreign keys | DDL | Stats (kinds without data drop the Data tab).

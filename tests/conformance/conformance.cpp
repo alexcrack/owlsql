@@ -189,6 +189,48 @@ private slots:
         QCOMPARE(m_conn->txState(), TxState::Idle);
     }
 
+    // Auto-commit off (decision 211): the first statement opens a transaction that stays open
+    // until COMMIT / ROLLBACK; turning it back on runs each statement on its own again.
+    void manualCommit()
+    {
+        QString create = m_f.createUniqueTable;
+        create.replace(u"owl_conf"_s, u"owl_tx"_s);
+        QString insert = m_f.insertThreeRows;
+        insert.replace(u"owl_conf"_s, u"owl_tx"_s);
+        QVERIFY(runAll(*m_conn, create));
+        const auto restore = qScopeGuard([this] {
+            if (m_conn->txState() != TxState::Idle)
+                (void)runAll(*m_conn, u"ROLLBACK"_s);
+            (void)m_conn->setAutocommit(true);
+            (void)runAll(*m_conn, u"DROP TABLE owl_tx"_s);
+        });
+        QVERIFY(m_conn->isAutocommit());
+
+        QVERIFY(m_conn->setAutocommit(false));
+        QVERIFY(!m_conn->isAutocommit());
+        QVERIFY(runAll(*m_conn, insert));
+        QCOMPARE(m_conn->txState(), TxState::InTransaction);
+        QVERIFY(runAll(*m_conn, u"ROLLBACK"_s));
+        QCOMPARE(m_conn->txState(), TxState::Idle);
+        Result<Rows> rows = runAll(*m_conn, u"SELECT x FROM owl_tx"_s);
+        QVERIFY(rows);
+        QCOMPARE(rows->rows.size(), 0);
+        QVERIFY(runAll(*m_conn, u"ROLLBACK"_s)); // the SELECT may have opened one
+
+        QVERIFY(runAll(*m_conn, insert));
+        QCOMPARE(m_conn->txState(), TxState::InTransaction);
+        QVERIFY(runAll(*m_conn, u"COMMIT"_s));
+        QCOMPARE(m_conn->txState(), TxState::Idle);
+
+        QVERIFY(m_conn->setAutocommit(true));
+        QVERIFY(m_conn->isAutocommit());
+        QVERIFY(runAll(*m_conn, u"DELETE FROM owl_tx"_s));
+        QCOMPARE(m_conn->txState(), TxState::Idle);
+        rows = runAll(*m_conn, u"SELECT x FROM owl_tx"_s);
+        QVERIFY(rows);
+        QCOMPARE(rows->rows.size(), 0);
+    }
+
     void largeValuesAreTruncated()
     {
         ExecOptions options;

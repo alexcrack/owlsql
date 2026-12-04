@@ -171,6 +171,19 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
     return worker.get();
 }
 
+int Session::openTransactions() const
+{
+    const auto open = [](const ConnectionWorker *w) {
+        return w && w->txState() != TxState::Idle ? 1 : 0;
+    };
+    int n = open(m_meta.get());
+    for (const auto &[name, db] : m_databases)
+        n += open(db.worker.get());
+    for (const auto &[id, worker] : m_tabs)
+        n += open(worker.get());
+    return n;
+}
+
 ConnectionWorker *Session::tabWorker(const QString &tabId) const
 {
     const auto it = m_tabs.find(tabId);

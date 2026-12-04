@@ -62,6 +62,8 @@ public:
     ConnectionWorker *workerForTab(const QString &tabId, const QString &database = {});
     // Closes a query tab's connection (rolling back what it left open).
     void releaseTab(const QString &tabId);
+    // Connections with a transaction open (disconnecting rolls them back).
+    int openTransactions() const;
     // The tab's own connection if it has one open (never opens one).
     ConnectionWorker *tabWorker(const QString &tabId) const;
     // True when `database` gets its own connection (see class comment).

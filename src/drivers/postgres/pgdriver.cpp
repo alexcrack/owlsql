@@ -250,6 +250,7 @@ public:
     Result<std::unique_ptr<IResultCursor>> doExecute(const Statement &statement,
                                                      const ExecOptions &options) override;
     Result<void> setAutocommit(bool on) override;
+    bool isAutocommit() const override { return m_autocommit; }
     TxState txState() const override;
     QList<ServerMessage> takeMessages() override { return std::exchange(m_messages, {}); }
     ICatalog &catalog() override { return m_catalog; }
@@ -278,6 +279,7 @@ private:
     bool m_busy = false; // a cursor is still reading results
     bool m_readOnly = false; // default_transaction_read_only as set by us
     TxState m_txBeforeQuery = TxState::Idle;
+    bool m_autocommit = true;
 };
 
 // --- PgConnection -------------------------------------------------------------------------------
@@ -415,10 +417,8 @@ TxState PgConnection::txState() const
 
 Result<void> PgConnection::setAutocommit(bool on)
 {
-    if (on)
-        return {};
-    return fail(DbError::Category::Unsupported,
-                QStringLiteral("Manual transaction mode arrives with transactions (M2)"));
+    m_autocommit = on; // a transaction already open stays open until COMMIT / ROLLBACK
+    return {};
 }
 
 void PgConnection::noticeReceiver(void *self, const PGresult *result)
@@ -574,6 +574,15 @@ Result<std::unique_ptr<IResultCursor>> PgConnection::doExecute(const Statement &
         loadTypes(std::exchange(m_missingTypes, {}));
     if (Result<void> ro = applyReadOnly(options.readOnly); !ro)
         return fail(ro.error());
+    // Manual transactions: open one first (after the read-only guard, which needs none open).
+    if (!m_autocommit && txState() == TxState::Idle && m_dialect.runsInTransaction(statement.sql)) {
+        Result<std::unique_ptr<IResultCursor>> begin = execute(
+            {.sql = QStringLiteral("BEGIN"), .params = {}, .origin = StatementOrigin::Internal},
+            options);
+        if (!begin)
+            return fail(begin.error());
+        (*begin)->close();
+    }
 
     // Parameters in text format with unspecified types: the server infers them from context,
     // like literals. Only bytea is typed, so its hex text is not read as a string.

@@ -154,8 +154,8 @@ Frame {
             visible: !contextMenu.onFolder
             height: visible ? implicitHeight : 0
             text: contextMenu.isOpen ? qsTr("Disconnect") : qsTr("Connect")
-            onTriggered: contextMenu.isOpen ? Sessions.close(contextMenu.row.itemId) : Sessions.open(
-                                                  contextMenu.row.itemId)
+            onTriggered: contextMenu.isOpen ? Sessions.requestClose(contextMenu.row.itemId) :
+                                              Sessions.open(contextMenu.row.itemId)
         }
         MenuItem {
             visible: !contextMenu.onFolder

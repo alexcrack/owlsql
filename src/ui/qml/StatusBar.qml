@@ -8,9 +8,11 @@ import OwlSql.Style
 import OwlSql.Theme
 
 // Session · transaction · metrics · cursor (decision 067). The session slot shows the active
-// session (M1.9b); the other slots follow with the SQL editor.
+// session (M1.9b), the transaction slot the current query tab's transaction (decision 211).
 Rectangle {
     id: root
+
+    property var queryTab: null // the current query tab, if any
 
     implicitHeight: Theme.size.statusBar
     color: Theme.color.bgSunken
@@ -75,6 +77,70 @@ Rectangle {
                 HoverHandler {
                     id: hoverHandler
                 }
+            }
+        }
+
+        // Auto-commit toggle; with a transaction open: its statements, Commit and Rollback.
+        RowLayout {
+            id: txSlot
+
+            readonly property var tab: root.queryTab
+            readonly property string tx: tab?.txState ?? "idle"
+
+            objectName: "transactionSlot"
+            visible: tab !== null && tab.connected
+            spacing: Theme.space.xs
+
+            Button {
+                objectName: "autocommitToggle"
+                visible: txSlot.tx === "idle"
+                small: true
+                variant: "ghost"
+                text: txSlot.tab?.autocommit ?? true ? qsTr("Auto-commit") : qsTr("Manual commit")
+                ToolTip.visible: hovered
+                ToolTip.text: txSlot.tab?.autocommit ?? true ? qsTr(
+                                                                   "Each statement commits on its own. Click for manual commit.") :
+                                                               qsTr("Statements open a transaction that waits for Commit. Click for auto-commit.")
+                onClicked: txSlot.tab.setAutocommit(!txSlot.tab.autocommit)
+            }
+
+            Label {
+                objectName: "transactionState"
+                visible: txSlot.tx !== "idle"
+                font: Theme.font.uiSmall
+                color: txSlot.tx === "failed" || (txSlot.tab?.txIdleWarning ?? false)
+                       ? Theme.color.danger : Theme.color.warning
+                text: txSlot.tx === "failed" ? qsTr("Transaction failed") : qsTr(
+                                                   "Transaction open · %n statement(s)", "",
+                                                   txSlot.tab?.txStatements ?? 0)
+                ToolTip.visible: txHover.hovered
+                ToolTip.text: txSlot.tx === "failed" ? qsTr(
+                                                           "A statement failed: only Rollback ends the transaction.") :
+                                                       (txSlot.tab?.txIdleWarning ?? false) ? qsTr(
+                                                                                                  "Open for over 5 minutes without activity: it holds locks on production.") :
+                                                                                              qsTr("Changes are visible to other sessions after Commit.")
+
+                HoverHandler {
+                    id: txHover
+                }
+            }
+
+            Button {
+                objectName: "commitButton"
+                visible: txSlot.tx !== "idle"
+                enabled: txSlot.tx === "open"
+                small: true
+                text: qsTr("Commit")
+                onClicked: txSlot.tab.requestCommit()
+            }
+
+            Button {
+                objectName: "rollbackButton"
+                visible: txSlot.tx !== "idle"
+                small: true
+                variant: "ghost"
+                text: qsTr("Rollback")
+                onClicked: txSlot.tab.rollback()
             }
         }
 

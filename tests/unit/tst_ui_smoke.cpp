@@ -692,6 +692,38 @@ private slots:
         QCOMPARE(queryTab->property("resultTabs").toList().size(), 1); // the type colours run
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
+        // Manual commit (decision 211): the status bar shows the open transaction with Commit /
+        // Rollback; closing the tab asks what to do with it.
+        QQuickItem *chrome = window->contentItem(); // the footer included
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "setAutocommit", Q_ARG(bool, false)));
+        QQuickItem *toggle = findItem(chrome, u"autocommitToggle"_s);
+        QVERIFY(toggle);
+        QTRY_VERIFY(toggle->isVisible());
+        area->setProperty("text", u"UPDATE product SET name = name WHERE id = 1;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_COMPARE(queryTab->property("txState").toString(), u"open"_s);
+        QQuickItem *commitButton = findItem(chrome, u"commitButton"_s);
+        QVERIFY(commitButton);
+        QTRY_VERIFY(commitButton->isVisible());
+        QVERIFY(!toggle->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"transaction-open-"_s + theme);
+        QVERIFY(
+            QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, 2), Q_ARG(QVariant, false)));
+        auto *closeTx = window->findChild<QObject *>(u"closeTxDialog"_s);
+        QVERIFY(closeTx);
+        QTRY_VERIFY(closeTx->property("opened").toBool());
+        QTest::qWait(250);
+        saveShot(window, u"transaction-close-tab-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(closeTx, "reject"));
+        QTRY_VERIFY(!closeTx->property("visible").toBool());
+        QCOMPARE(window->property("tabCount").toInt(), 3);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "rollback"));
+        QTRY_COMPARE(queryTab->property("txState").toString(), u"idle"_s);
+        QTRY_VERIFY(toggle->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "setAutocommit", Q_ARG(bool, true)));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         // The Log: every statement sent, catalog queries included; an entry opens in a new tab.
         window->setProperty("bottomPanelVisible", true);
         auto *log = owl::app::AppContext::current()->log();

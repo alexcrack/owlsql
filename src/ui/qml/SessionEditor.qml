@@ -566,8 +566,8 @@ Frame {
                 icon.name: root.sessionState === "connected" ? "plug-connected-x" : "player-play"
                 small: true
                 variant: "primary"
-                onClicked: root.sessionState === "connected" ? Sessions.close(root.draft.id) : root.openSession(
-                                                                   )
+                onClicked: root.sessionState === "connected" ? Sessions.requestClose(root.draft.id) :
+                                                               root.openSession()
             }
         }
     }

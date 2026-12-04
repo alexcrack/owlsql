@@ -330,7 +330,7 @@ void QueryRunner::runNext()
     const int index = m_next++;
     Entry &entry = m_entries[index];
     Session *s = session();
-    ConnectionWorker *worker = s ? s->workerForTab(m_tabId, m_database) : nullptr;
+    ConnectionWorker *worker = tabWorker(true);
     if (!worker) {
         entry.state = u"failed"_s;
         entry.error = tr("Not connected");
@@ -635,6 +635,109 @@ void QueryRunner::loadEditTables(int index, const QList<ColumnInfo> &columns)
     }
 }
 
+ConnectionWorker *QueryRunner::tabWorker(bool create)
+{
+    Session *s = session();
+    if (!create && m_txWorker)
+        return m_txWorker; // also the shared one of a "single connection" session
+    ConnectionWorker *worker = !s ? nullptr
+        : create                  ? s->workerForTab(m_tabId, m_database)
+                                  : s->tabWorker(m_tabId);
+    if (worker && worker != m_txWorker) {
+        if (m_txWorker)
+            m_txWorker->disconnect(this);
+        m_txWorker = worker;
+        worker->setAutocommit(m_autocommit);
+        connect(worker, &ConnectionWorker::transactionChanged, this,
+                &QueryRunner::workerTransactionChanged);
+        connect(worker, &ConnectionWorker::autocommitFailed, this, &QueryRunner::transactionFailed);
+        // Closed (tab released, database switched, disconnected): the server rolled back.
+        connect(worker, &QObject::destroyed, this, [this] {
+            m_txState = TxState::Idle;
+            m_txStatements = 0;
+            emit transactionChanged();
+        });
+        workerTransactionChanged();
+    }
+    return worker;
+}
+
+void QueryRunner::workerTransactionChanged()
+{
+    if (!m_txWorker)
+        return;
+    const TxState state = m_txWorker->txState();
+    const int statements = m_txWorker->txStatements();
+    if (state != m_txState || statements != m_txStatements)
+        m_txActivity = QDateTime::currentDateTime();
+    m_txState = state;
+    m_txStatements = statements;
+    emit transactionChanged();
+}
+
+void QueryRunner::setAutocommit(bool on)
+{
+    if (on == m_autocommit)
+        return;
+    m_autocommit = on;
+    if (m_txWorker)
+        m_txWorker->setAutocommit(on);
+    emit transactionChanged();
+}
+
+QString QueryRunner::txState() const
+{
+    switch (m_txState) {
+    case TxState::InTransaction:
+        return u"open"_s;
+    case TxState::Failed:
+        return u"failed"_s;
+    default:
+        return u"idle"_s;
+    }
+}
+
+void QueryRunner::commit()
+{
+    endTransaction(u"COMMIT"_s);
+}
+
+void QueryRunner::rollback()
+{
+    endTransaction(u"ROLLBACK"_s);
+}
+
+void QueryRunner::endTransaction(const QString &sql)
+{
+    ConnectionWorker *worker = tabWorker(false);
+    if (!worker || m_running || m_applying || m_txState == TxState::Idle)
+        return;
+    QPointer<QueryRunner> self(this);
+    const ExecOptions options = session()->defaultExecOptions();
+    worker->runTask([self, worker, sql, options](IConnection *c) {
+        QString error = tr("Not connected");
+        if (c) {
+            Result<std::unique_ptr<IResultCursor>> r
+                = c->execute({.sql = sql, .params = {}, .origin = StatementOrigin::User}, options);
+            if (r) {
+                (*r)->close();
+                error.clear();
+            } else {
+                error = r.error().message;
+            }
+        }
+        if (!error.isEmpty()) {
+            QMetaObject::invokeMethod(
+                worker,
+                [self, error] {
+                    if (self)
+                        emit self->transactionFailed(error);
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
 int QueryRunner::changeCount() const
 {
     int n = 0;
@@ -659,7 +762,7 @@ void QueryRunner::apply(int index)
 {
     Session *s = session();
     ResultModel *model = resultModel(index);
-    ConnectionWorker *worker = s ? s->workerForTab(m_tabId, m_database) : nullptr;
+    ConnectionWorker *worker = s ? tabWorker(true) : nullptr;
     if (m_applying || m_running || !model || !worker || !s->driver() || model->changeCount() == 0)
         return;
     const IDialect &dia = s->driver()->dialect();

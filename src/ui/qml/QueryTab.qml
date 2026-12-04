@@ -32,6 +32,15 @@ Rectangle {
     readonly property bool isProd: session.level === "prod"
     // A passing message from the grid (paste results), shown in the staged bar for a while.
     property string notice
+    // The tab's transaction (decision 211), shown in the status bar: manual commit by default on
+    // production; an open transaction idle for a while there is flagged.
+    readonly property bool autocommit: runner.autocommit
+    readonly property string txState: runner.txState
+    readonly property int txStatements: runner.txStatements
+    readonly property bool txIdleWarning: isProd && txState !== "idle" && runner.txActivity.getTime(
+                                              ) > 0 && clock.now - runner.txActivity.getTime() > 5
+                                          * 60 * 1000
+    property var afterTransaction: null // runs once the transaction has ended
     readonly property int shownResult: resultBar.currentIndex < resultTabs.length ? (
                                                                                         resultTabs[resultBar.currentIndex]
                                                                                         ?? -1) : -1
@@ -93,6 +102,35 @@ Rectangle {
             previewDialog.show(runner.changeSql(root.shownResult), true);
         else
             runner.apply(root.shownResult);
+    }
+
+    // Commit: on production the statement count is confirmed first.
+    function requestCommit() {
+        if (txState !== "open")
+            return;
+        if (isProd)
+            commitDialog.open();
+        else
+            runner.commit();
+    }
+
+    function rollback() {
+        if (txState !== "idle")
+            runner.rollback();
+    }
+
+    function setAutocommit(on: bool) {
+        if (txState === "idle")
+            runner.autocommit = on;
+    }
+
+    // Ends the transaction (commit or roll back), then calls `next` (closing the tab).
+    function endTransaction(commit: bool, next: var) {
+        afterTransaction = next;
+        if (commit)
+            runner.commit();
+        else
+            runner.rollback();
     }
 
     function setDatabase(name: string) {
@@ -227,6 +265,7 @@ Rectangle {
         editor.text = buffer.content ?? "";
         editor.cursorPosition = Math.min(buffer.cursorPos ?? 0, editor.text.length);
         runner.database = buffer.database ?? "";
+        runner.autocommit = !root.isProd;
         if (root.connected)
             runner.loadDatabases();
     }
@@ -246,6 +285,18 @@ Rectangle {
         stopOnError: Settings.value("editor.stopOnError")
 
         onResultsChanged: root.updateResultTabs()
+        onTransactionChanged: {
+            if (txState !== "idle" || root.afterTransaction === null)
+                return;
+            const next = root.afterTransaction;
+            root.afterTransaction = null;
+            next();
+        }
+        onTransactionFailed: error => {
+            root.afterTransaction = null;
+            root.notice = error;
+            noticeTimer.restart();
+        }
         onDatabaseChanged: Buffers.save(root.bufferId, {
                                             database: database
                                         })
@@ -302,6 +353,31 @@ Rectangle {
         anchors.centerIn: parent
         onAboutToShow: index = root.shownResult
         onAccepted: runner.apply(index)
+    }
+
+    // "Now" for the idle-transaction warning, refreshed while a transaction is open on prod.
+    Timer {
+        id: clock
+
+        property double now: Date.now()
+
+        interval: 30000
+        repeat: true
+        running: root.isProd && root.txState !== "idle"
+        triggeredOnStart: true
+        onTriggered: now = Date.now()
+    }
+
+    ConfirmDialog {
+        id: commitDialog
+
+        objectName: "commitDialog"
+        title: qsTr("Commit")
+        confirmText: qsTr("Commit")
+        text: qsTr("Commit %n statement(s) on “%1”?", "", root.txStatements).arg(root.session.name
+                                                                                 ?? "")
+        anchors.centerIn: parent
+        onConfirmed: runner.commit()
     }
 
     Timer {

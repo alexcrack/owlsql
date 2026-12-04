@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pgdialect.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace owl::postgres {
@@ -62,6 +63,27 @@ StatementClass PgDialect::classify(QStringView statement) const
             return StatementClass::Ddl;
     }
     return base;
+}
+
+bool PgDialect::allowedInTransaction(const QList<QStringView> &leadingWords) const
+{
+    const auto word = [&leadingWords](qsizetype i, QLatin1StringView w) {
+        return i < leadingWords.size() && leadingWords.at(i).compare(w, Qt::CaseInsensitive) == 0;
+    };
+    const bool concurrently = std::ranges::any_of(leadingWords, [](QStringView w) {
+        return w.compare(QLatin1StringView("CONCURRENTLY"), Qt::CaseInsensitive) == 0;
+    });
+    if (word(0, QLatin1StringView("VACUUM")) || concurrently)
+        return false;
+    if ((word(0, QLatin1StringView("CREATE")) || word(0, QLatin1StringView("DROP")))
+        && (word(1, QLatin1StringView("DATABASE")) || word(1, QLatin1StringView("TABLESPACE"))))
+        return false;
+    if (word(0, QLatin1StringView("ALTER")) && word(1, QLatin1StringView("SYSTEM")))
+        return false;
+    if (word(0, QLatin1StringView("REINDEX"))
+        && (word(1, QLatin1StringView("DATABASE")) || word(1, QLatin1StringView("SYSTEM"))))
+        return false;
+    return !(word(0, QLatin1StringView("DISCARD")) && word(1, QLatin1StringView("ALL")));
 }
 
 bool PgDialect::opensCompoundBody(const QList<QStringView> &leadingWords) const

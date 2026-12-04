@@ -193,7 +193,8 @@ public:
         execute(const Statement&, const ExecOptions&) = 0;
 
     // transaction & session state
-    virtual Result<void> setAutocommit(bool) = 0;
+    virtual Result<void> setAutocommit(bool) = 0;          // decision 211
+    virtual bool isAutocommit() const = 0;
     virtual TxState txState() const = 0;                   // Idle, InTransaction, Failed
     virtual Result<void> useDatabase(const QString&) = 0;  // MySQL: USE; PG: Unsupported
     virtual Result<void> setSearchPath(const QStringList&) = 0;
@@ -521,7 +522,8 @@ The UI hides or disables features from capabilities, never from `driverId` check
 > declared columns → bool/json). Read-only via `sqlite3_stmt_readonly`; cancel via
 > `sqlite3_interrupt`; error positions from `sqlite3_error_offset` (bytes → UTF-16). vcpkg's sqlite3 has
 > no `SQLITE_ENABLE_COLUMN_METADATA` option, so column origins are empty (follow-up for editable query
-> results, M2). `setAutocommit(false)` → Unsupported until transactions (M2).
+> results, M2). Auto-commit off: an implicit `BEGIN` before the first statement that
+> `dialect.runsInTransaction()` (not BEGIN / COMMIT…, VACUUM, ATTACH, DETACH; decision 211).
 
 > **PostgreSQL (M1.6):** driver id `postgres`; `ConnectionParams` → libpq keywords (`socketPath` is
 > passed as `host` for Unix sockets; any other libpq keyword via `driverOptions`, unknown keys fail).
@@ -536,7 +538,9 @@ The UI hides or disables features from capabilities, never from `driverId` check
 > the notice receiver (severity, text + DETAIL/HINT, SQLSTATE). Read-only: `default_transaction_read_only`
 > between transactions (decision 153). `affectedRows()`: DML tags only (in chunked mode the tag arrives
 > with the last chunk). `lastInsertId()`: none (use RETURNING). Column origins (`PQftable`) are resolved
-> with the catalog (M1.8/M2). `setAutocommit(false)` → Unsupported until transactions (M2).
+> with the catalog (M1.8/M2). Auto-commit off: an implicit `BEGIN` (Internal origin) before the first
+> statement that `dialect.runsInTransaction()` — not transaction control, VACUUM, `… CONCURRENTLY`,
+> CREATE / DROP DATABASE or TABLESPACE, ALTER SYSTEM, REINDEX DATABASE / SYSTEM, DISCARD ALL (decision 211).
 
 > **MySQL / MariaDB (M1.7):** driver id `mysql` (MariaDB Connector/C 3.4, decision 154); `socketPath`
 > for Unix sockets; `database` optional (`USE` switches in-session); `driverOptions` `initCommand`.
@@ -548,7 +552,9 @@ The UI hides or disables features from capabilities, never from `driverId` check
 > 1317 Cancelled, 1205/3024 Timeout, 2006/2013 Lost, SQLSTATE `23` Constraint, `42` Syntax), position
 > from "near '…' at line N". `SHOW WARNINGS` after statements with warnings (decision 159).
 > `lastInsertId()` = `LAST_INSERT_ID()` of the statement (the first id of a multi-row insert).
-> No failed-transaction state: after an error MySQL keeps the transaction open.
+> No failed-transaction state: after an error MySQL keeps the transaction open. Auto-commit is the
+> server's: `SET autocommit = 0 / 1` (turning it on commits an open transaction, so the UI only
+> offers it while idle; decision 211).
 
 | | PostgreSQL | MySQL / MariaDB | SQLite |
 |---|---|---|---|

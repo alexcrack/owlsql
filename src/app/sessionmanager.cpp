@@ -625,6 +625,24 @@ void SessionManager::providePassword(const QString &sessionId, const QString &pa
         s->providePassword(password, remember);
 }
 
+void SessionManager::requestClose(const QString &sessionId)
+{
+    if (const int n = openTransactions(sessionId); n > 0)
+        emit closeConfirmationNeeded(sessionId, n);
+    else
+        close(sessionId);
+}
+
+int SessionManager::openTransactions(const QString &sessionId) const
+{
+    int n = 0;
+    for (auto it = m_open.cbegin(); it != m_open.cend(); ++it) {
+        if (sessionId.isEmpty() || it.key() == sessionId)
+            n += it.value()->openTransactions();
+    }
+    return n;
+}
+
 QString SessionManager::currentDatabase(const QString &sessionId) const
 {
     return m_currentDatabases.value(sessionId);

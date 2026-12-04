@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "owl/core/connectionworker.h"
 #include "owl/core/queryjob.h"
 #include "resultmodel.h"
 
+#include <QDateTime>
 #include <QModelIndexList>
 #include <QObject>
 #include <QPointer>
@@ -50,6 +52,14 @@ class QueryRunner : public QObject
     // the last Apply failed.
     Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
     Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
+    // Transactions (decision 014): auto-commit on, or statements stay in a transaction on the
+    // tab's connection until commit() / rollback(). Kept when the connection reopens.
+    Q_PROPERTY(bool autocommit READ autocommit WRITE setAutocommit NOTIFY transactionChanged FINAL)
+    // "idle", "open" or "failed" (PostgreSQL: an error inside the transaction; only ROLLBACK
+    // works), the user statements run in it, and when the last one ended.
+    Q_PROPERTY(QString txState READ txState NOTIFY transactionChanged FINAL)
+    Q_PROPERTY(int txStatements READ txStatements NOTIFY transactionChanged FINAL)
+    Q_PROPERTY(QDateTime txActivity READ txActivity NOTIFY transactionChanged FINAL)
     // Staged changes in all of this run's results (a new run drops them).
     Q_PROPERTY(int changeCount READ changeCount NOTIFY changesChanged FINAL)
 
@@ -81,6 +91,11 @@ public:
     QVariantList results() const;
     int lastResult() const;
     bool isApplying() const { return m_applying; }
+    bool autocommit() const { return m_autocommit; }
+    void setAutocommit(bool on);
+    QString txState() const;
+    int txStatements() const { return m_txStatements; }
+    QDateTime txActivity() const { return m_txActivity; }
     QString applyError() const { return m_applyError; }
 
     // The rows of entry `index`; null when it has none. Owned by the runner until the next run.
@@ -113,6 +128,10 @@ public:
     // on the first error everything rolls back and the failing row shows the error. Rows not
     // fetched yet are dropped first: the connection can't keep a result open meanwhile.
     Q_INVOKABLE void apply(int index);
+    // Ends the tab's open transaction (not while a run or an Apply is going on); a failure comes
+    // back as transactionFailed.
+    Q_INVOKABLE void commit();
+    Q_INVOKABLE void rollback();
     Q_INVOKABLE void discardChanges(int index);
 
     // Copy as… (data-grid.md §8) for one of this run's results; INSERT names the result's table
@@ -133,6 +152,8 @@ signals:
     // A run is over (all done, stopped at an error, or cancelled).
     void finished();
     void applyStateChanged();
+    void transactionChanged();
+    void transactionFailed(const QString &error);
     void changesChanged();
     void applied(int index, int statements);
 
@@ -165,6 +186,10 @@ private:
     void prepareEditing(int index);
     void loadEditTables(int index, const QList<ColumnInfo> &columns);
     void applyFinished(int failedStatement, const QString &error);
+    // The tab's connection (opened when `create`), followed for its transaction.
+    ConnectionWorker *tabWorker(bool create);
+    void workerTransactionChanged();
+    void endTransaction(const QString &sql);
 
     QPointer<SessionManager> m_sessions;
     QString m_sessionId;
@@ -179,6 +204,11 @@ private:
     QPointer<QueryJob> m_job; // the running one, or the last one while paused
     quint64 m_generation = 0; // the run: answers for an earlier one are dropped
     bool m_applying = false;
+    bool m_autocommit = true;
+    QPointer<ConnectionWorker> m_txWorker;
+    TxState m_txState = TxState::Idle;
+    int m_txStatements = 0;
+    QDateTime m_txActivity;
     QString m_applyError;
     QPointer<ResultModel> m_applyModel;
     QList<int> m_applyRows; // model row of each applied statement

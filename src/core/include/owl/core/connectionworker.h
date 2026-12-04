@@ -63,6 +63,15 @@ public:
     // close the cursors it opens and posts its results back itself (catalog calls, CatalogCache).
     void runTask(std::function<void(IConnection *)> task);
 
+    // Manual transactions (decision 014): kept for the connection and applied again after it
+    // reopens. Ending an open transaction first is the caller's business.
+    void setAutocommit(bool on);
+    bool isAutocommit() const { return m_autocommit; }
+    // The connection's transaction as of the last job or task, and the user statements run in
+    // it so far.
+    TxState txState() const { return m_txState; }
+    int txStatements() const { return m_txStatements; }
+
     State state() const { return m_state; }
     ServerInfo serverInfo() const { return m_serverInfo; }
     DbError lastError() const { return m_lastError; }
@@ -76,6 +85,9 @@ signals:
     void statementLogged(const owl::LogEvent &event);
     // Notices and warnings the server sent while running a job.
     void noticeLogged(const owl::ServerMessage &message);
+    // txState(), txStatements() changed; `error`: setAutocommit() failed on the connection.
+    void transactionChanged();
+    void autocommitFailed(const QString &error);
 
 private:
     friend class QueryJob;
@@ -96,6 +108,7 @@ private:
     void onOpened(const ServerInfo &info);
     void onOpenFailed(const DbError &error);
     void onClosed();
+    void onTransaction(TxState state, int statements);
     void jobStarted(quint64 id);
     void jobColumns(quint64 id, const QList<ColumnInfo> &columns, int resultIndex);
     void jobRows(quint64 id, const RowBatch &batch);
@@ -118,6 +131,9 @@ private:
     QHash<quint64, LogEvent> m_running; // logged statements that have not ended
     quint64 m_nextJobId = 1;
     State m_state = State::Disconnected;
+    bool m_autocommit = true;
+    TxState m_txState = TxState::Idle;
+    int m_txStatements = 0;
     ServerInfo m_serverInfo;
     DbError m_lastError;
 

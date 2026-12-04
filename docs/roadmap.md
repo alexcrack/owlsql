@@ -118,7 +118,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] 2.1b-4 Binary editor (hex, image preview, text view, load / save file; decision 208) (#38).
 - [x] 2.1c Editing query results (columns mapped to a base table with its row key; decision 210) (#40).
 - [x] FK jump + lookup picker (decision 209) (#39).
-- [ ] Transactions: auto-commit toggle, open-TX indicator; prod safety guards.
+- [x] Transactions: auto-commit toggle, open-TX indicator; prod safety guards (decision 211) (#41).
 - [ ] Table structure editor with DDL preview.
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
 - [ ] SQLite column origin metadata (`SQLITE_ENABLE_COLUMN_METADATA` via a vcpkg overlay port) so

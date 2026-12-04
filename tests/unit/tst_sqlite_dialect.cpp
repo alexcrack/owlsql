@@ -193,6 +193,28 @@ private slots:
         QCOMPARE(m_dialect.classify(sql), expected);
     }
 
+    // Manual commit opens a transaction before a statement, except where it can't run in one.
+    void runsInTransaction_data()
+    {
+        QTest::addColumn<QString>("sql");
+        QTest::addColumn<bool>("expected");
+        QTest::newRow("select") << u"SELECT 1"_s << true;
+        QTest::newRow("insert") << u"insert into t values (1)"_s << true;
+        QTest::newRow("begin") << u"BEGIN IMMEDIATE"_s << false;
+        QTest::newRow("rollback") << u"ROLLBACK"_s << false;
+        QTest::newRow("empty") << u""_s << false;
+        QTest::newRow("vacuum") << u"VACUUM"_s << false;
+        QTest::newRow("attach") << u"ATTACH 'x.db' AS x"_s << false;
+        QTest::newRow("detach") << u"DETACH x"_s << false;
+    }
+
+    void runsInTransaction()
+    {
+        QFETCH(QString, sql);
+        QFETCH(bool, expected);
+        QCOMPARE(m_dialect.runsInTransaction(sql), expected);
+    }
+
     void placeholders()
     {
         const QString sql = u"SELECT ?, ?2, :name, @other, $third, '?:not', \"col?\" -- ?x\n"_s;
