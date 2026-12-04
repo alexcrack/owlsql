@@ -406,6 +406,9 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
         c.nullable = text(r.at(3)) == u"YES";
         const QString extra = text(r.at(5));
         c.autoIncrement = extra.contains(u"auto_increment", Qt::CaseInsensitive);
+        // "on update CURRENT_TIMESTAMP(3)" (MySQL), "on update current_timestamp()" (MariaDB)
+        if (const qsizetype at = extra.indexOf(u"on update ", 0, Qt::CaseInsensitive); at >= 0)
+            c.onUpdate = extra.mid(at + 10).section(u' ', 0, 0);
         c.collation = text(r.at(6));
         c.comment = text(r.at(7));
         if (dataType.compare(u"enum", Qt::CaseInsensitive) == 0
@@ -424,9 +427,11 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
             const QString def = text(r.at(4));
             if (mariadb)
                 c.defaultExpr = def == u"NULL" ? QString() : def;
-            else if (extra.contains(u"DEFAULT_GENERATED") || isNumericType(dataType)
-                     || def.compare(u"CURRENT_TIMESTAMP", Qt::CaseInsensitive) == 0)
+            else if (def.startsWith(u"CURRENT_TIMESTAMP", Qt::CaseInsensitive)
+                     || (isNumericType(dataType) && !extra.contains(u"DEFAULT_GENERATED")))
                 c.defaultExpr = def;
+            else if (extra.contains(u"DEFAULT_GENERATED"))
+                c.defaultExpr = u'(' + def + u')'; // DEFAULT (uuid()): restatable as it is
             else
                 c.defaultExpr = dialect().quoteLiteral(Value::text(def));
         }

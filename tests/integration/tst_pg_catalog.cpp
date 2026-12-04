@@ -107,6 +107,48 @@ class TestPgCatalog : public QObject
         return n ? groupPath(group).child(n->ref) : ObjectPath{};
     }
 
+    // Runs a structure edit's plan as the structure tab does (decision 212).
+    void applyPlan(const TableChange &change)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->steps.isEmpty());
+        if (plan->transactional)
+            exec(m_driver.dialect().beginTransactionSql());
+        for (const DdlStep &step : plan->steps)
+            exec(step.sql);
+        if (plan->transactional)
+            exec(u"COMMIT"_s);
+    }
+
+    static TableChange unchanged(const TableDef &table)
+    {
+        TableChange change{.before = table, .after = table, .origins = {}};
+        for (const ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList columnNames(const TableDef &table)
+    {
+        QStringList out;
+        for (const ColumnDef &c : table.columns)
+            out << c.name;
+        return out;
+    }
+
+    // The catalog's own definition, planned back against itself, is no change at all: what it
+    // reports round-trips through the dialect.
+    void verifyRoundTrip(const TableDef &table)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(unchanged(table));
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QStringList steps;
+        for (const DdlStep &step : plan->steps)
+            steps << step.sql;
+        QVERIFY2(steps.isEmpty(), qPrintable(steps.join(u"; "_s)));
+    }
+
 private slots:
     void initTestCase()
     {
@@ -338,6 +380,78 @@ private slots:
         const ObjectNode *schema = byName(*schemas, u"owl_cat"_s);
         QVERIFY(cat().ddl(dbPath().child(schema->ref))->startsWith(u"CREATE SCHEMA owl_cat"_s));
         QVERIFY(!cat().ddl(customerPath.child(ref(kind::Group, group::Columns))));
+    }
+
+    // Structure editing (decision 212): a column dropped, renamed, retyped, re-defaulted,
+    // made nullable / NOT NULL and commented, one added, the table renamed and commented — in
+    // one transaction; the rows survive.
+    void tableChanges()
+    {
+        exec(u"CREATE TABLE owl_cat.edit_me (id int PRIMARY KEY, mail text NOT NULL, "
+             u"legacy boolean, status text, created_on timestamp DEFAULT now())"_s);
+        exec(
+            u"INSERT INTO owl_cat.edit_me (id, mail, legacy, status) VALUES (1, 'a@b', true, 'x')"_s);
+        const Result<TableDef> before = cat().table(nodePath(group::Tables, u"edit_me"_s));
+        QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));
+        verifyRoundTrip(*before);
+
+        TableChange change = unchanged(*before);
+        change.after.columns.removeAt(2);
+        change.origins.removeAt(2);
+        change.after.columns[1].name = u"email"_s;
+        change.after.columns[1].nullable = true;
+        change.after.columns[1].comment = u"Login's address"_s;
+        change.after.columns[2].type = u"varchar(20)"_s;
+        change.after.columns[2].defaultExpr = u"'active'"_s;
+        change.after.columns[2].nullable = false;
+        ColumnDef note;
+        note.name = u"note"_s;
+        note.type = u"text"_s;
+        note.defaultExpr = u"'n/a'"_s;
+        change.after.columns << note;
+        change.origins << QString();
+        change.after.name = u"edited"_s;
+        change.after.comment = u"Edited"_s;
+        applyPlan(change);
+
+        const Result<TableDef> after = cat().table(nodePath(group::Tables, u"edited"_s));
+        QVERIFY2(after, qPrintable(after ? QString() : after.error().toString()));
+        QCOMPARE(columnNames(*after),
+                 (QStringList{u"id"_s, u"email"_s, u"status"_s, u"created_on"_s, u"note"_s}));
+        QCOMPARE(after->comment, u"Edited"_s);
+        QVERIFY(after->column(u"email")->nullable);
+        QCOMPARE(after->column(u"email")->comment, u"Login's address"_s);
+        QCOMPARE(after->column(u"status")->type, u"character varying(20)"_s);
+        QVERIFY(after->column(u"status")->defaultExpr.startsWith(u"'active'"_s));
+        QVERIFY(!after->column(u"status")->nullable);
+        QVERIFY(after->column(u"note")->defaultExpr.startsWith(u"'n/a'"_s));
+        QCOMPARE(after->primaryKey, QStringList{u"id"_s});
+        verifyRoundTrip(*after);
+
+        // A failing step rolls the whole plan back: nothing of it is left.
+        change = unchanged(*after);
+        change.after.columns[1].name = u"mail"_s;
+        change.after.columns[2].type = u"int"_s; // 'x' is no integer
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
+        QVERIFY(plan);
+        exec(u"BEGIN"_s);
+        bool failed = false;
+        for (const DdlStep &step : plan->steps) {
+            Statement s;
+            s.sql = step.sql;
+            Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
+            if (!c) {
+                failed = true;
+                break;
+            }
+            (*c)->close();
+        }
+        exec(u"ROLLBACK"_s);
+        QVERIFY(failed);
+        const Result<TableDef> kept = cat().table(nodePath(group::Tables, u"edited"_s));
+        QVERIFY(kept);
+        QVERIFY(kept->column(u"email"));
+        exec(u"DROP TABLE owl_cat.edited"_s);
     }
 };
 

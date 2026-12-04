@@ -15,6 +15,10 @@ public:
 
     QString quoteLiteral(const Value &value) const override;
     StatementClass classify(QStringView statement) const override;
+    TableEditFeatures tableEditFeatures() const override;
+    // Drops, renames, column changes, adds, comments and the table's rename, in one
+    // transaction (DDL is transactional). New columns go last: existing ones can't move.
+    Result<DdlPlan> tableChanges(const TableChange &change) const override;
 
 protected:
     bool

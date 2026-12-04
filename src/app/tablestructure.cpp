@@ -3,10 +3,15 @@
 
 #include "appcontext.h"
 #include "owl/core/catalogcache.h"
+#include "owl/core/connectionworker.h"
+#include "owl/core/driver.h"
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QPointer>
 #include <QSet>
+
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -98,6 +103,7 @@ void TableStructure::sessionStateChanged(const QString &sessionId)
     if (sessionId != m_sessionId)
         return;
     emit stateChanged(); // connected
+    emit editsChanged(); // lockReason
     const Session *s = session();
     if (s && s->state() == Session::State::Connected) {
         if (!m_def || !m_error.isEmpty())
@@ -183,6 +189,7 @@ void TableStructure::start()
 
 void TableStructure::reload()
 {
+    discard();
     Session *s = session();
     CatalogCache *cache = s && s->state() == Session::State::Connected
         ? s->catalogFor(m_path.find(kind::Database))
@@ -201,8 +208,27 @@ void TableStructure::takeDefinition()
     setLoading(false);
     if (!def)
         return;
+    const bool pending = changeCount() > 0; // against the definition they were made on
     m_def = std::move(def);
     emit definitionChanged();
+    if (!pending) {
+        resetEdits();
+    } else {
+        // Changed elsewhere while edits are staged: they stay; a column that is gone is new now.
+        QSet<QString> names;
+        const std::optional<TableDef> &now = m_def;
+        if (now) {
+            for (const ColumnDef &c : now->columns)
+                names.insert(c.name);
+        }
+        for (EditRow &row : m_rows) {
+            if (!row.origin.isEmpty() && !names.contains(row.origin)) {
+                row.origin.clear();
+                row.removed = false;
+            }
+        }
+    }
+    editsUpdated();
 }
 
 void TableStructure::takeDdl()
@@ -240,9 +266,34 @@ QVariantList TableStructure::columns() const
         for (const QString &c : fk.columns)
             referencing.insert(c);
     }
+    QHash<QString, const ColumnDef *> original;
+    for (const ColumnDef &c : def->columns)
+        original.insert(c.name, &c);
     QVariantList out;
-    out.reserve(def->columns.size());
-    for (const ColumnDef &c : def->columns) {
+    out.reserve(m_rows.size());
+    for (const EditRow &row : m_rows) {
+        const ColumnDef &c = row.column;
+        const ColumnDef *was = original.value(row.origin);
+        QStringList changed;
+        if (was) {
+            if (c.name != was->name)
+                changed << u"name"_s;
+            if (c.type != was->type)
+                changed << u"type"_s;
+            if (c.nullable != was->nullable)
+                changed << u"nullable"_s;
+            if (c.defaultExpr != was->defaultExpr)
+                changed << u"defaultExpr"_s;
+            if (c.comment != was->comment)
+                changed << u"comment"_s;
+            if (c.autoIncrement != was->autoIncrement)
+                changed << u"autoIncrement"_s;
+        }
+        const QString state = !was ? u"new"_s
+            : row.removed          ? u"removed"_s
+            : !changed.isEmpty()   ? u"edited"_s
+                                   : QString();
+        const QString key = was ? was->name : QString();
         out << QVariantMap{{u"name"_s, c.name},
                            {u"type"_s, c.type},
                            {u"nullable"_s, c.nullable},
@@ -252,8 +303,12 @@ QVariantList TableStructure::columns() const
                            {u"collation"_s, c.collation},
                            {u"comment"_s, c.comment},
                            {u"enumValues"_s, c.enumValues},
-                           {u"primaryKey"_s, static_cast<int>(def->primaryKey.indexOf(c.name)) + 1},
-                           {u"foreignKey"_s, referencing.contains(c.name)}};
+                           {u"primaryKey"_s,
+                            key.isEmpty() ? 0 : static_cast<int>(def->primaryKey.indexOf(key)) + 1},
+                           {u"foreignKey"_s, !key.isEmpty() && referencing.contains(key)},
+                           {u"origin"_s, row.origin},
+                           {u"state"_s, state},
+                           {u"changed"_s, changed}};
     }
     return out;
 }
@@ -342,6 +397,370 @@ QVariantList TableStructure::triggers() const
                            {u"definition"_s, t.definition}};
     }
     return out;
+}
+
+// Editing ---------------------------------------------------------------------------------
+
+const IDialect *TableStructure::dialect() const
+{
+    const Session *s = session();
+    return s && s->driver() ? &s->driver()->dialect() : nullptr;
+}
+
+QString TableStructure::lockReason() const
+{
+    const std::optional<TableDef> &def = m_def;
+    if (!def)
+        return tr("The structure is not loaded.");
+    if (def->kind != u"table"_s)
+        return tr("Only tables can be edited here; change a view's definition in a query tab.");
+    const Session *s = session();
+    if (!s || s->state() != Session::State::Connected)
+        return tr("Not connected.");
+    if (s->info().options.readOnly)
+        return tr("The session is read-only.");
+    const IDialect *dia = dialect();
+    if (!dia || !dia->tableEditFeatures().columns)
+        return tr("Editing the structure is not available for this engine yet.");
+    return {};
+}
+
+bool TableStructure::canReorder() const
+{
+    const IDialect *dia = dialect();
+    return dia && dia->tableEditFeatures().reorder;
+}
+
+void TableStructure::resetEdits()
+{
+    m_rows.clear();
+    m_name.clear();
+    m_comment.clear();
+    const std::optional<TableDef> &def = m_def;
+    if (def) {
+        for (const ColumnDef &c : def->columns)
+            m_rows.append({.column = c, .origin = c.name, .removed = false});
+        m_name = def->name;
+        m_comment = def->comment;
+    }
+}
+
+TableChange TableStructure::change() const
+{
+    TableChange out;
+    const std::optional<TableDef> &def = m_def;
+    if (!def)
+        return out;
+    out.before = *def;
+    out.after = *def;
+    out.after.name = m_name;
+    out.after.comment = m_comment;
+    out.after.columns.clear();
+    for (const EditRow &row : m_rows) {
+        if (row.removed)
+            continue;
+        out.after.columns.append(row.column);
+        out.origins.append(row.origin);
+    }
+    return out;
+}
+
+int TableStructure::changeCount() const
+{
+    const std::optional<TableDef> &def = m_def;
+    if (!def)
+        return 0;
+    int count = 0;
+    QStringList kept; // existing columns, in their new order
+    for (const EditRow &row : m_rows) {
+        if (row.origin.isEmpty() || row.removed) {
+            ++count;
+            continue;
+        }
+        kept << row.origin;
+        const auto was = std::ranges::find(def->columns, row.origin, &ColumnDef::name);
+        if (was != def->columns.end() && !(*was == row.column))
+            ++count;
+    }
+    QStringList order;
+    for (const ColumnDef &c : def->columns) {
+        if (kept.contains(c.name))
+            order << c.name;
+    }
+    if (order != kept)
+        ++count;
+    if (m_name != def->name)
+        ++count;
+    if (m_comment != def->comment)
+        ++count;
+    return count;
+}
+
+void TableStructure::editsUpdated()
+{
+    m_plan.reset();
+    const IDialect *dia = dialect();
+    if (dia && m_def && changeCount() > 0 && lockReason().isEmpty())
+        m_plan = dia->tableChanges(change());
+    emit editsChanged();
+}
+
+QStringList TableStructure::statements() const
+{
+    QStringList out;
+    const std::optional<Result<DdlPlan>> &plan = m_plan;
+    if (plan && plan->has_value()) {
+        for (const DdlStep &step : (*plan)->steps)
+            out << step.sql;
+    }
+    return out;
+}
+
+QString TableStructure::previewError() const
+{
+    const std::optional<Result<DdlPlan>> &plan = m_plan;
+    return plan && !plan->has_value() ? plan->error().message : QString();
+}
+
+QStringList TableStructure::destructive() const
+{
+    QStringList out;
+    const std::optional<Result<DdlPlan>> &plan = m_plan;
+    if (plan && plan->has_value()) {
+        for (const DdlStep &step : (*plan)->steps) {
+            if (step.destructive)
+                out << step.note;
+        }
+    }
+    return out;
+}
+
+bool TableStructure::isTransactional() const
+{
+    const std::optional<Result<DdlPlan>> &plan = m_plan;
+    return plan && plan->has_value() && (*plan)->transactional;
+}
+
+void TableStructure::setTableName(const QString &name)
+{
+    if (name == m_name || !m_def)
+        return;
+    m_name = name;
+    editsUpdated();
+}
+
+void TableStructure::setTableComment(const QString &comment)
+{
+    if (comment == m_comment || !m_def)
+        return;
+    m_comment = comment;
+    editsUpdated();
+}
+
+bool TableStructure::setColumnValue(int row, const QString &field, const QVariant &value)
+{
+    if (row < 0 || row >= m_rows.size())
+        return false;
+    EditRow &edit = m_rows[row];
+    ColumnDef &c = edit.column;
+    const bool existing = !edit.origin.isEmpty();
+    if (edit.removed)
+        return false;
+    // A generated column keeps its expression; only its name and comment change here.
+    if (!c.generatedExpr.isEmpty() && field != u"name"_s && field != u"comment"_s)
+        return false;
+    if (field == u"name"_s)
+        c.name = value.toString().trimmed();
+    else if (field == u"type"_s)
+        c.type = value.toString().trimmed();
+    else if (field == u"nullable"_s)
+        c.nullable = value.toBool();
+    else if (field == u"defaultExpr"_s)
+        c.defaultExpr = value.toString().trimmed();
+    else if (field == u"comment"_s)
+        c.comment = value.toString();
+    else if (field == u"autoIncrement"_s && !existing)
+        c.autoIncrement = value.toBool();
+    else
+        return false;
+    editsUpdated();
+    return true;
+}
+
+int TableStructure::addColumn(int afterRow)
+{
+    if (!m_def)
+        return -1;
+    QSet<QString> names;
+    for (const EditRow &row : std::as_const(m_rows))
+        names.insert(row.column.name.toLower());
+    QString name;
+    do {
+        name = u"column_%1"_s.arg(++m_newColumns);
+    } while (names.contains(name));
+    ColumnDef c;
+    c.name = name;
+    c.type = driverId() == u"mysql"_s ? u"varchar(255)"_s : u"text"_s;
+    c.nullable = true;
+    qsizetype at = m_rows.size();
+    if (canReorder() && afterRow >= 0 && afterRow < m_rows.size())
+        at = afterRow + 1;
+    m_rows.insert(at, {.column = c, .origin = {}, .removed = false});
+    editsUpdated();
+    return static_cast<int>(at);
+}
+
+void TableStructure::removeColumn(int row)
+{
+    if (row < 0 || row >= m_rows.size())
+        return;
+    if (m_rows.at(row).origin.isEmpty())
+        m_rows.removeAt(row);
+    else
+        m_rows[row].removed = !m_rows.at(row).removed;
+    editsUpdated();
+}
+
+void TableStructure::revertColumn(int row)
+{
+    const std::optional<TableDef> &def = m_def;
+    if (row < 0 || row >= m_rows.size() || !def)
+        return;
+    EditRow &edit = m_rows[row];
+    if (edit.origin.isEmpty()) {
+        m_rows.removeAt(row);
+    } else {
+        const auto was = std::ranges::find(def->columns, edit.origin, &ColumnDef::name);
+        if (was != def->columns.end())
+            edit.column = *was;
+        edit.removed = false;
+    }
+    editsUpdated();
+}
+
+// Engines that can't reorder keep existing columns where they are: only new ones (at the end)
+// move, among themselves.
+bool TableStructure::canMove(int row, int delta) const
+{
+    const qsizetype to = qsizetype{row} + delta;
+    if (row < 0 || row >= m_rows.size() || to < 0 || to >= m_rows.size() || delta == 0)
+        return false;
+    if (canReorder())
+        return true;
+    return m_rows.at(row).origin.isEmpty() && m_rows.at(to).origin.isEmpty();
+}
+
+bool TableStructure::moveColumn(int row, int delta)
+{
+    if (!canMove(row, delta))
+        return false;
+    m_rows.move(row, row + delta);
+    editsUpdated();
+    return true;
+}
+
+void TableStructure::discard()
+{
+    resetEdits();
+    m_applyError.clear();
+    emit applyStateChanged();
+    editsUpdated();
+}
+
+// On the database's shared connection (decision 212). A transactional plan (PostgreSQL) runs
+// between BEGIN and COMMIT, rolled back on the first error; otherwise each step commits itself
+// (MySQL's single ALTER is atomic). Never inside a transaction left open on that connection: DDL
+// would commit it (MySQL) or stay uncommitted with it (PostgreSQL).
+void TableStructure::apply()
+{
+    Session *s = session();
+    ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
+    const std::optional<TableDef> &def = m_def;
+    const QStringList steps = statements();
+    if (m_applying || !worker || !s->driver() || !def || steps.isEmpty() || !lockReason().isEmpty())
+        return;
+    const bool transactional = isTransactional();
+    const QString begin = s->driver()->dialect().beginTransactionSql();
+    const ExecOptions options = s->defaultExecOptions();
+    ObjectPath newPath = m_path;
+    if (m_name != def->name && !newPath.isRoot())
+        newPath.parts.last().name = m_name;
+    m_applying = true;
+    m_applyError.clear();
+    emit applyStateChanged();
+
+    QPointer<TableStructure> self(this);
+    worker->runTask([self, worker, steps, transactional, begin, options, newPath](IConnection *c) {
+        QString error;
+        const auto exec = [&](const QString &sql, StatementOrigin origin) -> bool {
+            Result<std::unique_ptr<IResultCursor>> r
+                = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
+            if (!r) {
+                error = r.error().message;
+                return false;
+            }
+            (*r)->close();
+            return true;
+        };
+        if (!c) {
+            error = tr("Not connected");
+        } else if (c->txState() != TxState::Idle) {
+            error = tr("A transaction is open on this database's connection (the data tab): "
+                       "commit or roll it back first.");
+        } else if (!transactional || exec(begin, StatementOrigin::Internal)) {
+            bool ok = true;
+            for (const QString &sql : steps) {
+                ok = exec(sql, StatementOrigin::User);
+                if (!ok)
+                    break;
+            }
+            if (transactional) {
+                if (ok) {
+                    exec(u"COMMIT"_s, StatementOrigin::Internal);
+                } else {
+                    const QString failed = error;
+                    exec(u"ROLLBACK"_s, StatementOrigin::Internal);
+                    error = failed;
+                }
+            }
+        }
+        QMetaObject::invokeMethod(
+            worker,
+            [self, error, newPath] {
+                if (self)
+                    self->applyFinished(error, newPath);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void TableStructure::applyFinished(const QString &error, const ObjectPath &newPath)
+{
+    m_applying = false;
+    if (!error.isEmpty()) {
+        m_applyError = error;
+        emit applyStateChanged();
+        return;
+    }
+    m_applyError.clear();
+    emit applyStateChanged();
+    const ObjectPath parent = m_path.parent();
+    if (newPath != m_path) {
+        m_path = newPath;
+        emit targetChanged();
+    }
+    // What was applied stands until the reload brings the server's own definition.
+    m_def = change().after;
+    resetEdits();
+    editsUpdated();
+    // The parent covers both names: the tree lists the table again, and this tab reloads.
+    Session *s = session();
+    CatalogCache *cache = s ? s->catalogFor(m_path.find(kind::Database)) : nullptr;
+    if (cache && !parent.isRoot())
+        cache->invalidate(parent);
+    else
+        start();
+    emit applied(m_path.toVariant());
 }
 
 } // namespace owl::app

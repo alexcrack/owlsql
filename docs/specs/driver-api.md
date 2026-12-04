@@ -339,8 +339,8 @@ public:
     virtual QList<Placeholder> placeholders(QStringView stmt) const = 0;
 
     // SQL generation (ChangeSet → statements; always previewed before running)
-    virtual QStringList tableDdl(const TableDef* before, const TableDef& after,
-                                 const ServerInfo&) const = 0;      // CREATE or ALTER diff
+    virtual TableEditFeatures tableEditFeatures() const = 0;        // what can be edited
+    virtual Result<DdlPlan> tableChanges(const TableChange&) const = 0; // ALTER diff (decision 213)
     virtual QStringList rowChanges(const RowChangeSet&) const = 0;  // INSERT/UPDATE/DELETE by PK
     virtual QString browseQuery(const BrowseRequest&) const = 0;    // SELECT … WHERE … ORDER … LIMIT/OFFSET
 };
@@ -361,6 +361,16 @@ public:
 >
 > **`coreApiVersion` 7 (M2.1b):** `ColumnDef::enumValues` / `isSet` — PostgreSQL enum labels in
 > their sort order, MySQL ENUM / SET members parsed from `COLUMN_TYPE` — for the grid's pickers.
+>
+> **`coreApiVersion` 10 (M2, decision 213):** `tableChanges(TableChange)` instead of the
+> `tableDdl()` sketched above. `TableChange` = `before` / `after` `TableDef` plus `origins` (per
+> column of `after`, the name it had; "" = new); the result is a `DdlPlan` — `steps` (`sql`,
+> `destructive`, `note` saying what is lost) and `transactional` (run between BEGIN / COMMIT).
+> `tableEditFeatures()` = `{columns, reorder}`; `SqlDialect` defaults to none and fails
+> `Unsupported`. PostgreSQL: one transaction of ALTER / COMMENT statements, no reordering.
+> MySQL: one merged `ALTER TABLE` with CHANGE COLUMN restating full definitions (hence
+> `ColumnDef::onUpdate`) and minimal FIRST / AFTER moves. `checkTableChange()` validates a change
+> for any dialect.
 
 ---
 

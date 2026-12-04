@@ -121,6 +121,7 @@ struct ColumnDef
     // `isSet`: a MySQL SET, any combination of them, comma-separated.
     QStringList enumValues;
     bool isSet = false;
+    QString onUpdate; // MySQL: ON UPDATE expression (CURRENT_TIMESTAMP…); restated by CHANGE
 
     bool operator==(const ColumnDef &) const = default;
 };

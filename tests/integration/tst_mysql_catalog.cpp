@@ -68,6 +68,7 @@ class TestMySqlCatalog : public QObject
     mysql::MySqlDriver m_driver;
     std::unique_ptr<IConnection> m_conn;
     bool m_checks = false; // CHECK constraints reported (MySQL 8.0.16+, MariaDB)
+    bool m_expressionDefaults = false; // DEFAULT (expr) (MySQL 8.0.13+)
 
     void exec(const QString &sql)
     {
@@ -89,6 +90,48 @@ class TestMySqlCatalog : public QObject
         return groupPath(group::Tables).child(ref(kind::Table, name));
     }
 
+    // Runs a structure edit's plan as the structure tab does (decision 212).
+    void applyPlan(const TableChange &change)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->steps.isEmpty());
+        if (plan->transactional)
+            exec(m_driver.dialect().beginTransactionSql());
+        for (const DdlStep &step : plan->steps)
+            exec(step.sql);
+        if (plan->transactional)
+            exec(u"COMMIT"_s);
+    }
+
+    static TableChange unchanged(const TableDef &table)
+    {
+        TableChange change{.before = table, .after = table, .origins = {}};
+        for (const ColumnDef &c : table.columns)
+            change.origins << c.name;
+        return change;
+    }
+
+    static QStringList columnNames(const TableDef &table)
+    {
+        QStringList out;
+        for (const ColumnDef &c : table.columns)
+            out << c.name;
+        return out;
+    }
+
+    // The catalog's own definition, planned back against itself, is no change at all: what it
+    // reports round-trips through the dialect.
+    void verifyRoundTrip(const TableDef &table)
+    {
+        const Result<DdlPlan> plan = m_driver.dialect().tableChanges(unchanged(table));
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QStringList steps;
+        for (const DdlStep &step : plan->steps)
+            steps << step.sql;
+        QVERIFY2(steps.isEmpty(), qPrintable(steps.join(u"; "_s)));
+    }
+
 private slots:
     void initTestCase()
     {
@@ -100,6 +143,7 @@ private slots:
         QVERIFY(m_conn->open(m_server.params));
         const ServerInfo info = m_conn->serverInfo();
         m_checks = info.product == u"MariaDB"_s || info.versionNumber >= 80016;
+        m_expressionDefaults = info.product != u"MariaDB"_s && info.versionNumber >= 80013;
         for (const QString &sql : fixture)
             exec(sql);
     }
@@ -266,6 +310,56 @@ private slots:
                      + cat().table(tablePath(u"orders"_s))->foreignKeys.first().onUpdate
                      + u" ON DELETE CASCADE;\n"_s);
         QVERIFY(!cat().ddl(customerPath.child(ref(kind::Group, group::Columns))));
+    }
+
+    // Structure editing (decision 212): one ALTER TABLE drops, renames, adds and moves columns
+    // (ON UPDATE and expression defaults restated as they were), renames and comments the table.
+    void tableChanges()
+    {
+        // An expression default (MySQL 8.0.13+) must survive being restated.
+        const QString token = m_expressionDefaults ? u"DEFAULT (uuid())"_s : u"DEFAULT 'none'"_s;
+        exec(u"CREATE TABLE owl_cat.edit_me (id int AUTO_INCREMENT PRIMARY KEY, "
+             u"mail varchar(100) NOT NULL, legacy tinyint(1), "
+             u"updated timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
+             u"token varchar(36) %1) COMMENT 'Old'"_s.arg(token));
+        exec(u"INSERT INTO owl_cat.edit_me (mail, legacy) VALUES ('a@b', 1)"_s);
+        const Result<TableDef> before = cat().table(tablePath(u"edit_me"_s));
+        QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));
+        verifyRoundTrip(*before);
+
+        // [id, mail, legacy, updated, token] → [updated, id, code (new), email, token]
+        TableChange change = unchanged(*before);
+        const ColumnDef updated = change.after.columns.at(3);
+        change.after.columns.removeAt(3);
+        change.origins.removeAt(3);
+        change.after.columns.removeAt(2);
+        change.origins.removeAt(2);
+        change.after.columns.prepend(updated);
+        change.origins.prepend(updated.name);
+        change.after.columns[2].name = u"email"_s;
+        change.after.columns[2].comment = u"it's"_s;
+        ColumnDef code;
+        code.name = u"code"_s;
+        code.type = u"varchar(10)"_s;
+        code.defaultExpr = u"'none'"_s;
+        change.after.columns.insert(2, code);
+        change.origins.insert(2, QString());
+        change.after.name = u"edited"_s;
+        change.after.comment = u"Edited"_s;
+        applyPlan(change);
+
+        const Result<TableDef> after = cat().table(tablePath(u"edited"_s));
+        QVERIFY2(after, qPrintable(after ? QString() : after.error().toString()));
+        QCOMPARE(columnNames(*after),
+                 (QStringList{u"updated"_s, u"id"_s, u"code"_s, u"email"_s, u"token"_s}));
+        QCOMPARE(after->comment, u"Edited"_s);
+        QCOMPARE(after->column(u"email")->comment, u"it's"_s);
+        QVERIFY(!after->column(u"email")->nullable);
+        QVERIFY(after->column(u"id")->autoIncrement);
+        QVERIFY(!after->column(u"updated")->onUpdate.isEmpty());
+        QCOMPARE(after->column(u"code")->defaultExpr, u"'none'"_s);
+        verifyRoundTrip(*after);
+        exec(u"DROP TABLE owl_cat.edited"_s);
     }
 };
 

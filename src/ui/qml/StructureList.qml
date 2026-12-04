@@ -8,12 +8,14 @@ import OwlSql.Theme
 
 // A read-only list for the structure tab's sections (decision 212): a header row and one row per
 // item, cells as text. `columns`: [{ title, width (px; 0 = fill), mono }]; `rows`: arrays of
-// cell texts; `marks`: per row, a short accent label shown in the first column ("PK", "FK"…).
+// cell texts; `rowStates`: per row, a staged edit ("new", "edited", "removed"; decision 212)
+// that tints it.
 Rectangle {
     id: root
 
     property var columns: []
     property var rows: []
+    property var rowStates: []
     property string emptyText
     property int currentRow: -1
 
@@ -75,10 +77,20 @@ Rectangle {
                 required property var modelData
                 required property int index
 
+                readonly property string rowState: root.rowStates[rowItem.index] ?? ""
+
                 width: ListView.view.width
                 implicitHeight: Theme.size.row + Theme.space.xs
                 color: rowItem.index === root.currentRow ? Theme.color.bgSelected : rowHover.hovered
-                                                           ? Theme.color.bgHover : "transparent"
+                                                           ? Theme.color.bgHover : rowItem.rowState
+                                                             === "new" ? Theme.color.successSubtle :
+                                                                         rowItem.rowState
+                                                                         === "edited"
+                                                                         ? Theme.color.warningSubtle :
+                                                                           rowItem.rowState
+                                                                           === "removed"
+                                                                           ? Theme.color.dangerSubtle :
+                                                                             "transparent"
 
                 HoverHandler {
                     id: rowHover
@@ -106,7 +118,11 @@ Rectangle {
                             Layout.preferredWidth: modelData.width > 0 ? modelData.width : -1
                             Layout.fillWidth: modelData.width === 0
                             text: rowItem.modelData[index] ?? ""
-                            font: modelData.mono ? Theme.font.grid : Theme.font.ui
+                            font.family: (modelData.mono ? Theme.font.grid : Theme.font.ui).family
+                            font.pixelSize: (modelData.mono ? Theme.font.grid :
+                                                              Theme.font.ui).pixelSize
+
+                            font.strikeout: rowItem.rowState === "removed"
                             color: modelData.accent ? Theme.color.accentText : modelData.muted
                                                       ? Theme.color.textSecondary :
                                                         Theme.color.textPrimary
