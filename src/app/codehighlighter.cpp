@@ -22,6 +22,8 @@ QString CodeHighlighter::definitionFor(const QString &language)
         return u"XML"_s;
     if (language == u"sql")
         return u"SQL"_s;
+    if (language.startsWith(u"sql:")) // the engine's dialect, as in the SQL editor
+        return EditorHighlighter::definitionForDriver(language.mid(4));
     return {};
 }
 

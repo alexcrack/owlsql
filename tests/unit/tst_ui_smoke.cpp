@@ -597,6 +597,34 @@ private slots:
         window->setProperty("currentTab", productTab);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
+        // The product's structure in its own tab (decision 212): F4 on the data tab.
+        owl::app::CommandRegistry::instance()->trigger(u"object.structure"_s);
+        QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+        QTRY_VERIFY(findItem(window->contentItem(), u"structureTab"_s));
+        QQuickItem *structureTab = findItem(window->contentItem(), u"structureTab"_s);
+        QQuickItem *columnsList = findItem(structureTab, u"columnsList"_s);
+        QVERIFY(columnsList);
+        QTRY_VERIFY(findItem(columnsList, u"structureRows"_s)->property("count").toInt() > 0);
+        QTest::qWait(150);
+        saveShot(window, u"structure-columns-"_s + theme);
+        QQuickItem *sectionsBar = findItem(structureTab, u"structureSections"_s);
+        QVERIFY(sectionsBar);
+        sectionsBar->setProperty("currentIndex", 5);
+        QQuickItem *ddlText = findItem(structureTab, u"ddlText"_s);
+        QVERIFY(ddlText);
+        QTRY_VERIFY(ddlText->property("text").toString().contains(u"CREATE TABLE"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-ddl-"_s + theme);
+        // F4 again focuses the same tab; then it closes without asking.
+        window->setProperty("currentTab", productTab);
+        owl::app::CommandRegistry::instance()->trigger(u"object.structure"_s);
+        QTRY_COMPARE(window->property("currentTab").toInt(), 2);
+        QCOMPARE(window->property("tabCount").toInt(), 3);
+        owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
+        QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+        window->setProperty("currentTab", productTab);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
         QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);

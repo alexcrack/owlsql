@@ -119,7 +119,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] 2.1c Editing query results (columns mapped to a base table with its row key; decision 210) (#40).
 - [x] FK jump + lookup picker (decision 209) (#39).
 - [x] Transactions: auto-commit toggle, open-TX indicator; prod safety guards (decision 211) (#41).
-- [ ] Table structure editor with DDL preview.
+- [ ] Table structure editor with DDL preview (decision 212), in slices:
+  - [x] a. Read-only Structure tab: columns, indexes & keys, foreign keys, checks, triggers, DDL;
+    opened from the data tab, the tree's menu and F4 (#42).
+  - [ ] b. `tableDdl()` diff and editing columns and the table (PostgreSQL, MySQL).
+  - [ ] c. Indexes, keys, foreign keys and checks.
+  - [ ] d. SQLite table-rebuild recipe.
+  - [ ] e. New Table.
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
 - [ ] SQLite column origin metadata (`SQLITE_ENABLE_COLUMN_METADATA` via a vcpkg overlay port) so
   SQLite query results can be edited (from M1.5).

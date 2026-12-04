@@ -11,6 +11,7 @@
 #include "sessionstore.h"
 #include "sqlitedriver.h"
 #include "tablebrowser.h"
+#include "tablestructure.h"
 
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -300,6 +301,68 @@ private slots:
         QVERIFY(!browser.sql().contains(u"ORDER BY"_s));
         QCOMPARE(browser.model()->rowCount(), 3); // 1.5, 3.0, 4.5
         QCOMPARE(browser.totalRows(), 3);
+    }
+
+    // A structure tab's definition (decision 212): columns with their keys, indexes, foreign keys,
+    // the CREATE text; a view has columns only; reloading after DDL shows the change.
+    void structure()
+    {
+        TableStructure structure(m_manager.get());
+        structure.setSessionId(m_sessionId);
+        structure.setPath(pathTo(u"table"_s, u"gadget"_s));
+        structure.componentComplete();
+        QTRY_VERIFY(structure.isLoaded());
+        QTRY_VERIFY(!structure.ddl().isEmpty());
+        QCOMPARE(structure.error(), QString());
+        QCOMPARE(structure.table().value(u"name"_s).toString(), u"gadget"_s);
+        QCOMPARE(structure.driverId(), u"sqlite"_s);
+        const QVariantList columns = structure.columns();
+        QCOMPARE(columns.size(), 5);
+        QCOMPARE(columns.at(0).toMap().value(u"name"_s).toString(), u"id"_s);
+        QCOMPARE(columns.at(0).toMap().value(u"primaryKey"_s).toInt(), 1);
+        QVERIFY(!columns.at(0).toMap().value(u"foreignKey"_s).toBool());
+        QCOMPARE(columns.at(2).toMap().value(u"name"_s).toString(), u"category_id"_s);
+        QCOMPARE(columns.at(2).toMap().value(u"primaryKey"_s).toInt(), 0);
+        QVERIFY(columns.at(2).toMap().value(u"foreignKey"_s).toBool());
+        QCOMPARE(structure.foreignKeys().size(), 2);
+        QVERIFY(structure.ddl().contains(u"CREATE TABLE"_s));
+        const QVariantList indexes = structure.indexes();
+        QVERIFY(!indexes.isEmpty());
+        QCOMPARE(indexes.first().toMap().value(u"kind"_s).toString(), u"primary"_s);
+
+        // The composite key keeps its order.
+        TableStructure pair(m_manager.get());
+        pair.setSessionId(m_sessionId);
+        pair.setPath(pathTo(u"table"_s, u"pair"_s));
+        pair.componentComplete();
+        QTRY_VERIFY(pair.isLoaded());
+        QCOMPARE(pair.columns().at(1).toMap().value(u"primaryKey"_s).toInt(), 2);
+
+        TableStructure view(m_manager.get());
+        view.setSessionId(m_sessionId);
+        view.setPath(pathTo(u"view"_s, u"cheap"_s));
+        view.componentComplete();
+        QTRY_VERIFY(view.isLoaded());
+        QCOMPARE(view.table().value(u"kind"_s).toString(), u"view"_s);
+        QCOMPARE(view.columns().size(), 2);
+        QVERIFY(view.indexes().isEmpty());
+
+        // DDL elsewhere (here: straight into the file) shows after a reload.
+        execInTarget({u"CREATE INDEX gadget_name ON gadget (name)"_s});
+        QSignalSpy changed(&structure, &TableStructure::definitionChanged);
+        structure.reload();
+        QTRY_VERIFY(!changed.isEmpty());
+        QTRY_VERIFY(!structure.isLoading());
+        bool found = false;
+        for (const QVariant &index : structure.indexes())
+            found = found || index.toMap().value(u"name"_s).toString() == u"gadget_name"_s;
+        QVERIFY(found);
+        execInTarget({u"DROP INDEX gadget_name"_s});
+
+        // Disconnected: what was loaded stays.
+        m_manager->close(m_sessionId);
+        QTRY_VERIFY(!structure.isConnected());
+        QVERIFY(structure.isLoaded());
     }
 
     void errorsAndDisconnecting()

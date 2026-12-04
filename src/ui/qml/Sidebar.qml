@@ -16,6 +16,7 @@ Rectangle {
     signal objectOpened(string sessionId, var path, string title, string icon)
     // `database`: the clicked node's (empty: the session's).
     signal queryRequested(string sessionId, string database)
+    signal structureRequested(string sessionId, var path, string name)
 
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
@@ -29,6 +30,16 @@ Rectangle {
         const row = tree.rowAtIndex(index);
         if (row >= 0)
             tree.toggleExpanded(row);
+    }
+
+    // F4 in the tree: the selected table's or view's structure.
+    function structureOfCurrent() {
+        const index = tree.currentIndex();
+        if (!index.valid)
+            return;
+        const node = ObjectTree.nodeInfo(index);
+        if (node.nodeType === "object" && ["table", "view", "matview"].includes(node.kind))
+            root.structureRequested(node.sessionId, node.path, node.name);
     }
 
     function refreshCurrent() {
@@ -235,6 +246,18 @@ Rectangle {
             height: visible ? implicitHeight : 0
             text: qsTr("Open")
             onTriggered: root.activate(contextMenu.index)
+        }
+        MenuItem {
+            objectName: "structureMenuItem"
+            visible: contextMenu.onObject && ["table", "view", "matview"].includes(contextMenu.row
+                                                                                   ?.kind ?? "")
+            height: visible ? implicitHeight : 0
+            text: contextMenu.row?.kind === "table" ? qsTr("Edit Structure…") : qsTr(
+                                                          "Show Structure")
+            onTriggered: {
+                const node = ObjectTree.nodeInfo(contextMenu.index);
+                root.structureRequested(node.sessionId, node.path, node.name);
+            }
         }
         MenuItem {
             visible: contextMenu.onSession || contextMenu.onObject

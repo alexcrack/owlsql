@@ -277,11 +277,14 @@ Result<TableDef> SqliteCatalog::table(const ObjectPath &path)
     for (const auto &[order, column] : pk)
         t.primaryKey.append(column);
     if (t.primaryKey.size() == 1 && !t.options.contains(QStringLiteral("withoutRowid"))) {
-        // INTEGER PRIMARY KEY is the rowid: assigned automatically.
+        // INTEGER PRIMARY KEY is the rowid: assigned automatically, never NULL (a NULL
+        // inserted takes the next value), whatever table_info says.
         for (ColumnDef &c : t.columns) {
             if (c.name == t.primaryKey.first()
-                && c.type.compare(u"INTEGER", Qt::CaseInsensitive) == 0)
+                && c.type.compare(u"INTEGER", Qt::CaseInsensitive) == 0) {
                 c.autoIncrement = true;
+                c.nullable = false;
+            }
         }
     }
     if (t.kind == kind::View)

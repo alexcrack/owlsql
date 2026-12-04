@@ -29,6 +29,8 @@ Rectangle {
 
     // A foreign key followed (specs/data-grid.md §7): Main opens or focuses the parent's tab.
     signal openReference(var path, string title, string filter)
+    // Its structure tab (decision 212).
+    signal openStructure
 
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
@@ -274,6 +276,18 @@ Rectangle {
                     icon.name: "columns"
                     ToolTip.text: qsTr("Columns…")
                     onClicked: grid.openColumnChooser()
+                }
+
+                Button {
+                    objectName: "structureButton"
+                    small: true
+                    variant: "ghost"
+                    icon.name: "list-details"
+                    text: qsTr("Structure")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Commands.title("object.structure") + " (" + Commands.shortcutText(
+                                      "object.structure") + ")"
+                    onClicked: root.openStructure()
                 }
             }
 

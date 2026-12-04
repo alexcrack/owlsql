@@ -37,6 +37,7 @@ qt_add_qml_module(owlsql_app
         settings.h settings.cpp
         singleinstance.h singleinstance.cpp
         tablebrowser.h tablebrowser.cpp
+        tablestructure.h tablestructure.cpp
         uistate.h uistate.cpp
         watchedfile.h watchedfile.cpp
     QML_FILES
