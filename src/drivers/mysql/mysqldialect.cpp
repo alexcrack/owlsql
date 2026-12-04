@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mysqldialect.h"
 
+#include <QRegularExpression>
 #include <QSet>
+
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
 
 namespace owl::mysql {
 
@@ -253,8 +258,39 @@ QString MySqlDialect::insertDefaultsSql(const QString &qualifiedTable) const
 
 TableEditFeatures MySqlDialect::tableEditFeatures() const
 {
-    return {.columns = true, .reorder = true};
+    return {.columns = true, .reorder = true, .keys = true, .foreignKeys = true, .checks = true};
 }
+
+namespace {
+
+// An index part as ADD INDEX takes it: a column quoted, a prefix (`name(10)`) with its length,
+// an expression in parentheses (MySQL 8.0.13+). The catalog can't report an expression part
+// ("<expression>"): such an index can be dropped, not created again.
+Result<QString> indexPart(const MySqlDialect &dialect, const TableDef &table, const QString &part)
+{
+    static const QRegularExpression prefix(uR"(^`?([^`(]+)`?\((\d+)\)$)"_s);
+    const QString p = part.trimmed();
+    if (table.column(p))
+        return dialect.quoteIdentifier(p);
+    if (p == u"<expression>"_s)
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("An index on an expression can't be changed here: the server "
+                                   "doesn't report the expression."));
+    if (const QRegularExpressionMatch m = prefix.match(p);
+        m.hasMatch() && table.column(m.captured(1)))
+        return dialect.quoteIdentifier(m.captured(1)) + u'(' + m.captured(2) + u')';
+    return u'(' + p + u')';
+}
+
+QString quoteList(const MySqlDialect &dialect, const QStringList &names)
+{
+    QStringList out;
+    for (const QString &n : names)
+        out << dialect.quoteIdentifier(n);
+    return out.join(u", "_s);
+}
+
+} // namespace
 
 Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
 {
@@ -321,8 +357,63 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
             staying.insert(keptAfter.at(i));
     }
 
+    // Keys and constraints: dropped first, added after the columns. MySQL renames indexes
+    // only; a renamed FK or check is dropped and added again.
+    TableObjectChanges objects = tableObjectChanges(change);
+    for (const auto &[from, to] : objects.renameForeignKeys) {
+        const auto was = std::ranges::find(before.foreignKeys, from, &ForeignKeyDef::name);
+        const auto now = std::ranges::find(after.foreignKeys, to, &ForeignKeyDef::name);
+        if (was != before.foreignKeys.end() && now != after.foreignKeys.end()) {
+            objects.dropForeignKeys << *was;
+            objects.addForeignKeys << *now;
+        }
+    }
+    for (const auto &[from, to] : objects.renameChecks) {
+        const auto was = std::ranges::find(before.checks, from, &ConstraintDef::name);
+        const auto now = std::ranges::find(after.checks, to, &ConstraintDef::name);
+        if (was != before.checks.end() && now != after.checks.end()) {
+            objects.dropChecks << *was;
+            objects.addChecks << *now;
+        }
+    }
     QStringList clauses;
     QStringList dropped;
+    QStringList lost; // keys whose guarantee goes
+    QStringList renames; // FK columns, renamed first
+    QSet<QString> fkColumns;
+    for (const ForeignKeyDef &fk : before.foreignKeys) {
+        if (std::ranges::none_of(objects.dropForeignKeys,
+                                 [&](const ForeignKeyDef &d) { return d.name == fk.name; })) {
+            for (const QString &c : fk.columns)
+                fkColumns.insert(c);
+        }
+    }
+    // MySQL can't drop a foreign key and add one by the same name in one statement: those
+    // drops run first, on their own.
+    QStringList firstDrops;
+    for (const ForeignKeyDef &fk : objects.dropForeignKeys) {
+        const QString clause = QStringLiteral("DROP FOREIGN KEY %1").arg(quoteIdentifier(fk.name));
+        if (std::ranges::any_of(objects.addForeignKeys,
+                                [&](const ForeignKeyDef &a) { return a.name == fk.name; }))
+            firstDrops << clause;
+        else
+            clauses << clause;
+    }
+    for (const ConstraintDef &c : objects.dropChecks)
+        clauses << QStringLiteral("DROP CONSTRAINT %1").arg(quoteIdentifier(c.name));
+    if (!objects.dropPrimary.isEmpty()) {
+        clauses << QStringLiteral("DROP PRIMARY KEY");
+        if (!objects.addPrimary)
+            lost << QStringLiteral("the primary key");
+    }
+    for (const ConstraintDef &u : objects.dropUniques) {
+        clauses << QStringLiteral("DROP INDEX %1").arg(quoteIdentifier(u.name));
+        if (std::ranges::none_of(objects.addUniques,
+                                 [&](const ConstraintDef &a) { return a.name == u.name; }))
+            lost << QStringLiteral("unique key “%1”").arg(u.name);
+    }
+    for (const IndexDef &i : objects.dropIndexes)
+        clauses << QStringLiteral("DROP INDEX %1").arg(quoteIdentifier(i.name));
     for (const ColumnDef &c : before.columns) {
         if (!change.origins.contains(c.name)) {
             clauses << QStringLiteral("DROP COLUMN %1").arg(quoteIdentifier(c.name));
@@ -354,11 +445,63 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
             return fail(
                 DbError::Category::Unsupported,
                 QStringLiteral("Generated column “%1” can't be changed yet.").arg(was->name));
-        if (same == *was && !moved)
-            continue;
+        // A column of a foreign key that stays is renamed in a statement of its own: MySQL
+        // renames those only in place, and other clauses may need a table copy.
+        ColumnDef current = *was;
+        if (now.name != was->name && fkColumns.contains(was->name)) {
+            current.name = now.name;
+            renames << QStringLiteral("CHANGE COLUMN %1 %2")
+                           .arg(quoteIdentifier(was->name), definition(current));
+        }
+        if (now == current && !moved)
+            continue; // a rename alone is a change too
         clauses << QStringLiteral("CHANGE COLUMN %1 %2")
-                       .arg(quoteIdentifier(was->name), definition(now))
+                       .arg(quoteIdentifier(current.name), definition(now))
                 + (moved ? position : QString());
+    }
+    if (objects.addPrimary)
+        clauses << QStringLiteral("ADD PRIMARY KEY (%1)").arg(quoteList(*this, after.primaryKey));
+    for (const ConstraintDef &u : objects.addUniques)
+        clauses << QStringLiteral("ADD UNIQUE INDEX %1 (%2)")
+                       .arg(quoteIdentifier(u.name), quoteList(*this, u.columns));
+    for (const IndexDef &index : objects.addIndexes) {
+        QStringList parts;
+        for (const QString &part : index.columns) {
+            Result<QString> p = indexPart(*this, after, part);
+            if (!p)
+                return fail(p.error());
+            parts << *p;
+        }
+        const QString method = index.method.toUpper();
+        const QString kind = method == u"FULLTEXT"_s ? u"FULLTEXT "_s
+            : method == u"SPATIAL"_s                 ? u"SPATIAL "_s
+            : index.unique                           ? u"UNIQUE "_s
+                                                     : QString();
+        QString clause = QStringLiteral("ADD %1INDEX %2 (%3)")
+                             .arg(kind, quoteIdentifier(index.name), parts.join(u", "_s));
+        if (method == u"HASH"_s)
+            clause += QStringLiteral(" USING HASH");
+        clauses << clause;
+    }
+    for (const auto &[from, to] : objects.renameIndexes + objects.renameUniques)
+        clauses << QStringLiteral("RENAME INDEX %1 TO %2")
+                       .arg(quoteIdentifier(from), quoteIdentifier(to));
+    for (const ConstraintDef &c : objects.addChecks)
+        clauses << QStringLiteral("ADD CONSTRAINT %1 CHECK (%2)")
+                       .arg(quoteIdentifier(c.name), c.expression.trimmed());
+    for (const ForeignKeyDef &fk : objects.addForeignKeys) {
+        QString clause
+            = QStringLiteral("ADD CONSTRAINT %1 FOREIGN KEY (%2) REFERENCES %3.%4 (%5)")
+                  .arg(quoteIdentifier(fk.name), quoteList(*this, fk.columns),
+                       quoteIdentifier(fk.refSchema.isEmpty() ? before.schema : fk.refSchema),
+                       quoteIdentifier(fk.refTable), quoteList(*this, fk.refColumns));
+        for (const auto &[what, action] :
+             {std::pair{u"UPDATE"_s, fk.onUpdate}, std::pair{u"DELETE"_s, fk.onDelete}}) {
+            const QString a = action.trimmed().toUpper();
+            if (!a.isEmpty() && a != u"NO ACTION"_s && a != u"RESTRICT"_s)
+                clause += QStringLiteral(" ON %1 %2").arg(what, a);
+        }
+        clauses << clause;
     }
     if (after.comment != before.comment)
         clauses << QStringLiteral("COMMENT = ") + quoteLiteral(Value::text(after.comment));
@@ -367,16 +510,29 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
                        .arg(quoteIdentifier(after.schema), quoteIdentifier(after.name));
 
     DdlPlan plan;
+    const QString table = QStringLiteral("ALTER TABLE %1.%2\n    ")
+                              .arg(quoteIdentifier(before.schema), quoteIdentifier(before.name));
+    if (!firstDrops.isEmpty())
+        plan.steps.append(DdlStep{.sql = table + firstDrops.join(QStringLiteral(",\n    ")),
+                                  .destructive = false,
+                                  .note = {}});
+    if (!renames.isEmpty())
+        plan.steps.append(DdlStep{.sql = table + renames.join(QStringLiteral(",\n    ")),
+                                  .destructive = false,
+                                  .note = {}});
     if (clauses.isEmpty())
         return plan;
     DdlStep step;
-    step.sql = QStringLiteral("ALTER TABLE %1.%2\n    ")
-                   .arg(quoteIdentifier(before.schema), quoteIdentifier(before.name))
-        + clauses.join(QStringLiteral(",\n    "));
-    step.destructive = !dropped.isEmpty();
-    if (step.destructive)
-        step.note = QStringLiteral("Deletes column(s) %1 and their values.")
-                        .arg(dropped.join(QStringLiteral(", ")));
+    step.sql = table + clauses.join(QStringLiteral(",\n    "));
+    step.destructive = !dropped.isEmpty() || !lost.isEmpty();
+    QStringList notes;
+    if (!dropped.isEmpty())
+        notes << QStringLiteral("Deletes column(s) %1 and their values.")
+                     .arg(dropped.join(QStringLiteral(", ")));
+    if (!lost.isEmpty())
+        notes << QStringLiteral("Drops %1: values are no longer kept unique by it.")
+                     .arg(lost.join(QStringLiteral(", ")));
+    step.note = notes.join(u' ');
     plan.steps.append(step);
     return plan;
 }

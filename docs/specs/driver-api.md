@@ -371,6 +371,12 @@ public:
 > MySQL: one merged `ALTER TABLE` with CHANGE COLUMN restating full definitions (hence
 > `ColumnDef::onUpdate`) and minimal FIRST / AFTER moves. `checkTableChange()` validates a change
 > for any dialect.
+>
+> **`coreApiVersion` 11 (M2, decision 214):** `TableChange` also carries `indexOrigins`,
+> `uniqueOrigins`, `foreignKeyOrigins` and `checkOrigins` (`TableChange::unchanged()` fills them
+> all), `TableEditFeatures` gains `keys`, `foreignKeys` and `checks`, and
+> `tableObjectChanges(TableChange)` gives every dialect the same drops / adds / renames of keys,
+> indexes, foreign keys and checks to render.
 
 ---
 

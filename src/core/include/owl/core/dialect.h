@@ -74,15 +74,48 @@ struct RowChange
     bool operator==(const RowChange &) const = default;
 };
 
-// A structure edit (decision 212): the table as loaded and as edited. `origins` names, for each
-// column of `after` (same order), the column of `before` it was — empty for a new column; a
-// column of `before` no origin names is dropped.
+// A structure edit (decisions 212, 214): the table as loaded and as edited. `origins` names, for
+// each column of `after` (same order), the column of `before` it was — empty for a new column; a
+// column of `before` no origin names is dropped. The other origin lists do the same for
+// `after.indexes`, `uniques`, `foreignKeys` and `checks` by name. The primary key has none: it
+// is the same key when its columns are.
 struct TableChange
 {
     TableDef before;
     TableDef after;
     QStringList origins;
+    QStringList indexOrigins;
+    QStringList uniqueOrigins;
+    QStringList foreignKeyOrigins;
+    QStringList checkOrigins;
+
+    // `table` as it is: every origin names itself.
+    static TableChange unchanged(const TableDef &table);
 };
+
+// What changed in a table's keys, indexes, foreign keys and checks (decision 214), from
+// TableChange's origins. An item whose definition changed is dropped and added again; one only
+// renamed is listed as {old, new}. `before` items are compared with their columns renamed as
+// the change renames them. Indexes that back the primary key or a UNIQUE constraint are left to
+// those (`TableDef::isConstraintIndex`).
+struct TableObjectChanges
+{
+    using Rename = std::pair<QString, QString>;
+    QString dropPrimary; // the old key's name; empty: the key stays
+    bool addPrimary = false; // after.primaryKey is created
+    Rename renamePrimary;
+    QList<IndexDef> dropIndexes, addIndexes;
+    QList<Rename> renameIndexes;
+    QList<ConstraintDef> dropUniques, addUniques;
+    QList<Rename> renameUniques;
+    QList<ForeignKeyDef> dropForeignKeys, addForeignKeys;
+    QList<Rename> renameForeignKeys;
+    QList<ConstraintDef> dropChecks, addChecks;
+    QList<Rename> renameChecks;
+
+    bool isEmpty() const;
+};
+TableObjectChanges tableObjectChanges(const TableChange &change);
 
 // What a structure edit runs, in order. `destructive`: the step loses data (DROP COLUMN…),
 // with `note` saying what. `transactional`: the steps run in one transaction (PostgreSQL);
@@ -100,7 +133,9 @@ struct DdlPlan
 };
 
 // Checks what every engine needs of an edit: a table name, column names that are set and
-// unique, a type for each column, and origins that name columns of `before` once each.
+// unique, a type for each column, and origins that name columns of `before` once each; keys,
+// indexes, foreign keys and checks with names (unique per kind), columns of the table, a
+// referenced table and as many referenced columns, an expression; their origins likewise.
 Result<void> checkTableChange(const TableChange &change);
 
 // Which structure edits an engine's dialect can express.
@@ -108,6 +143,9 @@ struct TableEditFeatures
 {
     bool columns = false; // add / drop / rename / type / null / default / comment, table name
     bool reorder = false; // existing columns can change position
+    bool keys = false; // primary key, UNIQUE constraints, indexes (decision 214)
+    bool foreignKeys = false;
+    bool checks = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread

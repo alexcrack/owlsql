@@ -85,6 +85,17 @@ const ColumnDef *TableDef::column(QStringView columnName) const
     return nullptr;
 }
 
+bool TableDef::isConstraintIndex(const IndexDef &index) const
+{
+    if (index.primary)
+        return true;
+    for (const ConstraintDef &u : uniques) {
+        if (u.name == index.name)
+            return true;
+    }
+    return false;
+}
+
 QString iconFor(QAnyStringView kind, QAnyStringView detail)
 {
     if (kind == kind::Database)

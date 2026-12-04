@@ -227,6 +227,29 @@ void TableStructure::takeDefinition()
                 row.removed = false;
             }
         }
+        // Keys and constraints that are gone are new too.
+        QSet<QString> items;
+        if (now) {
+            if (!now->primaryKey.isEmpty())
+                items << (now->primaryKeyName.isEmpty() ? u"PRIMARY"_s : now->primaryKeyName);
+            for (const ConstraintDef &u : now->uniques)
+                items << u.name;
+            for (const IndexDef &i : now->indexes)
+                items << i.name;
+            for (const ForeignKeyDef &fk : now->foreignKeys)
+                items << fk.name;
+            for (const ConstraintDef &c : now->checks)
+                items << c.name;
+        }
+        for (QList<ItemRow> *rows : {&m_keys, &m_foreignKeys, &m_checks}) {
+            for (ItemRow &item : *rows) {
+                if (!item.origin.isEmpty() && !items.contains(item.origin)) {
+                    item.origin.clear();
+                    item.original.clear();
+                    item.removed = false;
+                }
+            }
+        }
     }
     editsUpdated();
 }
@@ -261,10 +284,18 @@ QVariantList TableStructure::columns() const
     const std::optional<TableDef> &def = m_def;
     if (!def)
         return {};
+    // Key marks follow the edited keys (by the columns' current names).
     QSet<QString> referencing;
-    for (const ForeignKeyDef &fk : def->foreignKeys) {
-        for (const QString &c : fk.columns)
-            referencing.insert(c);
+    for (const ItemRow &fk : m_foreignKeys) {
+        if (!fk.removed && goesWith(fk).isEmpty()) {
+            for (const QString &c : fk.values.value(u"columns"_s).toStringList())
+                referencing.insert(c);
+        }
+    }
+    QStringList primaryKey;
+    for (const ItemRow &key : m_keys) {
+        if (key.values.value(u"kind"_s) == u"primary"_s && !key.removed && goesWith(key).isEmpty())
+            primaryKey = key.values.value(u"columns"_s).toStringList();
     }
     QHash<QString, const ColumnDef *> original;
     for (const ColumnDef &c : def->columns)
@@ -293,95 +324,75 @@ QVariantList TableStructure::columns() const
             : row.removed          ? u"removed"_s
             : !changed.isEmpty()   ? u"edited"_s
                                    : QString();
-        const QString key = was ? was->name : QString();
-        out << QVariantMap{{u"name"_s, c.name},
-                           {u"type"_s, c.type},
-                           {u"nullable"_s, c.nullable},
-                           {u"defaultExpr"_s, c.defaultExpr},
-                           {u"autoIncrement"_s, c.autoIncrement},
-                           {u"generatedExpr"_s, c.generatedExpr},
-                           {u"collation"_s, c.collation},
-                           {u"comment"_s, c.comment},
-                           {u"enumValues"_s, c.enumValues},
-                           {u"primaryKey"_s,
-                            key.isEmpty() ? 0 : static_cast<int>(def->primaryKey.indexOf(key)) + 1},
-                           {u"foreignKey"_s, !key.isEmpty() && referencing.contains(key)},
-                           {u"origin"_s, row.origin},
-                           {u"state"_s, state},
-                           {u"changed"_s, changed}};
+        out << QVariantMap{
+            {u"name"_s, c.name},
+            {u"type"_s, c.type},
+            {u"nullable"_s, c.nullable},
+            {u"defaultExpr"_s, c.defaultExpr},
+            {u"autoIncrement"_s, c.autoIncrement},
+            {u"generatedExpr"_s, c.generatedExpr},
+            {u"collation"_s, c.collation},
+            {u"comment"_s, c.comment},
+            {u"enumValues"_s, c.enumValues},
+            {u"primaryKey"_s, row.removed ? 0 : static_cast<int>(primaryKey.indexOf(c.name)) + 1},
+            {u"foreignKey"_s, !row.removed && referencing.contains(c.name)},
+            {u"origin"_s, row.origin},
+            {u"state"_s, state},
+            {u"changed"_s, changed}};
     }
     return out;
 }
 
-// Every index, plus UNIQUE constraints the engine lists without one; the primary key first.
 QVariantList TableStructure::indexes() const
 {
-    const std::optional<TableDef> &def = m_def;
-    if (!def)
-        return {};
-    QSet<QString> uniqueNames;
-    for (const ConstraintDef &u : def->uniques)
-        uniqueNames.insert(u.name);
-    QVariantList primary;
-    QVariantList rest;
-    QSet<QString> listed;
-    for (const IndexDef &index : def->indexes) {
-        const QString kindName = index.primary ? u"primary"_s
-            : index.unique                     ? u"unique"_s
-                                               : u"index"_s;
-        listed.insert(index.name);
-        const QVariantMap row{{u"name"_s, index.name},
-                              {u"kind"_s, kindName},
-                              {u"columns"_s, index.columns},
-                              {u"method"_s, index.method},
-                              {u"predicate"_s, index.predicate},
-                              {u"definition"_s, index.definition},
-                              {u"constraint"_s, uniqueNames.contains(index.name)}};
-        (index.primary ? primary : rest) << row;
-    }
-    if (primary.isEmpty() && !def->primaryKey.isEmpty()) {
-        primary << QVariantMap{{u"name"_s, def->primaryKeyName},
-                               {u"kind"_s, u"primary"_s},
-                               {u"columns"_s, def->primaryKey},
-                               {u"constraint"_s, true}};
-    }
-    for (const ConstraintDef &u : def->uniques) {
-        if (!listed.contains(u.name))
-            rest << QVariantMap{{u"name"_s, u.name},
-                                {u"kind"_s, u"unique"_s},
-                                {u"columns"_s, u.columns},
-                                {u"constraint"_s, true}};
-    }
-    return primary + rest;
+    return itemList(m_keys);
 }
 
 QVariantList TableStructure::foreignKeys() const
 {
-    const std::optional<TableDef> &def = m_def;
-    if (!def)
-        return {};
-    QVariantList out;
-    for (const ForeignKeyDef &fk : def->foreignKeys) {
-        out << QVariantMap{{u"name"_s, fk.name},
-                           {u"columns"_s, fk.columns},
-                           {u"refSchema"_s, fk.refSchema},
-                           {u"refTable"_s, fk.refTable},
-                           {u"refColumns"_s, fk.refColumns},
-                           {u"onUpdate"_s, fk.onUpdate},
-                           {u"onDelete"_s, fk.onDelete}};
-    }
-    return out;
+    return itemList(m_foreignKeys);
 }
 
 QVariantList TableStructure::checks() const
 {
-    const std::optional<TableDef> &def = m_def;
-    if (!def)
-        return {};
+    return itemList(m_checks);
+}
+
+// Rows with their state: "new", "removed" (or taken along by a removed column), "edited".
+QVariantList TableStructure::itemList(const QList<ItemRow> &rows) const
+{
     QVariantList out;
-    for (const ConstraintDef &c : def->checks)
-        out << QVariantMap{{u"name"_s, c.name}, {u"expression"_s, c.expression}};
+    out.reserve(rows.size());
+    for (const ItemRow &row : rows) {
+        QVariantMap item = row.values;
+        QStringList changed;
+        if (!row.original.isEmpty()) {
+            for (auto it = row.values.cbegin(); it != row.values.cend(); ++it) {
+                if (row.original.value(it.key()) != it.value())
+                    changed << it.key();
+            }
+        }
+        const QString with = goesWith(row);
+        item[u"origin"_s] = row.origin;
+        item[u"changed"_s] = changed;
+        item[u"goesWith"_s] = with;
+        item[u"state"_s] = row.original.isEmpty() && with.isEmpty() ? u"new"_s
+            : row.removed || !with.isEmpty()                        ? u"removed"_s
+            : !changed.isEmpty()                                    ? u"edited"_s
+                                                                    : QString();
+        out << item;
+    }
     return out;
+}
+
+QString TableStructure::goesWith(const ItemRow &row) const
+{
+    const QStringList columns = row.values.value(u"columns"_s).toStringList();
+    for (const EditRow &column : m_rows) {
+        if (column.removed && columns.contains(column.column.name))
+            return column.column.name;
+    }
+    return {};
 }
 
 QVariantList TableStructure::triggers() const
@@ -431,6 +442,233 @@ bool TableStructure::canReorder() const
     return dia && dia->tableEditFeatures().reorder;
 }
 
+QVariantMap TableStructure::editFeatures() const
+{
+    const IDialect *dia = dialect();
+    const TableEditFeatures f = dia ? dia->tableEditFeatures() : TableEditFeatures{};
+    return {{u"columns"_s, f.columns},
+            {u"reorder"_s, f.reorder},
+            {u"keys"_s, f.keys},
+            {u"foreignKeys"_s, f.foreignKeys},
+            {u"checks"_s, f.checks}};
+}
+
+QString TableStructure::sectionLock(const QString &section) const
+{
+    if (const QString reason = lockReason(); !reason.isEmpty())
+        return reason;
+    const IDialect *dia = dialect();
+    const TableEditFeatures f = dia ? dia->tableEditFeatures() : TableEditFeatures{};
+    const bool can = section == u"indexes"_s ? f.keys
+        : section == u"foreignKeys"_s        ? f.foreignKeys
+        : section == u"checks"_s             ? f.checks
+                                             : f.columns;
+    return can ? QString() : tr("This engine can't edit these here yet.");
+}
+
+QList<TableStructure::ItemRow> *TableStructure::itemRows(const QString &section)
+{
+    return section == u"indexes"_s    ? &m_keys
+        : section == u"foreignKeys"_s ? &m_foreignKeys
+        : section == u"checks"_s      ? &m_checks
+                                      : nullptr;
+}
+
+const QList<TableStructure::ItemRow> *TableStructure::itemRows(const QString &section) const
+{
+    return const_cast<TableStructure *>(this)->itemRows(section);
+}
+
+namespace {
+
+// "a, lower(b, c), 'x,y'" → ["a", "lower(b, c)", "'x,y'"]: commas inside parentheses and
+// quotes don't split.
+QStringList splitList(const QString &text)
+{
+    QStringList out;
+    QString current;
+    int depth = 0;
+    QChar quote;
+    for (const QChar ch : text) {
+        if (!quote.isNull()) {
+            if (ch == quote)
+                quote = QChar();
+        } else if (ch == u'\'' || ch == u'"' || ch == u'`') {
+            quote = ch;
+        } else if (ch == u'(') {
+            ++depth;
+        } else if (ch == u')') {
+            depth = qMax(0, depth - 1);
+        } else if (ch == u',' && depth == 0) {
+            out << current.trimmed();
+            current.clear();
+            continue;
+        }
+        current += ch;
+    }
+    if (!current.trimmed().isEmpty() || !out.isEmpty())
+        out << current.trimmed();
+    out.removeAll(QString());
+    return out;
+}
+
+QStringList listValue(const QVariant &value)
+{
+    if (value.typeId() == QMetaType::QStringList || value.typeId() == QMetaType::QVariantList)
+        return value.toStringList();
+    return splitList(value.toString());
+}
+
+} // namespace
+
+bool TableStructure::setItemValue(const QString &section, int row, const QString &field,
+                                  const QVariant &value)
+{
+    QList<ItemRow> *rows = itemRows(section);
+    if (!rows || row < 0 || row >= rows->size() || !sectionLock(section).isEmpty())
+        return false;
+    ItemRow &item = (*rows)[row];
+    if (item.removed || item.values.value(u"locked"_s).toBool())
+        return false;
+    const QString kind = item.values.value(u"kind"_s).toString();
+    static const QStringList keyFields{u"name"_s, u"columns"_s, u"unique"_s, u"method"_s,
+                                       u"predicate"_s};
+    static const QStringList fkFields{u"name"_s,       u"columns"_s,  u"reference"_s,
+                                      u"refColumns"_s, u"onUpdate"_s, u"onDelete"_s};
+    static const QStringList checkFields{u"name"_s, u"expression"_s};
+    const QStringList &fields = section == u"indexes"_s ? keyFields
+        : section == u"foreignKeys"_s                   ? fkFields
+                                                        : checkFields;
+    if (!fields.contains(field))
+        return false;
+    // Only plain indexes take unique / method / WHERE; MySQL's primary key is always PRIMARY.
+    if ((field == u"unique"_s || field == u"method"_s || field == u"predicate"_s)
+        && kind != u"index"_s)
+        return false;
+    if (field == u"name"_s && kind == u"primary"_s && driverId() == u"mysql"_s)
+        return false;
+    if (field == u"columns"_s || field == u"refColumns"_s) {
+        item.values[field] = listValue(value);
+    } else if (field == u"unique"_s) {
+        item.values[field] = value.toBool();
+    } else if (field == u"reference"_s) {
+        // "schema.table" or "table" (in this table's schema).
+        const QStringList parts = value.toString().trimmed().split(u'.');
+        const bool qualified = parts.size() >= 2;
+        item.values[u"refSchema"_s]
+            = qualified ? parts.first().trimmed() : (m_def ? m_def->schema : QString());
+        item.values[u"refTable"_s]
+            = qualified ? parts.mid(1).join(u'.').trimmed() : parts.value(0).trimmed();
+    } else if (field == u"onUpdate"_s || field == u"onDelete"_s) {
+        item.values[field] = value.toString().trimmed().toUpper();
+    } else if (field == u"expression"_s) {
+        item.values[field] = value.toString();
+    } else {
+        item.values[field] = value.toString().trimmed();
+    }
+    editsUpdated();
+    return true;
+}
+
+QString TableStructure::newItemName(const QString &suffix) const
+{
+    QSet<QString> names;
+    for (const QList<ItemRow> *rows : {&m_keys, &m_foreignKeys, &m_checks}) {
+        for (const ItemRow &row : *rows)
+            names.insert(row.values.value(u"name"_s).toString().toLower());
+    }
+    const QString base = m_name.isEmpty() ? u"table"_s : m_name;
+    for (int i = 1;; ++i) {
+        const QString name = u"%1_%2%3"_s.arg(base, suffix).arg(i);
+        if (!names.contains(name.toLower()))
+            return name;
+    }
+}
+
+int TableStructure::addItem(const QString &section, const QString &kind)
+{
+    QList<ItemRow> *rows = itemRows(section);
+    const std::optional<TableDef> &def = m_def;
+    if (!rows || !def || !sectionLock(section).isEmpty())
+        return -1;
+    const QString schema = def->schema;
+    ItemRow row;
+    if (section == u"indexes"_s) {
+        const QString k = kind.isEmpty() ? u"index"_s : kind;
+        if (k != u"primary"_s && k != u"unique"_s && k != u"index"_s)
+            return -1;
+        QString name;
+        if (k == u"primary"_s) {
+            // One primary key: a removed one can be replaced.
+            for (const ItemRow &r : std::as_const(*rows)) {
+                if (r.values.value(u"kind"_s) == u"primary"_s && !r.removed
+                    && goesWith(r).isEmpty())
+                    return -1;
+            }
+            name = driverId() == u"mysql"_s ? u"PRIMARY"_s : m_name + u"_pkey"_s;
+        } else {
+            name = newItemName(k == u"unique"_s ? u"key"_s : u"idx"_s);
+        }
+        row.values = {{u"kind"_s, k},       {u"name"_s, name},        {u"columns"_s, QStringList()},
+                      {u"unique"_s, false}, {u"method"_s, QString()}, {u"predicate"_s, QString()},
+                      {u"locked"_s, false}};
+        // Primary first, then unique keys, then indexes.
+        qsizetype at = 0;
+        if (k != u"primary"_s) {
+            at = rows->size();
+            if (k == u"unique"_s) {
+                at = 0;
+                while (at < rows->size() && rows->at(at).values.value(u"kind"_s) != u"index"_s)
+                    ++at;
+            }
+        }
+        rows->insert(at, row);
+        editsUpdated();
+        return static_cast<int>(at);
+    }
+    if (section == u"foreignKeys"_s) {
+        row.values = {{u"name"_s, newItemName(u"fkey"_s)},
+                      {u"columns"_s, QStringList()},
+                      {u"refSchema"_s, schema},
+                      {u"refTable"_s, QString()},
+                      {u"refColumns"_s, QStringList()},
+                      {u"onUpdate"_s, u"NO ACTION"_s},
+                      {u"onDelete"_s, u"NO ACTION"_s}};
+    } else {
+        row.values = {{u"name"_s, newItemName(u"check"_s)}, {u"expression"_s, QString()}};
+    }
+    rows->append(row);
+    editsUpdated();
+    return static_cast<int>(rows->size() - 1);
+}
+
+void TableStructure::removeItem(const QString &section, int row)
+{
+    QList<ItemRow> *rows = itemRows(section);
+    if (!rows || row < 0 || row >= rows->size())
+        return;
+    if (rows->at(row).original.isEmpty())
+        rows->removeAt(row);
+    else
+        (*rows)[row].removed = !rows->at(row).removed;
+    editsUpdated();
+}
+
+void TableStructure::revertItem(const QString &section, int row)
+{
+    QList<ItemRow> *rows = itemRows(section);
+    if (!rows || row < 0 || row >= rows->size())
+        return;
+    if (rows->at(row).original.isEmpty()) {
+        rows->removeAt(row);
+    } else {
+        ItemRow &item = (*rows)[row];
+        item.values = item.original;
+        item.removed = false;
+    }
+    editsUpdated();
+}
+
 void TableStructure::resetEdits()
 {
     m_rows.clear();
@@ -443,6 +681,50 @@ void TableStructure::resetEdits()
         m_name = def->name;
         m_comment = def->comment;
     }
+    m_keys.clear();
+    m_foreignKeys.clear();
+    m_checks.clear();
+    if (!def)
+        return;
+    const auto existing = [](const QVariantMap &values) {
+        return ItemRow{.values = values,
+                       .original = values,
+                       .origin = values.value(u"name"_s).toString(),
+                       .removed = false};
+    };
+    const auto key = [](const QString &kind, const QString &name, const QStringList &columns,
+                        bool unique, const QString &method, const QString &predicate) {
+        return QVariantMap{{u"kind"_s, kind},
+                           {u"name"_s, name},
+                           {u"columns"_s, columns},
+                           {u"unique"_s, unique},
+                           {u"method"_s, method},
+                           {u"predicate"_s, predicate},
+                           {u"locked"_s, columns.contains(u"<expression>"_s)}};
+    };
+    if (!def->primaryKey.isEmpty()) {
+        ItemRow primary
+            = existing(key(u"primary"_s, def->primaryKeyName, def->primaryKey, true, {}, {}));
+        primary.origin = def->primaryKeyName.isEmpty() ? u"PRIMARY"_s : def->primaryKeyName;
+        m_keys << primary;
+    }
+    for (const ConstraintDef &u : def->uniques)
+        m_keys << existing(key(u"unique"_s, u.name, u.columns, true, {}, {}));
+    for (const IndexDef &i : def->indexes) {
+        if (!def->isConstraintIndex(i))
+            m_keys << existing(key(u"index"_s, i.name, i.columns, i.unique, i.method, i.predicate));
+    }
+    for (const ForeignKeyDef &fk : def->foreignKeys) {
+        m_foreignKeys << existing({{u"name"_s, fk.name},
+                                   {u"columns"_s, fk.columns},
+                                   {u"refSchema"_s, fk.refSchema},
+                                   {u"refTable"_s, fk.refTable},
+                                   {u"refColumns"_s, fk.refColumns},
+                                   {u"onUpdate"_s, fk.onUpdate},
+                                   {u"onDelete"_s, fk.onDelete}});
+    }
+    for (const ConstraintDef &c : def->checks)
+        m_checks << existing({{u"name"_s, c.name}, {u"expression"_s, c.expression}});
 }
 
 TableChange TableStructure::change() const
@@ -461,6 +743,62 @@ TableChange TableStructure::change() const
             continue;
         out.after.columns.append(row.column);
         out.origins.append(row.origin);
+    }
+    const auto kept = [this](const ItemRow &row) {
+        return !row.removed && goesWith(row).isEmpty();
+    };
+    const auto text = [](const ItemRow &row, const QString &field) {
+        return row.values.value(field).toString();
+    };
+    const auto list = [](const ItemRow &row, const QString &field) {
+        return row.values.value(field).toStringList();
+    };
+    out.after.primaryKey.clear();
+    out.after.primaryKeyName.clear();
+    out.after.uniques.clear();
+    out.after.indexes.clear();
+    out.after.foreignKeys.clear();
+    out.after.checks.clear();
+    for (const ItemRow &row : m_keys) {
+        if (!kept(row))
+            continue;
+        const QString kind = text(row, u"kind"_s);
+        if (kind == u"primary"_s) {
+            out.after.primaryKey = list(row, u"columns"_s);
+            out.after.primaryKeyName = text(row, u"name"_s);
+        } else if (kind == u"unique"_s) {
+            out.after.uniques << ConstraintDef{
+                .name = text(row, u"name"_s), .columns = list(row, u"columns"_s), .expression = {}};
+            out.uniqueOrigins << row.origin;
+        } else {
+            out.after.indexes << IndexDef{.name = text(row, u"name"_s),
+                                          .columns = list(row, u"columns"_s),
+                                          .unique = row.values.value(u"unique"_s).toBool(),
+                                          .primary = false,
+                                          .method = text(row, u"method"_s),
+                                          .predicate = text(row, u"predicate"_s),
+                                          .definition = {}};
+            out.indexOrigins << row.origin;
+        }
+    }
+    for (const ItemRow &row : m_foreignKeys) {
+        if (!kept(row))
+            continue;
+        out.after.foreignKeys << ForeignKeyDef{.name = text(row, u"name"_s),
+                                               .columns = list(row, u"columns"_s),
+                                               .refSchema = text(row, u"refSchema"_s),
+                                               .refTable = text(row, u"refTable"_s),
+                                               .refColumns = list(row, u"refColumns"_s),
+                                               .onUpdate = text(row, u"onUpdate"_s),
+                                               .onDelete = text(row, u"onDelete"_s)};
+        out.foreignKeyOrigins << row.origin;
+    }
+    for (const ItemRow &row : m_checks) {
+        if (!kept(row))
+            continue;
+        out.after.checks << ConstraintDef{
+            .name = text(row, u"name"_s), .columns = {}, .expression = text(row, u"expression"_s)};
+        out.checkOrigins << row.origin;
     }
     return out;
 }
@@ -493,6 +831,13 @@ int TableStructure::changeCount() const
         ++count;
     if (m_comment != def->comment)
         ++count;
+    for (const QList<ItemRow> *rows : {&m_keys, &m_foreignKeys, &m_checks}) {
+        for (const ItemRow &row : *rows) {
+            if (row.original.isEmpty() || row.removed || row.values != row.original
+                || !goesWith(row).isEmpty())
+                ++count;
+        }
+    }
     return count;
 }
 
@@ -569,9 +914,11 @@ bool TableStructure::setColumnValue(int row, const QString &field, const QVarian
     // A generated column keeps its expression; only its name and comment change here.
     if (!c.generatedExpr.isEmpty() && field != u"name"_s && field != u"comment"_s)
         return false;
-    if (field == u"name"_s)
+    if (field == u"name"_s) {
+        const QString old = c.name;
         c.name = value.toString().trimmed();
-    else if (field == u"type"_s)
+        renameReferences(old, c.name);
+    } else if (field == u"type"_s)
         c.type = value.toString().trimmed();
     else if (field == u"nullable"_s)
         c.nullable = value.toBool();
@@ -610,6 +957,29 @@ int TableStructure::addColumn(int afterRow)
     return static_cast<int>(at);
 }
 
+// Keys and foreign keys follow a column's new name, as loaded too: the server renames the
+// column in them (they don't count as edited for it).
+void TableStructure::renameReferences(const QString &from, const QString &to)
+{
+    if (from == to)
+        return;
+    const auto renamed = [&](QStringList columns) {
+        for (QString &c : columns) {
+            if (c == from)
+                c = to;
+        }
+        return columns;
+    };
+    for (QList<ItemRow> *rows : {&m_keys, &m_foreignKeys}) {
+        for (ItemRow &item : *rows) {
+            item.values[u"columns"_s] = renamed(item.values.value(u"columns"_s).toStringList());
+            if (!item.original.isEmpty())
+                item.original[u"columns"_s]
+                    = renamed(item.original.value(u"columns"_s).toStringList());
+        }
+    }
+}
+
 void TableStructure::removeColumn(int row)
 {
     if (row < 0 || row >= m_rows.size())
@@ -631,8 +1001,10 @@ void TableStructure::revertColumn(int row)
         m_rows.removeAt(row);
     } else {
         const auto was = std::ranges::find(def->columns, edit.origin, &ColumnDef::name);
-        if (was != def->columns.end())
+        if (was != def->columns.end()) {
+            renameReferences(edit.column.name, was->name);
             edit.column = *was;
+        }
         edit.removed = false;
     }
     editsUpdated();
