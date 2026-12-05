@@ -9,6 +9,8 @@
 
 namespace owl::sqlite {
 
+using namespace Qt::StringLiterals;
+
 using catalog::boolean;
 using catalog::integer;
 using catalog::query;
@@ -224,6 +226,19 @@ Result<QList<ObjectNode>> SqliteCatalog::children(const ObjectPath &path)
         }
     }
     return out;
+}
+
+// The affinity names first, then common declared types (any name is taken; decision 163); one
+// kind of index.
+Result<EditChoices> SqliteCatalog::editChoices(const ObjectPath &path)
+{
+    (void)path;
+    static const QStringList types{
+        u"INTEGER"_s, u"TEXT"_s,    u"REAL"_s,   u"BLOB"_s,     u"NUMERIC"_s,
+        u"ANY"_s,     u"BOOLEAN"_s, u"DATE"_s,   u"DATETIME"_s, u"TIMESTAMP"_s,
+        u"VARCHAR"_s, u"DECIMAL"_s, u"DOUBLE"_s, u"JSON"_s,
+    };
+    return EditChoices{.types = types, .indexMethods = {}};
 }
 
 Result<TableDef> SqliteCatalog::table(const ObjectPath &path)

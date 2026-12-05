@@ -47,6 +47,12 @@ Rectangle {
         }
     }
 
+    // Side panels take half the tab (decision 217).
+    readonly property int panelWidth: Math.max(300, Math.round(root.width / 2))
+    // The table's columns as edited, for keys, indexes and foreign keys.
+    readonly property var columnNames: structure.columns.filter(c => c.state !== "removed").map(c
+                                                                                                => c.name)
+
     readonly property var fkActions: ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"]
 
     // A section the engine edits (decision 214): "indexes", "foreignKeys", "checks".
@@ -72,8 +78,10 @@ Rectangle {
                   {
                       field: "columns",
                       label: qsTr("Columns"),
-                      kind: "code",
-                      placeholder: item.kind === "index" ? "email, lower(name)" : "id",
+                      kind: "chips",
+                      choices: root.columnNames,
+                      placeholder: item.kind === "index" ? qsTr("Add a column or expression…") :
+                                                           qsTr("Add a column…"),
                       enabled: !item.locked
                   }
               ];
@@ -88,16 +96,16 @@ Rectangle {
                 fields.push({
                                 field: "method",
                                 label: qsTr("Method"),
-                                kind: "code",
-                                placeholder: mysql ? "BTREE, HASH, FULLTEXT, SPATIAL" :
-                                                     "btree, hash, gin, gist…",
+                                kind: "choice",
+                                choices: structure.indexMethods,
+                                placeholder: qsTr("The engine's default"),
                                 enabled: !item.locked
                             });
             if (!mysql)
                 fields.push({
                                 field: "predicate",
                                 label: qsTr("Where (partial index)"),
-                                kind: "code",
+                                kind: "sql",
                                 enabled: !item.locked
                             });
         }
@@ -454,175 +462,87 @@ Rectangle {
                     color: Theme.color.borderDefault
                 }
 
-                // The selected column (decision 212). Identity, generated expression and
+                // The selected column (decisions 212, 217). Identity, generated expression and
                 // collation of an existing column are shown, not edited.
-                ScrollView {
+                StructurePanel {
                     id: columnPanel
 
+                    readonly property bool generated: (item?.generatedExpr ?? "") !== ""
+
                     objectName: "columnPanel"
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: root.panelWidth
                     Layout.fillHeight: true
-                    visible: root.editable && root.column !== null
-                    contentWidth: availableWidth
-
-                    ColumnLayout {
-                        id: panelFields
-
-                        width: columnPanel.availableWidth
-                        spacing: Theme.space.s
-
-                        readonly property bool locked: root.column?.state === "removed"
-                        readonly property bool generated: (root.column?.generatedExpr ?? "") !== ""
-
-                        Item {
-                            implicitHeight: Theme.space.xs
-                        }
-
-                        Label {
-                            Layout.leftMargin: Theme.space.m
-                            text: root.column?.state === "new" ? qsTr("New column") : root.column?.origin
-                                                                 !== root.column?.name ? qsTr(
-                                                                                             "Column (was %1)").arg(
-                                                                                             root.column
-                                                                                             ?.origin
-                                                                                             ?? "") : qsTr(
-                                                                                             "Column")
-                            font: Theme.font.uiSmall
-                            color: Theme.color.textMuted
-                        }
-
-                        Label {
-                            Layout.leftMargin: Theme.space.m
-                            text: qsTr("Name")
-                        }
-                        TextField {
-                            property int row: -1
-
-                            objectName: "columnName"
-                            Layout.fillWidth: true
-                            Layout.leftMargin: Theme.space.m
-                            Layout.rightMargin: Theme.space.m
-                            enabled: !panelFields.locked
-                            text: root.column?.name ?? ""
-                            onActiveFocusChanged: if (activeFocus)
-                                                      row = columnsList.currentRow
-                            onEditingFinished: root.commitColumn(row, "name", text.trim())
-                        }
-
-                        Label {
-                            Layout.leftMargin: Theme.space.m
-                            text: qsTr("Type")
-                        }
-                        TextField {
-                            property int row: -1
-
-                            objectName: "columnType"
-                            Layout.fillWidth: true
-                            Layout.leftMargin: Theme.space.m
-                            Layout.rightMargin: Theme.space.m
-                            enabled: !panelFields.locked && !panelFields.generated
-                            font: Theme.font.code
-                            text: root.column?.type ?? ""
-                            onActiveFocusChanged: if (activeFocus)
-                                                      row = columnsList.currentRow
-                            onEditingFinished: root.commitColumn(row, "type", text.trim())
-                        }
-
-                        CheckBox {
-                            objectName: "columnNullable"
-                            Layout.leftMargin: Theme.space.m
-                            enabled: !panelFields.locked && !panelFields.generated
-                            text: qsTr("Nullable")
-                            checked: root.column?.nullable ?? true
-                            onToggled: root.commitColumn(columnsList.currentRow, "nullable",
-                                                         checked)
-                        }
-
-                        CheckBox {
-                            objectName: "columnAutoIncrement"
-                            Layout.leftMargin: Theme.space.m
-                            visible: root.column?.state === "new"
-                            text: qsTr("Auto increment")
-                            checked: root.column?.autoIncrement ?? false
-                            onToggled: root.commitColumn(columnsList.currentRow, "autoIncrement",
-                                                         checked)
-                        }
-
-                        Label {
-                            Layout.leftMargin: Theme.space.m
-                            text: qsTr("Default")
-                        }
-                        TextField {
-                            property int row: -1
-
-                            objectName: "columnDefault"
-                            Layout.fillWidth: true
-                            Layout.leftMargin: Theme.space.m
-                            Layout.rightMargin: Theme.space.m
-                            enabled: !panelFields.locked && !panelFields.generated
-                            font: Theme.font.code
-                            placeholderText: qsTr("SQL expression, e.g. 'new' or now()")
-                            text: root.column?.defaultExpr ?? ""
-                            onActiveFocusChanged: if (activeFocus)
-                                                      row = columnsList.currentRow
-                            onEditingFinished: root.commitColumn(row, "defaultExpr", text.trim())
-                        }
-
-                        Label {
-                            Layout.leftMargin: Theme.space.m
+                    visible: root.editable && item !== null
+                    row: columnsList.currentRow
+                    item: root.column
+                    language: "sql:" + structure.driverId
+                    title: item?.state === "new" ? qsTr("New column") : item?.origin !== item?.name
+                                                   ? qsTr("Column (was %1)").arg(item?.origin
+                                                                                 ?? "") : qsTr(
+                                                         "Column")
+                    revertText: item?.state === "new" ? qsTr("Remove column") : qsTr(
+                                                            "Revert column")
+                    note: [columnPanel.generated ? qsTr("Generated: %1").arg(item.generatedExpr) :
+                                                   "", item?.state !== "new" && item?.autoIncrement
+                        ? qsTr("Auto increment") : "", (item?.collation ?? "") !== "" ? qsTr(
+                                                                                            "Collation: %1").arg(
+                                                                                            item.collation) :
+                                                                                        ""].filter(
+                        t => t !== "").join("\n")
+                    fields: [
+                        {
+                            field: "name",
+                            name: "columnName",
+                            label: qsTr("Name"),
+                            kind: "text"
+                        },
+                        {
+                            field: "type",
+                            name: "columnType",
+                            label: qsTr("Type"),
+                            kind: "choice",
+                            choices: structure.typeChoices,
+                            enabled: !columnPanel.generated
+                        },
+                        {
+                            field: "nullable",
+                            name: "columnNullable",
+                            label: qsTr("Nullable"),
+                            kind: "check",
+                            enabled: !columnPanel.generated
+                        },
+                        {
+                            field: "autoIncrement",
+                            name: "columnAutoIncrement",
+                            label: qsTr("Auto increment"),
+                            kind: "check",
+                            visible: columnPanel.item?.state === "new"
+                        },
+                        {
+                            field: "defaultExpr",
+                            name: "columnDefault",
+                            label: qsTr("Default"),
+                            kind: "sql",
+                            placeholder: qsTr("SQL expression, e.g. 'new' or now()"),
+                            enabled: !columnPanel.generated
+                        },
+                        {
+                            field: "comment",
+                            name: "columnComment",
+                            label: qsTr("Comment"),
+                            kind: "text",
                             visible: structure.editFeatures.comments
-                            text: qsTr("Comment")
                         }
-                        TextField {
-                            property int row: -1
-
-                            objectName: "columnComment"
-                            Layout.fillWidth: true
-                            visible: structure.editFeatures.comments
-                            Layout.leftMargin: Theme.space.m
-                            Layout.rightMargin: Theme.space.m
-                            enabled: !panelFields.locked
-                            text: root.column?.comment ?? ""
-                            onActiveFocusChanged: if (activeFocus)
-                                                      row = columnsList.currentRow
-                            onEditingFinished: root.commitColumn(row, "comment", text)
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: Theme.space.m
-                            Layout.rightMargin: Theme.space.m
-                            visible: text !== ""
-                            wrapMode: Text.Wrap
-                            font: Theme.font.uiSmall
-                            color: Theme.color.textMuted
-                            text: [panelFields.generated ? qsTr("Generated: %1").arg(
-                                                               root.column.generatedExpr) : "",
-                                root.column?.state !== "new" && root.column?.autoIncrement ? qsTr(
-                                                                                                 "Auto increment") :
-                                                                                             "", (root.column
-                                                                                                  ?.collation
-                                                                                                  ?? "")
-                                !== "" ? qsTr("Collation: %1").arg(root.column.collation) :
-                                         ""].filter(t => t !== "").join("\n")
-                        }
-
-                        Button {
-                            objectName: "revertColumnButton"
-                            Layout.leftMargin: Theme.space.m
-                            small: true
-                            visible: (root.column?.state ?? "") !== ""
-                            text: root.column?.state === "new" ? qsTr("Remove column") : qsTr(
-                                                                     "Revert column")
-                            onClicked: {
-                                const row = columnsList.currentRow;
-                                const isNew = root.column.state === "new";
-                                structure.revertColumn(row);
-                                if (isNew)
-                                    columnsList.currentRow = Math.min(row, structure.columns.length
-                                                                      - 1);
-                            }
-                        }
+                    ]
+                    onEdited: (row, field, value) => root.commitColumn(row, field, typeof value
+                                                                       === "string" && field
+                                                                       !== "comment" ? value.trim() :
+                                                                                       value)
+                    onRevertRequested: row => {
+                        const isNew = structure.columns[row]?.state === "new";
+                        structure.revertColumn(row);
+                        if (isNew)
+                            columnsList.currentRow = Math.min(row, structure.columns.length - 1);
                     }
                 }
             }
@@ -757,7 +677,8 @@ Rectangle {
                     id: indexesPanel
 
                     objectName: "indexesPanel"
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: root.panelWidth
+                    language: "sql:" + structure.driverId
                     Layout.fillHeight: true
                     visible: root.sectionEditable("indexes") && item !== null
                     row: indexesList.currentRow
@@ -765,8 +686,9 @@ Rectangle {
                     title: item?.kind === "primary" ? qsTr("Primary key") : item?.kind === "unique" ? qsTr(
                                                                                                           "Unique key") :
                                                                                                       qsTr("Index")
-                    note: root.itemNote(item, qsTr(
-                                            "Columns: names or expressions, comma-separated."))
+                    note: root.itemNote(item, item?.kind === "index" ? qsTr(
+                                                                           "Pick columns or type an expression; drag a column, or Ctrl+Left / Ctrl+Right, to change the order.") :
+                                                                       qsTr("Drag a column, or Ctrl+Left / Ctrl+Right, to change the order."))
                     fields: root.keyFields(item)
                     onEdited: (row, field, value) => structure.setItemValue("indexes", row, field,
                                                                             value)
@@ -883,7 +805,8 @@ Rectangle {
                     id: foreignKeysPanel
 
                     objectName: "foreignKeysPanel"
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: root.panelWidth
+                    language: "sql:" + structure.driverId
                     Layout.fillHeight: true
                     visible: root.sectionEditable("foreignKeys") && item !== null
                     row: foreignKeysList.currentRow
@@ -899,22 +822,27 @@ Rectangle {
                         {
                             field: "columns",
                             label: qsTr("Columns"),
-                            kind: "code",
-                            placeholder: "customer_id"
+                            kind: "chips",
+                            choices: root.columnNames
                         },
                         {
                             field: "reference",
                             label: qsTr("References table"),
-                            kind: "code",
+                            kind: "choice",
+                            choices: structure.tableChoices,
                             placeholder: qsTr("table or schema.table"),
-                            value: item ? (item.refSchema ? item.refSchema + "." : "")
-                                          + item.refTable : ""
+                            value: item?.refTable ? (item.refSchema && item.refSchema
+                                                     !== structure.table.schema ? item.refSchema
+                                                                                  + "." : "")
+                                                    + item.refTable : ""
                         },
                         {
                             field: "refColumns",
                             label: qsTr("Referenced columns"),
-                            kind: "code",
-                            placeholder: "id"
+                            kind: "chips",
+                            choices: item ? structure.tableColumns[(item.refSchema
+                                                                    || structure.table.schema)
+                                                                   + "." + item.refTable] ?? [] : []
                         },
                         {
                             field: "onUpdate",
@@ -1027,7 +955,8 @@ Rectangle {
                     id: checksPanel
 
                     objectName: "checksPanel"
-                    Layout.preferredWidth: 300
+                    Layout.preferredWidth: root.panelWidth
+                    language: "sql:" + structure.driverId
                     Layout.fillHeight: true
                     visible: root.sectionEditable("checks") && item !== null
                     row: checksList.currentRow
@@ -1043,7 +972,7 @@ Rectangle {
                         {
                             field: "expression",
                             label: qsTr("Expression"),
-                            kind: "area",
+                            kind: "sql",
                             placeholder: "price > 0"
                         }
                     ]

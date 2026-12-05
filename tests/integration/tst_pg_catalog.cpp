@@ -281,6 +281,23 @@ private slots:
         QCOMPARE(names(*cat().children(matview)), (QStringList{u"columns"_s, u"indexes"_s}));
     }
 
+    // Types and index methods to pick from (decision 217): built-in types first, the database's
+    // own (qualified outside the search path) after; no arrays or table row types.
+    void editChoices()
+    {
+        const Result<EditChoices> choices = cat().editChoices(schemaPath());
+        QVERIFY2(choices, qPrintable(choices ? QString() : choices.error().toString()));
+        for (const QString &type : {u"integer"_s, u"text"_s, u"character varying"_s, u"jsonb"_s,
+                                    u"owl_cat.mood"_s, u"owl_cat.posint"_s})
+            QVERIFY2(choices->types.contains(type), qPrintable(type));
+        QVERIFY(choices->types.indexOf(u"text"_s) < choices->types.indexOf(u"owl_cat.mood"_s));
+        QVERIFY(!choices->types.contains(u"integer[]"_s));
+        QVERIFY(!choices->types.contains(u"owl_cat.customer"_s));
+        QVERIFY(!choices->types.contains(u"anyelement"_s));
+        for (const QString &method : {u"btree"_s, u"hash"_s, u"gin"_s, u"gist"_s})
+            QVERIFY2(choices->indexMethods.contains(method), qPrintable(method));
+    }
+
     void tableDefinitions()
     {
         const Result<TableDef> customer = cat().table(nodePath(group::Tables, u"customer"_s));

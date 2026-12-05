@@ -440,6 +440,39 @@ Result<void> PgCatalog::resolveColumnOrigins(QList<ColumnInfo> &columns)
     return {};
 }
 
+// Types as a column takes them (format_type: qualified when outside the search path), built-in
+// ones first; arrays, pseudo-types and the row types of tables are left out. Index methods from
+// pg_am.
+Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    auto types = query(
+        m_conn,
+        QStringLiteral("SELECT pg_catalog.format_type(t.oid, NULL) FROM pg_catalog.pg_type t "
+                       "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+                       "WHERE t.typtype IN ('b', 'c', 'd', 'e', 'm', 'r') AND t.typisdefined "
+                       "AND t.typcategory <> 'A' "
+                       "AND (t.typrelid = 0 OR (SELECT c.relkind FROM pg_catalog.pg_class c "
+                       "WHERE c.oid = t.typrelid) = 'c') "
+                       "AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_(toast|temp_)' "
+                       "ORDER BY n.nspname <> 'pg_catalog', 1"));
+    if (!types)
+        return fail(types.error());
+    auto methods = query(m_conn,
+                         QStringLiteral("SELECT amname FROM pg_catalog.pg_am WHERE amtype = 'i' "
+                                        "ORDER BY amname"));
+    if (!methods)
+        return fail(methods.error());
+    EditChoices out;
+    for (const Row &r : *types)
+        out.types << text(r.at(0));
+    out.types.removeDuplicates();
+    for (const Row &r : *methods)
+        out.indexMethods << text(r.at(0));
+    return out;
+}
+
 Result<QString> PgCatalog::relationOid(const ObjectPath &path)
 {
     for (qsizetype i = path.parts.size() - 1; i >= 0; --i) {

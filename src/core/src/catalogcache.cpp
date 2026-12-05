@@ -30,6 +30,12 @@ std::optional<QString> CatalogCache::ddl(const ObjectPath &path) const
     return it == m_ddl.cend() ? std::nullopt : std::optional(*it);
 }
 
+std::optional<EditChoices> CatalogCache::editChoices(const ObjectPath &path) const
+{
+    const auto it = m_choices.constFind(path);
+    return it == m_choices.cend() ? std::nullopt : std::optional(*it);
+}
+
 bool CatalogCache::isLoading(What what, const ObjectPath &path) const
 {
     return m_loading.contains(Key{.what = what, .path = path});
@@ -68,6 +74,11 @@ void CatalogCache::load(What what, const ObjectPath &path)
                     return Payload(std::move(*r));
                 else
                     return fail(r.error());
+            case What::EditChoices:
+                if (auto r = catalog.editChoices(key.path))
+                    return Payload(std::move(*r));
+                else
+                    return fail(r.error());
             }
             return fail(DbError::Category::Other, QStringLiteral("Unknown catalog request"));
         }();
@@ -101,6 +112,9 @@ void CatalogCache::deliver(const Key &key, quint64 token, Result<Payload> result
     case What::Ddl:
         m_ddl.insert(key.path, std::get<QString>(std::move(*result)));
         break;
+    case What::EditChoices:
+        m_choices.insert(key.path, std::get<EditChoices>(std::move(*result)));
+        break;
     }
     emit loaded(key.what, key.path);
 }
@@ -113,6 +127,7 @@ void CatalogCache::invalidate(const ObjectPath &path)
     m_children.removeIf([&](const auto &it) { return below(it.key()); });
     m_tables.removeIf([&](const auto &it) { return below(it.key()); });
     m_ddl.removeIf([&](const auto &it) { return below(it.key()); });
+    m_choices.removeIf([&](const auto &it) { return below(it.key()); });
     m_loading.removeIf([&](const auto &it) { return below(it.key().path); });
     emit invalidated(path);
 }
