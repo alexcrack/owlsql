@@ -198,6 +198,19 @@ struct TableDef
     bool operator==(const TableDef &) const = default;
 };
 
+// What a table's structure editor offers to pick from (decision 217), for the database (or
+// schema) a table is in: column types and index methods. The editor still takes what is typed.
+struct EditChoices
+{
+    // Built-in types first, then the database's own (PostgreSQL: domains, enums, composite and
+    // range types; qualified when outside the search path), as a column definition takes them.
+    QStringList types;
+    // Index access methods (btree, gin…; BTREE, FULLTEXT…); empty: the engine has one kind.
+    QStringList indexMethods;
+
+    bool operator==(const EditChoices &) const = default;
+};
+
 // Introspection of one connection. Blocking, used on that connection's worker thread only,
 // like IConnection (CatalogCache runs it there). Paths come from children() — callers do not
 // build them by hand, except the root.
@@ -219,6 +232,13 @@ public:
     {
         (void)columns;
         return {};
+    }
+    // The choices for editing a table at `path` (a table, or the schema / database it is in).
+    // None by default.
+    virtual Result<EditChoices> editChoices(const ObjectPath &path)
+    {
+        (void)path;
+        return EditChoices{};
     }
     // View, routine and search APIs join with the editors (M4) and the command palette (M3).
 };

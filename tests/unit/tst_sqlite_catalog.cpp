@@ -251,6 +251,16 @@ private slots:
         QVERIFY(!m_conn->catalog().ddl(mainPath()));
     }
 
+    // Types to pick from (decision 217): the affinities first; SQLite has one kind of index.
+    void editChoices()
+    {
+        const Result<EditChoices> choices = m_conn->catalog().editChoices(mainPath());
+        QVERIFY(choices);
+        QCOMPARE(choices->types.mid(0, 5),
+                 (QStringList{u"INTEGER"_s, u"TEXT"_s, u"REAL"_s, u"BLOB"_s, u"NUMERIC"_s}));
+        QVERIFY(choices->indexMethods.isEmpty());
+    }
+
     // What the PRAGMAs leave out comes from the CREATE TABLE text.
     void createTableText()
     {

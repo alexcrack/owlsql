@@ -135,6 +135,14 @@ public:
         return QStringLiteral("CREATE TABLE %1 (id int PRIMARY KEY)").arg(path.last().name);
     }
 
+    Result<EditChoices> editChoices(const ObjectPath &path) override
+    {
+        if (Result<void> r = enter(path); !r)
+            return fail(r.error());
+        return EditChoices{.types = {QStringLiteral("int"), QStringLiteral("text")},
+                           .indexMethods = {QStringLiteral("hash")}};
+    }
+
     std::atomic<int> calls{0};
 
 private:

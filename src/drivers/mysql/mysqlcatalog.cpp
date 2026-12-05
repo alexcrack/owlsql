@@ -8,6 +8,8 @@
 
 namespace owl::mysql {
 
+using namespace Qt::StringLiterals;
+
 using catalog::integer;
 using catalog::query;
 using catalog::Row;
@@ -351,6 +353,56 @@ Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
         }
     }
     return out;
+}
+
+// MySQL has no user-defined types: its own, with a length where the type needs one.
+Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
+{
+    (void)path;
+    static const QStringList types{
+        u"tinyint"_s,
+        u"smallint"_s,
+        u"mediumint"_s,
+        u"int"_s,
+        u"bigint"_s,
+        u"int unsigned"_s,
+        u"bigint unsigned"_s,
+        u"decimal(10,2)"_s,
+        u"float"_s,
+        u"double"_s,
+        u"bit(1)"_s,
+        u"tinyint(1)"_s,
+        u"char(1)"_s,
+        u"varchar(255)"_s,
+        u"tinytext"_s,
+        u"text"_s,
+        u"mediumtext"_s,
+        u"longtext"_s,
+        u"binary(16)"_s,
+        u"varbinary(255)"_s,
+        u"tinyblob"_s,
+        u"blob"_s,
+        u"mediumblob"_s,
+        u"longblob"_s,
+        u"enum('a','b')"_s,
+        u"set('a','b')"_s,
+        u"date"_s,
+        u"time"_s,
+        u"datetime"_s,
+        u"timestamp"_s,
+        u"year"_s,
+        u"json"_s,
+        u"geometry"_s,
+        u"point"_s,
+        u"linestring"_s,
+        u"polygon"_s,
+        u"multipoint"_s,
+        u"multilinestring"_s,
+        u"multipolygon"_s,
+        u"geometrycollection"_s,
+    };
+    return EditChoices{.types = types,
+                       .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s}};
 }
 
 Result<TableDef> MySqlCatalog::table(const ObjectPath &path)

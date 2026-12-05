@@ -39,7 +39,8 @@ namespace owl {
 // 12: DdlPlan::settings, DdlStep::failIfRows, TableEditFeatures::comments,
 //     ColumnDef::generatedStored
 // 13: TableChange with an unnamed `before` creates the table (decision 216)
-inline constexpr int coreApiVersion = 13;
+// 14: ICatalog::editChoices() (decision 217)
+inline constexpr int coreApiVersion = 14;
 
 struct SslOptions
 {

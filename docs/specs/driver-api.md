@@ -285,6 +285,7 @@ public:
     virtual Result<ViewDef>    view(const ObjectPath&) = 0;
     virtual Result<RoutineDef> routine(const ObjectPath&) = 0;
     virtual Result<QString>    ddl(const ObjectPath&) = 0;   // "CREATE ..." text for the DDL tab
+    virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods (coreApi 14)
     virtual Result<QList<ObjectNode>> search(const SearchQuery&) = 0;   // command palette / find
     // ... roles, sequences, types, extensions, triggers, indexes as the editors need them
 };
@@ -388,6 +389,11 @@ public:
 > **`coreApiVersion` 13 (M2, decision 216):** a `TableChange` whose `before` has no name
 > (`creates()`) asks for a new table: every origin is empty, `before` carries only the schema,
 > and the plan is a CREATE TABLE (plus CREATE INDEX and, on PostgreSQL, COMMENT statements).
+>
+> **`coreApiVersion` 14 (M2, decision 217):** `ICatalog::editChoices(path)` returns the column
+> types and index methods a structure editor offers for the schema (or database) at `path`
+> (`EditChoices{types, indexMethods}`; empty by default). PostgreSQL reads `pg_type` and `pg_am`;
+> MySQL and SQLite return built-in lists.
 
 ---
 

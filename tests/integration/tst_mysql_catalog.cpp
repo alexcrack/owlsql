@@ -229,6 +229,17 @@ private slots:
         QCOMPARE(names(*cat().children(view)), QStringList{u"columns"_s});
     }
 
+    // MySQL's own types, with a length where they need one; its index kinds (decision 217).
+    void editChoices()
+    {
+        const Result<EditChoices> choices = cat().editChoices(dbPath());
+        QVERIFY(choices);
+        QVERIFY(choices->types.contains(u"int"_s));
+        QVERIFY(choices->types.contains(u"varchar(255)"_s));
+        QCOMPARE(choices->indexMethods,
+                 (QStringList{u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s}));
+    }
+
     void tableDefinitions()
     {
         const Result<TableDef> customer = cat().table(tablePath(u"customer"_s));

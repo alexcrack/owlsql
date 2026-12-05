@@ -20,6 +20,7 @@ Rectangle {
     property int currentRow: -1
 
     color: Theme.color.bgCanvas
+    clip: true // fixed-width columns may not fit next to a side panel
 
     ColumnLayout {
         anchors.fill: parent
