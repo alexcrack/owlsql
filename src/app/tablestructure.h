@@ -7,9 +7,14 @@
 #include <QObject>
 #include <QQmlEngine>
 #include <QQmlParserStatus>
+#include <QSet>
 #include <QVariantList>
 
 #include <optional>
+
+namespace owl {
+class CatalogCache;
+}
 
 namespace owl::app {
 
@@ -76,6 +81,14 @@ class TableStructure
     Q_PROPERTY(bool transactional READ isTransactional NOTIFY editsChanged FINAL)
     // The statements start by changing connection settings, restored once they ran.
     Q_PROPERTY(bool changesSettings READ changesSettings NOTIFY editsChanged FINAL)
+    // What the editor offers to pick from (decision 217), from the catalog: column types, index
+    // methods, the tables next to this one (and its own name), and the columns of the tables the
+    // foreign keys reference, by "schema.table" (this table: its columns as edited). Loaded as
+    // the structure is; a foreign key's referenced table as it is chosen.
+    Q_PROPERTY(QStringList typeChoices READ typeChoices NOTIFY choicesChanged FINAL)
+    Q_PROPERTY(QStringList indexMethods READ indexMethods NOTIFY choicesChanged FINAL)
+    Q_PROPERTY(QStringList tableChoices READ tableChoices NOTIFY choicesChanged FINAL)
+    Q_PROPERTY(QVariantMap tableColumns READ tableColumns NOTIFY choicesChanged FINAL)
     Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
     Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
 
@@ -117,6 +130,10 @@ public:
     QString previewError() const;
     QStringList destructive() const;
     bool isTransactional() const;
+    QStringList typeChoices() const;
+    QStringList indexMethods() const;
+    QStringList tableChoices() const;
+    QVariantMap tableColumns() const;
     bool isApplying() const { return m_applying; }
     QString applyError() const { return m_applyError; }
     // The staged edit as the dialect takes it.
@@ -164,6 +181,7 @@ signals:
     void ddlChanged();
     void editsChanged();
     void applyStateChanged();
+    void choicesChanged();
     // Apply succeeded; `path` is the table's path now (it changes with a rename).
     void applied(const QVariantList &path);
 
@@ -180,6 +198,16 @@ private:
     void editsUpdated();
     const IDialect *dialect() const;
     void applyFinished(const QString &error, const ObjectPath &newPath);
+    CatalogCache *cache() const;
+    // Where the choices are loaded for: the path up to the schema, else the database.
+    ObjectPath choicesPath() const;
+    // The group this table is in ("tables"); root when the path has none.
+    ObjectPath tablesPath() const;
+    // A table of this database by schema and name; nullopt when it's in another database.
+    std::optional<ObjectPath> tablePath(const QString &schema, const QString &name) const;
+    // Loads what the choices need and the cache doesn't have yet: the edit choices and the
+    // tables once, each referenced table once (until the catalog is invalidated).
+    void loadChoices();
 
     // A column as edited; `origin`: the name it had ("" = new).
     struct EditRow
@@ -225,6 +253,7 @@ private:
     bool m_applying = false;
     QString m_applyError;
     int m_newColumns = 0; // for "column_N" names
+    QSet<ObjectPath> m_choicesAsked;
     QMetaObject::Connection m_loaded;
     QMetaObject::Connection m_failed;
     QMetaObject::Connection m_invalidated;

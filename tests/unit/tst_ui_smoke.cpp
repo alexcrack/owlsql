@@ -612,9 +612,55 @@ private slots:
         QVERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         QTest::qWait(150);
         saveShot(window, u"structure-columns-"_s + theme);
-        // A type change rebuilds the table: the preview starts with the PRAGMAs it sets.
+        // The column's panel (decision 217): half the tab; the type is picked from the
+        // engine's types, filtered as it is typed.
         auto *structure = structureTab->findChild<owl::app::TableStructure *>();
         QVERIFY(structure);
+        QTRY_VERIFY(structure->typeChoices().contains(u"REAL"_s));
+        columnsList->setProperty("currentRow", 3); // weight REAL
+        QQuickItem *columnPanel = findItem(structureTab, u"columnPanel"_s);
+        QTRY_VERIFY(columnPanel->isVisible());
+        QTRY_VERIFY(qAbs(columnPanel->width() - structureTab->width() / 2) < 2);
+        QQuickItem *typeField = findItem(columnPanel, u"columnType"_s);
+        QVERIFY(typeField);
+        typeField->forceActiveFocus();
+        QTRY_VERIFY(typeField->hasActiveFocus());
+        QTest::keySequence(window, QKeySequence::SelectAll);
+        for (const char key : {'N', 'U', 'M'})
+            QTest::keyClick(window, key);
+        auto *choiceList = typeField->findChild<QQuickItem *>(u"choiceList"_s);
+        QVERIFY(choiceList);
+        QTRY_VERIFY(choiceList->isVisible());
+        QCOMPARE(choiceList->property("count").toInt(), 1); // NUMERIC
+        QTest::qWait(150);
+        saveShot(window, u"structure-type-choice-"_s + theme);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(structure->columns().at(3).toMap().value(u"type"_s).toString(), u"NUMERIC"_s);
+        structure->discard();
+        // Keys and foreign keys: columns as chips, the referenced table's columns to pick.
+        findItem(structureTab, u"structureSections"_s)->setProperty("currentIndex", 2);
+        QQuickItem *fkList = findItem(structureTab, u"foreignKeysList"_s);
+        fkList->setProperty("currentRow", 0);
+        QTRY_VERIFY(findItem(structureTab, u"foreignKeysPanel"_s)->isVisible());
+        QTRY_COMPARE(structure->tableColumns().value(u"main.category"_s).toStringList(),
+                     (QStringList{u"id"_s, u"name"_s}));
+        QVERIFY(structure->tableChoices().contains(u"category"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-foreign-key-"_s + theme);
+        findItem(structureTab, u"structureSections"_s)->setProperty("currentIndex", 1);
+        QQuickItem *indexList = findItem(structureTab, u"indexesList"_s);
+        const int index = structure->addItem(u"indexes"_s, u"index"_s);
+        QVERIFY(structure->setItemValue(u"indexes"_s, index, u"columns"_s,
+                                        QStringList{u"name"_s, u"lower(note)"_s}));
+        QVERIFY(structure->setItemValue(u"indexes"_s, index, u"predicate"_s, u"price > 0"_s));
+        indexList->setProperty("currentRow", index);
+        QTRY_VERIFY(findItem(structureTab, u"indexesPanel"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"structure-index-"_s + theme);
+        structure->discard();
+        findItem(structureTab, u"structureSections"_s)->setProperty("currentIndex", 0);
+        // A type change rebuilds the table: the preview starts with the PRAGMAs it sets.
         QVERIFY(structure->setColumnValue(3, u"type"_s, u"TEXT"_s));
         QTRY_VERIFY(findItem(structureTab, u"structureStaged"_s)->isVisible());
         QQuickItem *sqlPreview = findItem(structureTab, u"structurePreview"_s);

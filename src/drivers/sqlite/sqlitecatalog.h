@@ -22,6 +22,7 @@ public:
     Result<QList<ObjectNode>> children(const ObjectPath &path) override;
     Result<TableDef> table(const ObjectPath &path) override;
     Result<QString> ddl(const ObjectPath &path) override;
+    Result<EditChoices> editChoices(const ObjectPath &path) override;
 
 private:
     IConnection &m_conn;

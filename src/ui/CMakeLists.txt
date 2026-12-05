@@ -18,6 +18,8 @@ qt_add_qml_module(owlsql_ui
         qml/LogView.qml
         qml/Sidebar.qml
         qml/StatusBar.qml
+        qml/ChoiceField.qml
+        qml/ColumnChips.qml
         qml/StructureList.qml
         qml/StructurePanel.qml
         qml/StructureTab.qml

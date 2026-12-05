@@ -181,8 +181,11 @@ void TableStructure::watch()
         return;
     m_loaded = connect(cache, &CatalogCache::loaded, this,
                        [this](CatalogCache::What what, const ObjectPath &path) {
-                           if (path != m_path)
+                           if (path != m_path) {
+                               if (m_choicesAsked.contains(path))
+                                   emit choicesChanged();
                                return;
+                           }
                            if (what == CatalogCache::What::Table)
                                takeDefinition();
                            else if (what == CatalogCache::What::Ddl)
@@ -204,8 +207,12 @@ void TableStructure::watch()
                   });
     m_invalidated
         = connect(cache, &CatalogCache::invalidated, this, [this](const ObjectPath &path) {
+              m_choicesAsked.removeIf([&path](const ObjectPath &p) { return p.startsWith(path); });
               if (m_path.startsWith(path))
                   start();
+              else
+                  loadChoices();
+              emit choicesChanged();
           });
 }
 
@@ -237,6 +244,8 @@ void TableStructure::start()
             resetEdits();
             editsUpdated();
         }
+        watch(); // for the choices
+        loadChoices();
         return;
     }
     CatalogCache *cache = s->catalogFor(m_path.find(kind::Database));
@@ -258,6 +267,7 @@ void TableStructure::start()
         m_ddlPending = true;
         cache->loadDdl(m_path);
     }
+    loadChoices();
 }
 
 void TableStructure::reload()
@@ -921,6 +931,149 @@ void TableStructure::editsUpdated()
     if (dia && m_def && changeCount() > 0 && lockReason().isEmpty())
         m_plan = dia->tableChanges(change());
     emit editsChanged();
+    loadChoices(); // a foreign key may reference another table now
+    emit choicesChanged(); // this table's columns
+}
+
+CatalogCache *TableStructure::cache() const
+{
+    Session *s = session();
+    return s && s->state() == Session::State::Connected ? s->catalogFor(m_path.find(kind::Database))
+                                                        : nullptr;
+}
+
+ObjectPath TableStructure::choicesPath() const
+{
+    ObjectPath out;
+    for (const ObjectRef &part : m_path.parts) {
+        out.parts << part;
+        if (part.kind == kind::Schema)
+            return out;
+    }
+    out.parts = m_path.parts.first(std::min<qsizetype>(1, m_path.parts.size()));
+    return out;
+}
+
+ObjectPath TableStructure::tablesPath() const
+{
+    ObjectPath parent = m_path.parent();
+    if (parent.isRoot() || parent.last().kind != kind::Group)
+        return {};
+    return parent;
+}
+
+std::optional<ObjectPath> TableStructure::tablePath(const QString &schema,
+                                                    const QString &name) const
+{
+    ObjectPath group = tablesPath();
+    if (group.isRoot() || name.isEmpty() || !m_def)
+        return std::nullopt;
+    const bool here = schema.isEmpty() || schema == m_def->schema;
+    if (!here) {
+        // Another schema of this database (PostgreSQL); MySQL's and SQLite's schemas are
+        // databases, with catalogs of their own.
+        const auto it = std::ranges::find_if(
+            group.parts, [](const ObjectRef &part) { return part.kind == kind::Schema; });
+        if (it == group.parts.end())
+            return std::nullopt;
+        *it = ObjectRef{.kind = kind::Schema, .name = schema, .oid = {}};
+    }
+    // The tree's own path when the table is listed (it may carry an oid).
+    if (const CatalogCache *c = here ? cache() : nullptr) {
+        if (const std::optional<QList<ObjectNode>> nodes = c->children(group)) {
+            for (const ObjectNode &node : *nodes) {
+                if (node.ref.kind == kind::Table && node.ref.name == name)
+                    return group.child(node.ref);
+            }
+        }
+    }
+    return group.child(ObjectRef{.kind = kind::Table, .name = name, .oid = {}});
+}
+
+void TableStructure::loadChoices()
+{
+    CatalogCache *c = cache();
+    if (!c || !m_def)
+        return;
+    const auto ask = [this](const ObjectPath &path) {
+        if (path.isRoot() || m_choicesAsked.contains(path))
+            return false;
+        m_choicesAsked.insert(path);
+        return true;
+    };
+    if (const ObjectPath path = choicesPath(); ask(path) && !c->editChoices(path))
+        c->loadEditChoices(path);
+    if (const ObjectPath path = tablesPath(); ask(path) && !c->children(path))
+        c->loadChildren(path);
+    for (const ItemRow &fk : std::as_const(m_foreignKeys)) {
+        const std::optional<ObjectPath> path = tablePath(fk.values.value(u"refSchema"_s).toString(),
+                                                         fk.values.value(u"refTable"_s).toString());
+        if (path && *path != m_path && ask(*path) && !c->table(*path))
+            c->loadTable(*path);
+    }
+}
+
+QStringList TableStructure::typeChoices() const
+{
+    const CatalogCache *c = cache();
+    const std::optional<EditChoices> choices = c ? c->editChoices(choicesPath()) : std::nullopt;
+    return choices ? choices->types : QStringList{};
+}
+
+QStringList TableStructure::indexMethods() const
+{
+    const CatalogCache *c = cache();
+    const std::optional<EditChoices> choices = c ? c->editChoices(choicesPath()) : std::nullopt;
+    return choices ? choices->indexMethods : QStringList{};
+}
+
+QStringList TableStructure::tableChoices() const
+{
+    QStringList out;
+    const CatalogCache *c = cache();
+    const ObjectPath group = tablesPath();
+    if (const std::optional<QList<ObjectNode>> nodes
+        = c && !group.isRoot() ? c->children(group) : std::nullopt) {
+        for (const ObjectNode &node : *nodes) {
+            if (node.ref.kind == kind::Table)
+                out << node.ref.name;
+        }
+    }
+    if (!m_name.isEmpty() && !out.contains(m_name))
+        out << m_name; // a new table references itself
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+QVariantMap TableStructure::tableColumns() const
+{
+    QVariantMap out;
+    if (!m_def)
+        return out;
+    QStringList own;
+    for (const EditRow &row : m_rows) {
+        if (!row.removed)
+            own << row.column.name;
+    }
+    out.insert(m_def->schema + u'.' + m_name, own);
+    const CatalogCache *c = cache();
+    if (!c)
+        return out;
+    for (const ItemRow &fk : m_foreignKeys) {
+        const QString schema = fk.values.value(u"refSchema"_s).toString();
+        const QString table = fk.values.value(u"refTable"_s).toString();
+        const QString key = (schema.isEmpty() ? m_def->schema : schema) + u'.' + table;
+        if (out.contains(key))
+            continue;
+        const std::optional<ObjectPath> path = tablePath(schema, table);
+        if (const std::optional<TableDef> def = path ? c->table(*path) : std::nullopt) {
+            QStringList names;
+            for (const ColumnDef &column : def->columns)
+                names << column.name;
+            out.insert(key, names);
+        }
+    }
+    return out;
 }
 
 QStringList TableStructure::statements() const
