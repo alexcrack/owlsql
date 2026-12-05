@@ -3,6 +3,7 @@
 qt_add_library(owl_sqlite STATIC
     sqlitedialect.h sqlitedialect.cpp
     sqlitecatalog.h sqlitecatalog.cpp
+    sqlitecreatetable.h sqlitecreatetable.cpp
     sqlitedriver.h sqlitedriver.cpp)
 target_include_directories(owl_sqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(owl_sqlite PUBLIC Owl::Core PRIVATE SQLite::SQLite3)

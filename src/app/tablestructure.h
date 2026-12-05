@@ -72,6 +72,8 @@ class TableStructure
     // What the destructive steps lose ("Deletes column …"); empty when none.
     Q_PROPERTY(QStringList destructive READ destructive NOTIFY editsChanged FINAL)
     Q_PROPERTY(bool transactional READ isTransactional NOTIFY editsChanged FINAL)
+    // The statements start by changing connection settings, restored once they ran.
+    Q_PROPERTY(bool changesSettings READ changesSettings NOTIFY editsChanged FINAL)
     Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
     Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
 
@@ -108,6 +110,7 @@ public:
     void setTableComment(const QString &comment);
     int changeCount() const;
     QStringList statements() const;
+    bool changesSettings() const;
     QString previewError() const;
     QStringList destructive() const;
     bool isTransactional() const;

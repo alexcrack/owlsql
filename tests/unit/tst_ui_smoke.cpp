@@ -15,6 +15,7 @@
 #include "sessionmanager.h"
 #include "settings.h"
 #include "tablebrowser.h"
+#include "tablestructure.h"
 #include "thememanager.h"
 #include "uistate.h"
 
@@ -605,14 +606,26 @@ private slots:
         QQuickItem *columnsList = findItem(structureTab, u"columnsList"_s);
         QVERIFY(columnsList);
         QTRY_VERIFY(findItem(columnsList, u"structureRows"_s)->property("count").toInt() > 0);
-        // SQLite can't be edited yet (slice d): the reason shows, the name stays a label.
-        QQuickItem *lockReason = findItem(structureTab, u"structureLockReason"_s);
-        QVERIFY(lockReason);
-        QTRY_VERIFY(!lockReason->property("text").toString().isEmpty());
-        QVERIFY(!findItem(structureTab, u"tableNameField"_s)->isVisible());
+        // SQLite is edited (decision 215): the name is a field; it has no comments.
+        QTRY_VERIFY(findItem(structureTab, u"tableNameField"_s)->isVisible());
+        QVERIFY(!findItem(structureTab, u"tableCommentField"_s)->isVisible());
         QVERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         QTest::qWait(150);
         saveShot(window, u"structure-columns-"_s + theme);
+        // A type change rebuilds the table: the preview starts with the PRAGMAs it sets.
+        auto *structure = structureTab->findChild<owl::app::TableStructure *>();
+        QVERIFY(structure);
+        QVERIFY(structure->setColumnValue(3, u"type"_s, u"TEXT"_s));
+        QTRY_VERIFY(findItem(structureTab, u"structureStaged"_s)->isVisible());
+        QQuickItem *sqlPreview = findItem(structureTab, u"structurePreview"_s);
+        QVERIFY(sqlPreview);
+        QTRY_VERIFY(
+            sqlPreview->property("text").toString().startsWith(u"PRAGMA foreign_keys = OFF"_s));
+        QVERIFY(sqlPreview->property("text").toString().contains(u"owl_new_product"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-rebuild-"_s + theme);
+        structure->discard();
+        QTRY_VERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         QQuickItem *sectionsBar = findItem(structureTab, u"structureSections"_s);
         QVERIFY(sectionsBar);
         sectionsBar->setProperty("currentIndex", 5);

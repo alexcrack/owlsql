@@ -556,7 +556,7 @@ Result<void> checkOrigins(const QList<T> &before, const QStringList &origins, qs
 
 } // namespace
 
-Result<void> checkTableChange(const TableChange &change)
+Result<void> checkTableChange(const TableChange &change, bool typesRequired)
 {
     const auto invalid = [](const QString &message) {
         return fail(DbError::Category::Other, message);
@@ -577,7 +577,7 @@ Result<void> checkTableChange(const TableChange &change)
         if (names.contains(c.name.toLower()))
             return invalid(u"Two columns are named “%1”."_s.arg(c.name));
         names.insert(c.name.toLower());
-        if (c.type.trimmed().isEmpty() && c.generatedExpr.isEmpty())
+        if (typesRequired && c.type.trimmed().isEmpty() && c.generatedExpr.isEmpty())
             return invalid(u"Column “%1” needs a type."_s.arg(c.name));
         const QString &origin = change.origins.at(i);
         if (origin.isEmpty())

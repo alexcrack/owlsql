@@ -1,1 +1,1 @@
-{ "id": "postgres", "name": "PostgreSQL", "coreApi": 11 }
+{ "id": "postgres", "name": "PostgreSQL", "coreApi": 12 }

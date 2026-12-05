@@ -36,7 +36,9 @@ namespace owl {
 // 9: IConnection::isAutocommit(), IDialect::runsInTransaction(),
 // 10: IDialect::tableEditFeatures() / tableChanges(), ColumnDef::onUpdate
 // 11: TableChange key / FK / check origins, TableEditFeatures keys / foreignKeys / checks
-inline constexpr int coreApiVersion = 11;
+// 12: DdlPlan::settings, DdlStep::failIfRows, TableEditFeatures::comments,
+//     ColumnDef::generatedStored
+inline constexpr int coreApiVersion = 12;
 
 struct SslOptions
 {

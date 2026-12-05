@@ -108,7 +108,12 @@ bool PgDialect::qualifiesWith(QStringView kind) const
 
 TableEditFeatures PgDialect::tableEditFeatures() const
 {
-    return {.columns = true, .reorder = false, .keys = true, .foreignKeys = true, .checks = true};
+    return {.columns = true,
+            .reorder = false,
+            .keys = true,
+            .foreignKeys = true,
+            .checks = true,
+            .comments = true};
 }
 
 namespace {

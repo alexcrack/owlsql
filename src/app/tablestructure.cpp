@@ -446,11 +446,9 @@ QVariantMap TableStructure::editFeatures() const
 {
     const IDialect *dia = dialect();
     const TableEditFeatures f = dia ? dia->tableEditFeatures() : TableEditFeatures{};
-    return {{u"columns"_s, f.columns},
-            {u"reorder"_s, f.reorder},
-            {u"keys"_s, f.keys},
-            {u"foreignKeys"_s, f.foreignKeys},
-            {u"checks"_s, f.checks}};
+    return {{u"columns"_s, f.columns}, {u"reorder"_s, f.reorder},
+            {u"keys"_s, f.keys},       {u"foreignKeys"_s, f.foreignKeys},
+            {u"checks"_s, f.checks},   {u"comments"_s, f.comments}};
 }
 
 QString TableStructure::sectionLock(const QString &section) const
@@ -855,10 +853,18 @@ QStringList TableStructure::statements() const
     QStringList out;
     const std::optional<Result<DdlPlan>> &plan = m_plan;
     if (plan && plan->has_value()) {
+        for (const DdlSetting &setting : (*plan)->settings)
+            out << setting.set;
         for (const DdlStep &step : (*plan)->steps)
             out << step.sql;
     }
     return out;
+}
+
+bool TableStructure::changesSettings() const
+{
+    const std::optional<Result<DdlPlan>> &plan = m_plan;
+    return plan && plan->has_value() && !(*plan)->settings.isEmpty();
 }
 
 QString TableStructure::previewError() const
@@ -1039,19 +1045,22 @@ void TableStructure::discard()
     editsUpdated();
 }
 
-// On the database's shared connection (decision 212). A transactional plan (PostgreSQL) runs
-// between BEGIN and COMMIT, rolled back on the first error; otherwise each step commits itself
-// (MySQL's single ALTER is atomic). Never inside a transaction left open on that connection: DDL
-// would commit it (MySQL) or stay uncommitted with it (PostgreSQL).
+// On the database's shared connection (decision 212). A transactional plan (PostgreSQL, SQLite)
+// runs between BEGIN and COMMIT, rolled back on the first error; otherwise each step commits
+// itself (MySQL's single ALTER is atomic). Never inside a transaction left open on that
+// connection: DDL would commit it (MySQL) or stay uncommitted with it (PostgreSQL). The plan's
+// settings (SQLite's foreign_keys, decision 215) are read, set before BEGIN and restored after,
+// whatever happened; a step that must return no rows fails the change when it returns one.
 void TableStructure::apply()
 {
     Session *s = session();
     ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
     const std::optional<TableDef> &def = m_def;
-    const QStringList steps = statements();
-    if (m_applying || !worker || !s->driver() || !def || steps.isEmpty() || !lockReason().isEmpty())
+    const std::optional<Result<DdlPlan>> &planned = m_plan;
+    if (m_applying || !worker || !s->driver() || !def || !planned || !planned->has_value()
+        || (*planned)->steps.isEmpty() || !lockReason().isEmpty())
         return;
-    const bool transactional = isTransactional();
+    const DdlPlan plan = **planned;
     const QString begin = s->driver()->dialect().beginTransactionSql();
     const ExecOptions options = s->defaultExecOptions();
     ObjectPath newPath = m_path;
@@ -1062,14 +1071,33 @@ void TableStructure::apply()
     emit applyStateChanged();
 
     QPointer<TableStructure> self(this);
-    worker->runTask([self, worker, steps, transactional, begin, options, newPath](IConnection *c) {
+    worker->runTask([self, worker, plan, begin, options, newPath](IConnection *c) {
         QString error;
-        const auto exec = [&](const QString &sql, StatementOrigin origin) -> bool {
+        // Runs `sql`; `firstValue` gets the first row's first value, `hasRows` whether there was
+        // one.
+        const auto exec = [&](const QString &sql, StatementOrigin origin,
+                              QString *firstValue = nullptr, bool *hasRows = nullptr) -> bool {
             Result<std::unique_ptr<IResultCursor>> r
                 = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
             if (!r) {
                 error = r.error().message;
                 return false;
+            }
+            if (firstValue || hasRows) {
+                Result<RowBatch> batch = (*r)->fetch(1);
+                if (!batch) {
+                    error = batch.error().message;
+                    (*r)->close();
+                    return false;
+                }
+                const bool any = batch->rowCount() > 0 && batch->columnCount > 0;
+                if (hasRows)
+                    *hasRows = any;
+                if (firstValue && any) {
+                    const Value &v = batch->at(0, 0);
+                    *firstValue
+                        = v.kind() == ValueKind::Int ? QString::number(v.toInt()) : v.toText();
+                }
             }
             (*r)->close();
             return true;
@@ -1079,22 +1107,48 @@ void TableStructure::apply()
         } else if (c->txState() != TxState::Idle) {
             error = tr("A transaction is open on this database's connection (the data tab): "
                        "commit or roll it back first.");
-        } else if (!transactional || exec(begin, StatementOrigin::Internal)) {
+        } else {
+            QStringList restores;
             bool ok = true;
-            for (const QString &sql : steps) {
-                ok = exec(sql, StatementOrigin::User);
-                if (!ok)
+            for (const DdlSetting &setting : plan.settings) {
+                QString value;
+                ok = exec(setting.read, StatementOrigin::Internal, &value);
+                if (ok && value.isEmpty()) {
+                    error = tr("“%1” returned nothing.").arg(setting.read);
+                    ok = false;
+                }
+                if (!ok || !exec(setting.set, StatementOrigin::User)) {
+                    ok = false;
                     break;
+                }
+                restores.prepend(setting.restore.arg(value));
             }
-            if (transactional) {
-                if (ok) {
-                    exec(u"COMMIT"_s, StatementOrigin::Internal);
-                } else {
-                    const QString failed = error;
-                    exec(u"ROLLBACK"_s, StatementOrigin::Internal);
-                    error = failed;
+            if (ok && (!plan.transactional || exec(begin, StatementOrigin::Internal))) {
+                for (const DdlStep &step : plan.steps) {
+                    bool rows = false;
+                    ok = exec(step.sql, StatementOrigin::User, nullptr,
+                              step.failIfRows ? &rows : nullptr);
+                    if (ok && rows) {
+                        error = step.note;
+                        ok = false;
+                    }
+                    if (!ok)
+                        break;
+                }
+                if (plan.transactional) {
+                    if (ok) {
+                        ok = exec(u"COMMIT"_s, StatementOrigin::Internal);
+                    } else {
+                        const QString failed = error;
+                        exec(u"ROLLBACK"_s, StatementOrigin::Internal);
+                        error = failed;
+                    }
                 }
             }
+            const QString failed = error;
+            for (const QString &restore : restores)
+                exec(restore, StatementOrigin::Internal);
+            error = failed;
         }
         QMetaObject::invokeMethod(
             worker,

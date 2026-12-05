@@ -125,7 +125,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] b. `tableChanges()` diff and editing columns and the table (PostgreSQL, MySQL;
     decision 213) (#43).
   - [x] c. Indexes, keys, foreign keys and checks (decision 214) (#44).
-  - [ ] d. SQLite table-rebuild recipe.
+  - [x] d. SQLite: native ALTERs or the table-rebuild recipe (decision 215) (#45).
   - [ ] e. New Table.
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
 - [ ] SQLite column origin metadata (`SQLITE_ENABLE_COLUMN_METADATA` via a vcpkg overlay port) so

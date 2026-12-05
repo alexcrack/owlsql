@@ -531,8 +531,11 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
         c.nullable = !boolean(r.at(3));
         c.defaultExpr = text(r.at(4));
         const QString identity = text(r.at(5));
-        if (text(r.at(6)) == u"s") { // generated column: the "default" is its expression
+        // Generated column ('s' STORED; 'v' VIRTUAL, PostgreSQL 18): the "default" is its
+        // expression.
+        if (const QString generated = text(r.at(6)); generated == u"s" || generated == u"v") {
             c.generatedExpr = c.defaultExpr;
+            c.generatedStored = generated == u"s";
             c.defaultExpr.clear();
         }
         c.autoIncrement = !identity.isEmpty() || c.defaultExpr.startsWith(u"nextval(");
@@ -646,7 +649,10 @@ Result<QString> PgCatalog::tableDdl(const QString &oid)
         if (!c.collation.isEmpty())
             line += QStringLiteral(" COLLATE ") + ident(c.collation);
         if (!c.generatedExpr.isEmpty())
-            line += QStringLiteral(" GENERATED ALWAYS AS (%1) STORED").arg(c.generatedExpr);
+            line += QStringLiteral(" GENERATED ALWAYS AS (%1) %2")
+                        .arg(c.generatedExpr,
+                             c.generatedStored ? QStringLiteral("STORED")
+                                               : QStringLiteral("VIRTUAL"));
         else if (!c.defaultExpr.isEmpty())
             line += QStringLiteral(" DEFAULT ") + c.defaultExpr;
         if (!c.nullable)

@@ -374,8 +374,9 @@ private slots:
         structure.setPath(pathTo(u"table"_s, u"gadget"_s));
         structure.componentComplete();
         QTRY_VERIFY(structure.isLoaded());
-        QVERIFY(structure.lockReason().contains(u"not available"_s));
-        QVERIFY(!structure.canReorder());
+        QCOMPARE(structure.lockReason(), QString()); // the rebuild covers SQLite (decision 215)
+        QVERIFY(structure.canReorder());
+        QVERIFY(!structure.editFeatures().value(u"comments"_s).toBool());
         QCOMPARE(structure.changeCount(), 0);
         QCOMPARE(structure.tableName(), u"gadget"_s);
 
@@ -418,15 +419,15 @@ private slots:
         structure.revertColumn(2);
         QVERIFY(!fkOn(u"category_id"_s).isEmpty());
 
-        // New columns go at the end (no reordering here) and move only among themselves.
-        const int first = structure.addColumn(0);
+        // New columns go after the row given, or at the end; any column moves.
+        const int first = structure.addColumn();
         QCOMPARE(first, 5);
         const int second = structure.addColumn();
         QCOMPARE(second, 6);
         QCOMPARE(row(5).value(u"state"_s).toString(), u"new"_s);
         QCOMPARE(row(5).value(u"name"_s).toString(), u"column_1"_s);
         QVERIFY(structure.setColumnValue(5, u"autoIncrement"_s, true));
-        QVERIFY(!structure.canMove(5, -1));
+        QVERIFY(structure.canMove(5, -1));
         QVERIFY(structure.canMove(6, -1));
         QVERIFY(structure.moveColumn(6, -1));
         QCOMPARE(row(5).value(u"name"_s).toString(), u"column_2"_s);
@@ -442,22 +443,77 @@ private slots:
         structure.setTableName(u"widget"_s);
         structure.setTableComment(u"Things"_s);
         QCOMPARE(structure.changeCount(), 5);
-        QVERIFY(structure.statements().isEmpty()); // locked: nothing planned
+        QVERIFY(structure.statements().isEmpty()); // SQLite has no comments
+        QVERIFY(structure.previewError().contains(u"comments"_s));
+        structure.setTableComment(QString());
+        QCOMPARE(structure.changeCount(), 4);
+        QVERIFY(structure.previewError().contains(u"INTEGER PRIMARY KEY"_s)); // autoIncrement
+        QVERIFY(structure.setColumnValue(6, u"autoIncrement"_s, false));
+        // Columns added at the end and a rename: plain ALTER TABLEs.
+        QVERIFY2(!structure.statements().isEmpty(), qPrintable(structure.previewError()));
+        QCOMPARE(structure.statements().last(),
+                 uR"(ALTER TABLE "main"."gadget" RENAME TO "widget")"_s);
+        QVERIFY(!structure.changesSettings());
+        // A new column first: rebuilt, the PRAGMAs lead the preview.
+        QVERIFY(structure.moveColumn(5, -5));
+        QCOMPARE(structure.statements().first(), u"PRAGMA foreign_keys = OFF"_s);
+        QVERIFY(structure.changesSettings());
+        QVERIFY(structure.isTransactional());
+        QVERIFY(structure.moveColumn(0, 5));
         structure.removeColumn(6); // new: gone
         QCOMPARE(structure.columns().size(), 6);
         structure.revertColumn(1);
         QCOMPARE(row(1).value(u"name"_s).toString(), u"name"_s);
 
-        // Keys, foreign keys and checks: SQLite can't edit them yet either.
-        QVERIFY(!structure.sectionLock(u"indexes"_s).isEmpty());
-        QCOMPARE(structure.addItem(u"indexes"_s, u"index"_s), -1);
-        QVERIFY(!structure.setItemValue(u"checks"_s, 0, u"name"_s, u"x"_s));
+        // Keys, foreign keys and checks are edited too.
+        QCOMPARE(structure.sectionLock(u"indexes"_s), QString());
+        QVERIFY(structure.addItem(u"indexes"_s, u"index"_s) >= 0);
         QCOMPARE(structure.indexes().first().toMap().value(u"kind"_s).toString(), u"primary"_s);
 
         structure.discard();
         QCOMPARE(structure.changeCount(), 0);
         QCOMPARE(structure.columns().size(), 5);
         QCOMPARE(structure.tableName(), u"gadget"_s);
+
+        // Applied: a type change and a new check rebuild the table, a failing one rolls back.
+        execInTarget({u"CREATE TABLE reshaped (id INTEGER PRIMARY KEY, qty TEXT, note TEXT)"_s,
+                      u"CREATE INDEX reshaped_qty ON reshaped (qty)"_s,
+                      u"INSERT INTO reshaped VALUES (1, '5', 'a'), (2, '7', NULL)"_s});
+        TableStructure reshaped(m_manager.get());
+        reshaped.setSessionId(m_sessionId);
+        reshaped.setPath(pathTo(u"table"_s, u"reshaped"_s));
+        reshaped.componentComplete();
+        QTRY_VERIFY(reshaped.isLoaded());
+        QVERIFY(reshaped.setColumnValue(1, u"type"_s, u"INTEGER"_s));
+        QVERIFY(reshaped.setColumnValue(2, u"nullable"_s, false)); // row 2 has NULL
+        QVERIFY(reshaped.statements().size() > 4);
+        reshaped.apply();
+        QTRY_VERIFY(!reshaped.isApplying());
+        QVERIFY(reshaped.applyError().contains(u"NOT NULL"_s));
+        QCOMPARE(reshaped.changeCount(), 2); // still staged
+
+        QVERIFY(reshaped.setColumnValue(2, u"nullable"_s, true));
+        const int check = reshaped.addItem(u"checks"_s);
+        QVERIFY(check >= 0);
+        QVERIFY(reshaped.setItemValue(u"checks"_s, check, u"expression"_s, u"qty > 0"_s));
+        QSignalSpy reloaded(&reshaped, &TableStructure::definitionChanged);
+        reshaped.apply();
+        QTRY_VERIFY(!reshaped.isApplying());
+        QVERIFY2(reshaped.applyError().isEmpty(), qPrintable(reshaped.applyError()));
+        QTRY_VERIFY(reloaded.count() >= 1); // the server's own definition, reloaded
+        QTRY_COMPARE(reshaped.columns().at(1).toMap().value(u"type"_s).toString(), u"INTEGER"_s);
+        QCOMPARE(reshaped.changeCount(), 0);
+        QCOMPARE(reshaped.checks().size(), 1);
+        QCOMPARE(reshaped.indexes().size(), 2); // the primary key and reshaped_qty, recreated
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"check"_s);
+            db.setDatabaseName(m_dbFile);
+            QVERIFY(db.open());
+            QSqlQuery q(u"SELECT group_concat(typeof(qty)) FROM reshaped"_s, db);
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toString(), u"integer,integer"_s);
+        }
+        QSqlDatabase::removeDatabase(u"check"_s);
 
         // Views are never edited.
         TableStructure view(m_manager.get());

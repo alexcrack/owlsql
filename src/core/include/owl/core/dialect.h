@@ -120,23 +120,36 @@ TableObjectChanges tableObjectChanges(const TableChange &change);
 // What a structure edit runs, in order. `destructive`: the step loses data (DROP COLUMN…),
 // with `note` saying what. `transactional`: the steps run in one transaction (PostgreSQL);
 // otherwise each commits on its own (MySQL runs one ALTER TABLE, atomic by itself).
+// `failIfRows`: a check (SQLite's foreign_key_check) — rows back fail the plan with `note`.
 struct DdlStep
 {
     QString sql;
     bool destructive = false;
     QString note;
+    bool failIfRows = false;
+};
+// A connection setting a plan changes for its run (decision 215): `read` gives its value
+// (first column of the first row), `set` runs before the transaction, `restore` (with %1 = the
+// value read) after it, whatever happened.
+struct DdlSetting
+{
+    QString read;
+    QString set;
+    QString restore;
 };
 struct DdlPlan
 {
     QList<DdlStep> steps;
     bool transactional = false;
+    QList<DdlSetting> settings;
 };
 
 // Checks what every engine needs of an edit: a table name, column names that are set and
 // unique, a type for each column, and origins that name columns of `before` once each; keys,
 // indexes, foreign keys and checks with names (unique per kind), columns of the table, a
 // referenced table and as many referenced columns, an expression; their origins likewise.
-Result<void> checkTableChange(const TableChange &change);
+// `typesRequired`: every column needs a type (SQLite columns may have none).
+Result<void> checkTableChange(const TableChange &change, bool typesRequired = true);
 
 // Which structure edits an engine's dialect can express.
 struct TableEditFeatures
@@ -146,6 +159,7 @@ struct TableEditFeatures
     bool keys = false; // primary key, UNIQUE constraints, indexes (decision 214)
     bool foreignKeys = false;
     bool checks = false;
+    bool comments = false; // table and column comments
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread

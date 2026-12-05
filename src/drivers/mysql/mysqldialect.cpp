@@ -258,7 +258,12 @@ QString MySqlDialect::insertDefaultsSql(const QString &qualifiedTable) const
 
 TableEditFeatures MySqlDialect::tableEditFeatures() const
 {
-    return {.columns = true, .reorder = true, .keys = true, .foreignKeys = true, .checks = true};
+    return {.columns = true,
+            .reorder = true,
+            .keys = true,
+            .foreignKeys = true,
+            .checks = true,
+            .comments = true};
 }
 
 namespace {
