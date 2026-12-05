@@ -16,6 +16,7 @@
 #include "tablebrowser.h"
 #include "tablestructure.h"
 #include "testserver.h"
+#include "uistate.h"
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -204,7 +205,8 @@ class TestSessionServers : public QObject
         m_secrets.write(info.id, secret::Password, server.params.password);
         QVERIFY(store.saveSession(info));
 
-        ObjectTreeModel model(&store, &manager, nullptr);
+        UiState uiState(nullptr, nullptr); // in memory
+        ObjectTreeModel model(&store, &manager, &uiState);
         const QModelIndex session = model.index(0, 0);
         QVERIFY(expandAndWait(model, session));
         QVERIFY(childNamed(model, session, server.params.database).isValid());
@@ -217,6 +219,18 @@ class TestSessionServers : public QObject
                     .data(ObjectTreeModel::BadgeRole)
                     .toString()
                     .isEmpty());
+        {
+            // After a restart (another manager and tree on the same UI state) it is current
+            // again once the databases are listed.
+            SessionManager restarted(&store, &drivers, &m_secrets);
+            ObjectTreeModel tree(&store, &restarted, &uiState);
+            QVERIFY(expandAndWait(tree, tree.index(0, 0)));
+            QCOMPARE(restarted.currentDatabase(info.id), u"owl_tree_db"_s);
+            QCOMPARE(childNamed(tree, tree.index(0, 0), u"owl_tree_db"_s)
+                         .data(ObjectTreeModel::BadgeRole)
+                         .toString(),
+                     u"current"_s);
+        }
         QVERIFY(expandAndWait(model, parent));
         if (const QModelIndex schema = childNamed(model, parent, u"public"_s); schema.isValid()) {
             parent = schema; // PostgreSQL: database → schema → groups
