@@ -7,6 +7,7 @@
 #include "sessionstore.h"
 #include "uistate.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace owl::app {
@@ -15,6 +16,8 @@ namespace {
 
 constexpr auto expandedKey = "objectTree.expanded";
 constexpr auto collapsedFoldersKey = "objectTree.collapsedFolders"; // folders start expanded
+// The database made current in each session, by session id: current again after a restart.
+constexpr auto currentDatabasesKey = "objectTree.currentDatabases";
 
 // "~52k" for a row estimate.
 QString rowBadge(qint64 rows)
@@ -449,6 +452,14 @@ ObjectTreeModel::Node *ObjectTreeModel::findObject(const QString &sessionId,
 
 void ObjectTreeModel::currentDatabaseChanged(const QString &sessionId)
 {
+    const QString database = m_sessions ? m_sessions->currentDatabase(sessionId) : QString();
+    if (m_uiState && !database.isEmpty()) {
+        QVariantMap current = m_uiState->value(QLatin1String(currentDatabasesKey)).toMap();
+        if (current.value(sessionId).toString() != database) {
+            current.insert(sessionId, database);
+            m_uiState->setValue(QLatin1String(currentDatabasesKey), current);
+        }
+    }
     const Node *node = sessionNode(sessionId);
     if (!node)
         return;
@@ -573,10 +584,23 @@ void ObjectTreeModel::fill(Node *node, const QList<ObjectNode> &children)
         showMessage(node, tr("Empty"), false, false);
         return;
     }
+    // The session's databases are listed: the one current before (a restart, a reconnect) is
+    // current again, if it is still there.
+    QString remembered;
+    if (isSession && m_uiState && m_sessions && m_sessions->currentDatabase(sessionId).isEmpty())
+        remembered = m_uiState->value(QLatin1String(currentDatabasesKey))
+                         .toMap()
+                         .value(sessionId)
+                         .toString();
+    const bool listed = !remembered.isEmpty() && std::ranges::any_of(rows, [&](const auto &r) {
+        return r->object.ref.kind == kind::Database && r->object.ref.name == remembered;
+    });
     beginInsertRows(indexOf(node), 0, static_cast<int>(rows.size()) - 1);
     for (auto &r : rows)
         node->add(std::move(r));
     endInsertRows();
+    if (listed)
+        m_sessions->setCurrentDatabase(sessionId, remembered);
     requestExpansions(node);
 }
 
