@@ -60,27 +60,8 @@ Item {
     }
     // A value the cell editor refused: the editor reopens with it (row, column, text).
     property var _retry: null
-    // Value colour per type family (ResultModel.family; design-system.md §3.5): the theme's,
-    // replaced by grid.colors.dark / grid.colors.light entries.
-    readonly property var familyColors: {
-        const custom = (Theme.dark ? _darkColors : _lightColors) ?? {};
-        const colors = {
-            integer: Theme.color.gridInteger,
-            real: Theme.color.gridReal,
-            text: Theme.color.gridText,
-            binary: Theme.color.gridBinary,
-            datetime: Theme.color.gridDate,
-            spatial: Theme.color.gridSpatial,
-            boolean: Theme.color.gridBoolean,
-            json: Theme.color.gridJson,
-            uuid: Theme.color.gridUuid,
-            network: Theme.color.gridNetwork,
-            other: Theme.color.textPrimary
-        };
-        for (const family in custom)
-            colors[family] = custom[family];
-        return colors;
-    }
+    // Value color per type family (TypeColors).
+    readonly property var familyColors: typeColors.colors
     // { count, numeric, sum, avg, min, max } of the selected cells.
     readonly property var stats: _stats
     // Column widths the user set, by name: { name: px }; kept across pages and reloads.
@@ -89,8 +70,6 @@ Item {
     property var _stats: ({
                               count: 0
                           })
-    property var _darkColors: Settings.value("grid.colors.dark")
-    property var _lightColors: Settings.value("grid.colors.light")
 
     function _selection(): list<var> {
         const indexes = table.selectionModel.selectedIndexes;
@@ -320,10 +299,6 @@ Item {
         function onValueChanged(key: string, value: var) {
             if (key === "grid.colorByType")
                 root.colorByType = value;
-            else if (key === "grid.colors.dark")
-                root._darkColors = value;
-            else if (key === "grid.colors.light")
-                root._lightColors = value;
         }
     }
 
@@ -342,6 +317,10 @@ Item {
         function onColumnStateChanged() {
             root._columnsVersion++;
         }
+    }
+
+    TypeColors {
+        id: typeColors
     }
 
     FontMetrics {

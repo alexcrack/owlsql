@@ -670,10 +670,52 @@ private slots:
         QVERIFY(sqlPreview->property("text").toString().contains(u"owl_new_product"_s));
         QTest::qWait(150);
         saveShot(window, u"structure-rebuild-"_s + theme);
+        // The columns list (decision 218): numbered rows, types in their family's color (a typed
+        // type by its name), plain defaults in that color and SQL ones highlighted.
+        {
+            const QVariantList columns = structure->columns();
+            QCOMPARE(columns.at(0).toMap().value(u"family"_s).toString(), u"integer"_s);
+            QCOMPARE(columns.at(2).toMap().value(u"family"_s).toString(), u"real"_s);
+            QCOMPARE(columns.at(3).toMap().value(u"family"_s).toString(), u"text"_s);
+            QCOMPARE(columns.at(5).toMap().value(u"family"_s).toString(), u"datetime"_s);
+        }
+        QVERIFY(findItem(columnsList, u"rowNumber"_s));
+        QVERIFY(!findItem(columnsList, u"sqlCell"_s));
+        QVERIFY(structure->setColumnValue(2, u"defaultExpr"_s, u"0"_s));
+        QVERIFY(structure->setColumnValue(5, u"defaultExpr"_s, u"CURRENT_DATE"_s));
+        QTRY_VERIFY(findItem(columnsList, u"sqlCell"_s));
+        QCOMPARE(findItem(columnsList, u"sqlCell"_s)->property("text").toString(),
+                 u"CURRENT_DATE"_s);
+        QTest::qWait(150);
+        saveShot(window, u"structure-defaults-"_s + theme);
         structure->discard();
         QTRY_VERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         QQuickItem *sectionsBar = findItem(structureTab, u"structureSections"_s);
         QVERIFY(sectionsBar);
+        // Kind icons in the key, foreign key and check lists; WHERE and checks highlighted.
+        const int partial = structure->addItem(u"indexes"_s, u"index"_s);
+        QVERIFY(partial >= 0);
+        QVERIFY(
+            structure->setItemValue(u"indexes"_s, partial, u"columns"_s, QStringList{u"name"_s}));
+        QVERIFY(structure->setItemValue(u"indexes"_s, partial, u"predicate"_s,
+                                        u"price > 0 AND note IS NOT NULL"_s));
+        sectionsBar->setProperty("currentIndex", 1);
+        QTRY_VERIFY(findItem(findItem(structureTab, u"indexesList"_s), u"sqlCell"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-indexes-list-"_s + theme);
+        sectionsBar->setProperty("currentIndex", 2);
+        QTest::qWait(150);
+        saveShot(window, u"structure-foreign-keys-list-"_s + theme);
+        const int check = structure->addItem(u"checks"_s);
+        QVERIFY(check >= 0);
+        QVERIFY(structure->setItemValue(u"checks"_s, check, u"expression"_s,
+                                        u"weight BETWEEN 0 AND 1000"_s));
+        sectionsBar->setProperty("currentIndex", 3);
+        QTRY_VERIFY(findItem(findItem(structureTab, u"checksList"_s), u"sqlCell"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-checks-list-"_s + theme);
+        structure->discard();
+        QTRY_VERIFY(!findItem(structureTab, u"structureStaged"_s)->isVisible());
         sectionsBar->setProperty("currentIndex", 5);
         QQuickItem *ddlText = findItem(structureTab, u"ddlText"_s);
         QVERIFY(ddlText);
