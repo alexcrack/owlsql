@@ -384,6 +384,10 @@ public:
 > `note`, when it returns a row; `TableEditFeatures::comments` (PostgreSQL and MySQL: true);
 > `ColumnDef::generatedStored` (STORED rather than VIRTUAL); `checkTableChange(change,
 > typesRequired)` (SQLite columns may have no type).
+>
+> **`coreApiVersion` 13 (M2, decision 216):** a `TableChange` whose `before` has no name
+> (`creates()`) asks for a new table: every origin is empty, `before` carries only the schema,
+> and the plan is a CREATE TABLE (plus CREATE INDEX and, on PostgreSQL, COMMENT statements).
 
 ---
 

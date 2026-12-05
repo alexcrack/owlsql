@@ -269,6 +269,57 @@ private slots:
     }
 
     // Keys, indexes, foreign keys and checks (decision 214), in the same single ALTER TABLE.
+    void tableChangesCreate()
+    {
+        // A new table (decision 216): `before` has no name, every origin is empty.
+        owl::TableChange change;
+        change.before.schema = u"shop"_s;
+        change.before.kind = u"table"_s;
+        change.after = change.before;
+        change.after.name = u"orders"_s;
+        owl::ColumnDef id = col(u"id"_s, u"bigint"_s, false);
+        id.autoIncrement = true;
+        owl::ColumnDef note = col(u"note"_s, u"varchar(200)"_s);
+        note.comment = u"Free text"_s;
+        change.after.columns = {id, col(u"customer_id"_s, u"bigint"_s, false), note};
+        change.origins = {QString(), QString(), QString()};
+        change.after.primaryKey = {u"id"_s};
+        change.after.uniques
+            = {{.name = u"orders_note"_s, .columns = {u"note"_s}, .expression = {}}};
+        change.uniqueOrigins = {QString()};
+        owl::IndexDef index;
+        index.name = u"orders_customer"_s;
+        index.columns = {u"customer_id"_s};
+        change.after.indexes = {index};
+        change.indexOrigins = {QString()};
+        change.after.checks = {
+            {.name = u"orders_note_len"_s, .columns = {}, .expression = u"length(note) < 100"_s}};
+        change.checkOrigins = {QString()};
+        owl::ForeignKeyDef fk;
+        fk.name = u"orders_customer_fk"_s;
+        fk.columns = {u"customer_id"_s};
+        fk.refTable = u"customers"_s;
+        fk.refColumns = {u"id"_s};
+        fk.onDelete = u"CASCADE"_s;
+        change.after.foreignKeys = {fk};
+        change.foreignKeyOrigins = {QString()};
+        change.after.comment = u"Orders"_s;
+        QVERIFY(change.creates());
+        const owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(!plan->transactional);
+        QCOMPARE(sql(plan), (QStringList{uR"(CREATE TABLE `shop`.`orders` (
+    `id` bigint NOT NULL AUTO_INCREMENT,
+    `customer_id` bigint NOT NULL,
+    `note` varchar(200) NULL COMMENT 'Free text',
+    PRIMARY KEY (`id`),
+    UNIQUE INDEX `orders_note` (`note`),
+    INDEX `orders_customer` (`customer_id`),
+    CONSTRAINT `orders_note_len` CHECK (length(note) < 100),
+    CONSTRAINT `orders_customer_fk` FOREIGN KEY (`customer_id`) REFERENCES `shop`.`customers` (`id`) ON DELETE CASCADE
+) COMMENT = 'Orders')"_s}));
+    }
+
     void tableChangesKeys()
     {
         owl::TableDef table;

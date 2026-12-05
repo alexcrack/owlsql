@@ -186,8 +186,12 @@ Rectangle {
                     Layout.preferredWidth: 220
                     text: structure.tableName
                     font: Theme.font.title
+                    placeholderText: qsTr("Table name")
                     Accessible.name: qsTr("Table name")
                     onEditingFinished: structure.tableName = text.trim()
+                    // A new table starts with its name (decision 216).
+                    onVisibleChanged: if (visible && structure.creating && text === "")
+                                          forceActiveFocus()
                 }
 
                 Label {
@@ -239,6 +243,7 @@ Rectangle {
 
                 ToolButton {
                     icon.name: "refresh"
+                    visible: !structure.creating
                     enabled: structure.connected && !structure.loading && !structure.applying
                     ToolTip.text: qsTr("Reload the structure")
                     onClicked: root.changeCount > 0 ? reloadDialog.open() : structure.reload()
@@ -246,6 +251,7 @@ Rectangle {
 
                 ToolButton {
                     objectName: "openDataButton"
+                    visible: !structure.creating
                     icon.name: "table"
                     ToolTip.text: qsTr("Open data")
                     onClicked: root.openData()

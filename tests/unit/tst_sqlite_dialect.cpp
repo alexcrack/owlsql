@@ -378,6 +378,31 @@ private slots:
         QVERIFY(plan->steps.at(2).destructive); // DROP TABLE: the column and the key go
     }
 
+    // A new table (decision 216): CREATE TABLE, then its indexes; no comments in SQLite.
+    void tableChangesCreate()
+    {
+        owl::TableChange change;
+        change.before.schema = u"main"_s;
+        change.before.kind = u"table"_s;
+        change.after = people();
+        change.after.options.clear();
+        change.after.columns[0].autoIncrement = true;
+        change.origins = {QString(), QString()};
+        change.indexOrigins = {QString()};
+        const owl::Result<owl::DdlPlan> plan = m_dialect.tableChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QVERIFY(plan->settings.isEmpty());
+        QCOMPARE(sql(plan),
+                 (QStringList{uR"(CREATE TABLE "main"."people" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "name" TEXT
+))"_s,
+                              uR"(CREATE INDEX "main"."people_name" ON "people" ("name"))"_s}));
+        change.after.comment = u"x"_s;
+        QVERIFY(!m_dialect.tableChanges(change));
+    }
+
     void tokenizerMarksUnterminated()
     {
         const QList<owl::SqlToken> tokens = m_dialect.tokenize(u"SELECT 'abc"_s);
