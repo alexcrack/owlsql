@@ -524,6 +524,72 @@ private slots:
         QVERIFY(view.lockReason().contains(u"Only tables"_s));
     }
 
+    // New Table… (decision 216): a table path without a name edits an empty definition; Apply
+    // creates it, and the tab carries on as the table's own.
+    void newTable()
+    {
+        QVariantList path = pathTo(u"table"_s, QString());
+        QVariantMap last = path.last().toMap();
+        last.insert(u"oid"_s, u"new-1"_s);
+        path.last() = last;
+        TableStructure created(m_manager.get());
+        created.setSessionId(m_sessionId);
+        created.setPath(path);
+        created.componentComplete();
+        QVERIFY(created.isCreating());
+        QVERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QCOMPARE(created.changeCount(), 0);
+        QCOMPARE(created.columns().size(), 0);
+
+        const int id = created.addColumn();
+        QVERIFY(created.setColumnValue(id, u"name"_s, u"id"_s));
+        QVERIFY(created.setColumnValue(id, u"type"_s, u"INTEGER"_s));
+        QVERIFY(created.setColumnValue(id, u"autoIncrement"_s, true));
+        const int label = created.addColumn();
+        QVERIFY(created.setColumnValue(label, u"name"_s, u"label"_s));
+        QVERIFY(created.setColumnValue(label, u"nullable"_s, false));
+        const int key = created.addItem(u"indexes"_s, u"primary"_s);
+        QVERIFY(key >= 0);
+        QVERIFY(created.setItemValue(u"indexes"_s, key, u"columns"_s, u"id"_s));
+        const int index = created.addItem(u"indexes"_s, u"index"_s);
+        QVERIFY(created.setItemValue(u"indexes"_s, index, u"columns"_s, u"label"_s));
+        const int check = created.addItem(u"checks"_s);
+        QVERIFY(created.setItemValue(u"checks"_s, check, u"expression"_s, u"label <> ''"_s));
+        QVERIFY(created.previewError().contains(u"name"_s)); // the table has none yet
+
+        created.setTableName(u"fresh"_s);
+        // Names made from the table's follow it.
+        QCOMPARE(created.checks().first().toMap().value(u"name"_s).toString(), u"fresh_check1"_s);
+        QVERIFY2(!created.statements().isEmpty(), qPrintable(created.previewError()));
+        QCOMPARE(created.statements().first(), uR"(CREATE TABLE "main"."fresh" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "label" text NOT NULL,
+    CONSTRAINT "fresh_check1" CHECK (label <> '')
+))"_s);
+        QCOMPARE(created.statements().size(), 2); // and the index
+        QVERIFY(!created.changesSettings());
+
+        QSignalSpy applied(&created, &TableStructure::applied);
+        created.apply();
+        QTRY_VERIFY(!created.isApplying());
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QCOMPARE(applied.count(), 1);
+        QVERIFY(!created.isCreating());
+        const QVariantMap now = applied.first().first().toList().last().toMap();
+        QCOMPARE(now.value(u"name"_s).toString(), u"fresh"_s);
+        QCOMPARE(now.value(u"oid"_s).toString(), QString());
+        // The server's own definition replaces the applied one.
+        QTRY_VERIFY(created.ddl().contains(u"CREATE TABLE"_s));
+        QCOMPARE(created.changeCount(), 0);
+        QCOMPARE(created.columns().size(), 2);
+        QCOMPARE(created.checks().size(), 1);
+        QCOMPARE(created.indexes().size(), 2);
+        QCOMPARE(targetRows(u"SELECT name FROM sqlite_schema WHERE tbl_name = 'fresh' "
+                            u"AND type = 'index'"_s),
+                 QStringList{u"fresh_idx1"_s});
+    }
+
     void errorsAndDisconnecting()
     {
         TableBrowser browser(m_manager.get());

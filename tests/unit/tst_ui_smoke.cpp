@@ -644,6 +644,36 @@ private slots:
         window->setProperty("currentTab", productTab);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
+        // New Table… (decision 216): an empty structure tab, the name field focused.
+        const QVariantList tables{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}},
+                                  QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"tables"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newTable", Q_ARG(QString, shopId),
+                                          Q_ARG(QVariant, QVariant(tables))));
+        QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+        QTRY_VERIFY(findItem(window->contentItem(), u"structureTab"_s));
+        QQuickItem *newTab = findItem(window->contentItem(), u"structureTab"_s);
+        auto *created = newTab->findChild<owl::app::TableStructure *>();
+        QVERIFY(created);
+        QTRY_VERIFY(created->isCreating() && created->isLoaded());
+        QTRY_VERIFY(findItem(newTab, u"tableNameField"_s)->hasActiveFocus());
+        QVERIFY(!findItem(newTab, u"openDataButton"_s)->isVisible());
+        created->setTableName(u"invoice"_s);
+        const int first = created->addColumn();
+        QVERIFY(created->setColumnValue(first, u"name"_s, u"id"_s));
+        QVERIFY(created->setColumnValue(first, u"type"_s, u"INTEGER"_s));
+        const int key = created->addItem(u"indexes"_s, u"primary"_s);
+        QVERIFY(created->setItemValue(u"indexes"_s, key, u"columns"_s, u"id"_s));
+        created->addColumn();
+        QQuickItem *createSql = findItem(newTab, u"structurePreview"_s);
+        QTRY_VERIFY(createSql->property("text").toString().startsWith(u"CREATE TABLE"_s));
+        QTest::qWait(150);
+        saveShot(window, u"structure-new-table-"_s + theme);
+        created->discard();
+        owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
+        QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+        window->setProperty("currentTab", productTab);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
         QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);

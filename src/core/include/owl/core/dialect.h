@@ -78,7 +78,8 @@ struct RowChange
 // each column of `after` (same order), the column of `before` it was — empty for a new column; a
 // column of `before` no origin names is dropped. The other origin lists do the same for
 // `after.indexes`, `uniques`, `foreignKeys` and `checks` by name. The primary key has none: it
-// is the same key when its columns are.
+// is the same key when its columns are. A `before` without a name is a table to create
+// (decision 216): every origin is empty and the plan is a CREATE TABLE.
 struct TableChange
 {
     TableDef before;
@@ -91,6 +92,7 @@ struct TableChange
 
     // `table` as it is: every origin names itself.
     static TableChange unchanged(const TableDef &table);
+    bool creates() const { return before.name.isEmpty(); }
 };
 
 // What changed in a table's keys, indexes, foreign keys and checks (decision 214), from

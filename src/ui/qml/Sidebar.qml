@@ -17,6 +17,8 @@ Rectangle {
     // `database`: the clicked node's (empty: the session's).
     signal queryRequested(string sessionId, string database)
     signal structureRequested(string sessionId, var path, string name)
+    // New Table… (decision 216): `tables` is the path of the Tables group it goes in.
+    signal newTableRequested(string sessionId, var tables)
 
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
@@ -233,6 +235,26 @@ Rectangle {
         readonly property bool isOpen: sessionId !== "" && Sessions.state(sessionId) !== ""
         readonly property bool onSession: row !== null && row.isSession
         readonly property bool onObject: row !== null && row.nodeType === "object"
+        // Where New Table… puts the table: the Tables group itself, the one of a schema, or the
+        // one holding a table; empty where tables can't go.
+        readonly property var tablesPath: {
+            if (!index || !onObject)
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            if (last?.kind === "group" && last.name === "tables")
+                return path;
+            if (last?.kind === "schema")
+                return path.concat([
+                                       {
+                                           kind: "group",
+                                           name: "tables"
+                                       }
+                                   ]);
+            if (last?.kind === "table")
+                return path.slice(0, path.length - 1);
+            return [];
+        }
 
         function show(item: ObjectTreeRow, position: point) {
             row = item;
@@ -258,6 +280,14 @@ Rectangle {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
                 root.structureRequested(node.sessionId, node.path, node.name);
             }
+        }
+        MenuItem {
+            objectName: "newTableMenuItem"
+            visible: contextMenu.tablesPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Table…")
+            onTriggered: root.newTableRequested(contextMenu.sessionId, contextMenu.tablesPath)
         }
         MenuItem {
             visible: contextMenu.onSession || contextMenu.onObject

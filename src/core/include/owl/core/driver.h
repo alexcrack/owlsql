@@ -38,7 +38,8 @@ namespace owl {
 // 11: TableChange key / FK / check origins, TableEditFeatures keys / foreignKeys / checks
 // 12: DdlPlan::settings, DdlStep::failIfRows, TableEditFeatures::comments,
 //     ColumnDef::generatedStored
-inline constexpr int coreApiVersion = 12;
+// 13: TableChange with an unnamed `before` creates the table (decision 216)
+inline constexpr int coreApiVersion = 13;
 
 struct SslOptions
 {

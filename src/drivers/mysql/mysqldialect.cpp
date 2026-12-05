@@ -295,6 +295,112 @@ QString quoteList(const MySqlDialect &dialect, const QStringList &names)
     return out.join(u", "_s);
 }
 
+// A column as CREATE TABLE, ADD COLUMN and CHANGE COLUMN take it.
+QString columnDefinition(const MySqlDialect &dialect, const ColumnDef &c)
+{
+    QString out = dialect.quoteIdentifier(c.name) + u' ' + c.type.trimmed();
+    if (!c.collation.isEmpty())
+        out += QStringLiteral(" COLLATE ") + c.collation;
+    if (!c.generatedExpr.isEmpty()) {
+        out += QStringLiteral(" AS (%1)").arg(c.generatedExpr);
+    } else {
+        out += c.nullable ? QStringLiteral(" NULL") : QStringLiteral(" NOT NULL");
+        if (!c.defaultExpr.trimmed().isEmpty())
+            out += QStringLiteral(" DEFAULT ") + c.defaultExpr.trimmed();
+        if (c.autoIncrement)
+            out += QStringLiteral(" AUTO_INCREMENT");
+        if (!c.onUpdate.isEmpty())
+            out += QStringLiteral(" ON UPDATE ") + c.onUpdate;
+    }
+    if (!c.comment.isEmpty())
+        out += QStringLiteral(" COMMENT ") + dialect.quoteLiteral(Value::text(c.comment));
+    return out;
+}
+
+// Keys, indexes and constraints as CREATE TABLE lists them and ADD takes them.
+QString uniqueClause(const MySqlDialect &dialect, const ConstraintDef &u)
+{
+    return QStringLiteral("UNIQUE INDEX %1 (%2)")
+        .arg(dialect.quoteIdentifier(u.name), quoteList(dialect, u.columns));
+}
+
+Result<QString> indexClause(const MySqlDialect &dialect, const TableDef &table,
+                            const IndexDef &index)
+{
+    QStringList parts;
+    for (const QString &part : index.columns) {
+        Result<QString> p = indexPart(dialect, table, part);
+        if (!p)
+            return fail(p.error());
+        parts << *p;
+    }
+    const QString method = index.method.toUpper();
+    const QString kind = method == u"FULLTEXT"_s ? u"FULLTEXT "_s
+        : method == u"SPATIAL"_s                 ? u"SPATIAL "_s
+        : index.unique                           ? u"UNIQUE "_s
+                                                 : QString();
+    QString clause = QStringLiteral("%1INDEX %2 (%3)")
+                         .arg(kind, dialect.quoteIdentifier(index.name), parts.join(u", "_s));
+    if (method == u"HASH"_s)
+        clause += QStringLiteral(" USING HASH");
+    return clause;
+}
+
+QString checkClause(const MySqlDialect &dialect, const ConstraintDef &c)
+{
+    return QStringLiteral("CONSTRAINT %1 CHECK (%2)")
+        .arg(dialect.quoteIdentifier(c.name), c.expression.trimmed());
+}
+
+QString foreignKeyClause(const MySqlDialect &dialect, const ForeignKeyDef &fk,
+                         const QString &schema)
+{
+    QString clause
+        = QStringLiteral("CONSTRAINT %1 FOREIGN KEY (%2) REFERENCES %3.%4 (%5)")
+              .arg(dialect.quoteIdentifier(fk.name), quoteList(dialect, fk.columns),
+                   dialect.quoteIdentifier(fk.refSchema.isEmpty() ? schema : fk.refSchema),
+                   dialect.quoteIdentifier(fk.refTable), quoteList(dialect, fk.refColumns));
+    for (const auto &[what, action] :
+         {std::pair{u"UPDATE"_s, fk.onUpdate}, std::pair{u"DELETE"_s, fk.onDelete}}) {
+        const QString a = action.trimmed().toUpper();
+        if (!a.isEmpty() && a != u"NO ACTION"_s && a != u"RESTRICT"_s)
+            clause += QStringLiteral(" ON %1 %2").arg(what, a);
+    }
+    return clause;
+}
+
+// A new table (decision 216): one CREATE TABLE with everything in it.
+Result<DdlPlan> createTable(const MySqlDialect &dialect, const TableDef &after)
+{
+    QStringList lines;
+    for (const ColumnDef &c : after.columns)
+        lines << columnDefinition(dialect, c);
+    if (!after.primaryKey.isEmpty())
+        lines << QStringLiteral("PRIMARY KEY (%1)").arg(quoteList(dialect, after.primaryKey));
+    for (const ConstraintDef &u : after.uniques)
+        lines << uniqueClause(dialect, u);
+    for (const IndexDef &index : after.indexes) {
+        if (after.isConstraintIndex(index))
+            continue;
+        Result<QString> clause = indexClause(dialect, after, index);
+        if (!clause)
+            return fail(clause.error());
+        lines << *clause;
+    }
+    for (const ConstraintDef &c : after.checks)
+        lines << checkClause(dialect, c);
+    for (const ForeignKeyDef &fk : after.foreignKeys)
+        lines << foreignKeyClause(dialect, fk, after.schema);
+    QString sql = QStringLiteral("CREATE TABLE %1.%2 (\n    %3\n)")
+                      .arg(dialect.quoteIdentifier(after.schema),
+                           dialect.quoteIdentifier(after.name), lines.join(u",\n    "_s));
+    if (!after.comment.isEmpty())
+        sql += QStringLiteral(" COMMENT = ") + dialect.quoteLiteral(Value::text(after.comment));
+    DdlPlan plan;
+    plan.steps.append(DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false});
+    return plan;
+}
+
 } // namespace
 
 Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
@@ -303,27 +409,13 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
         return fail(ok.error());
     const TableDef &before = change.before;
     const TableDef &after = change.after;
+    if (change.creates())
+        return createTable(*this, after);
     if (after.schema != before.schema)
         return fail(DbError::Category::Unsupported,
                     QStringLiteral("Moving a table to another database is not supported."));
     const auto definition = [this](const ColumnDef &c) {
-        QString out = quoteIdentifier(c.name) + u' ' + c.type.trimmed();
-        if (!c.collation.isEmpty())
-            out += QStringLiteral(" COLLATE ") + c.collation;
-        if (!c.generatedExpr.isEmpty()) {
-            out += QStringLiteral(" AS (%1)").arg(c.generatedExpr);
-        } else {
-            out += c.nullable ? QStringLiteral(" NULL") : QStringLiteral(" NOT NULL");
-            if (!c.defaultExpr.trimmed().isEmpty())
-                out += QStringLiteral(" DEFAULT ") + c.defaultExpr.trimmed();
-            if (c.autoIncrement)
-                out += QStringLiteral(" AUTO_INCREMENT");
-            if (!c.onUpdate.isEmpty())
-                out += QStringLiteral(" ON UPDATE ") + c.onUpdate;
-        }
-        if (!c.comment.isEmpty())
-            out += QStringLiteral(" COMMENT ") + quoteLiteral(Value::text(c.comment));
-        return out;
+        return columnDefinition(*this, c);
     };
 
     // Fewest moves: the longest run of surviving columns already in their new relative order
@@ -467,47 +559,20 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
     if (objects.addPrimary)
         clauses << QStringLiteral("ADD PRIMARY KEY (%1)").arg(quoteList(*this, after.primaryKey));
     for (const ConstraintDef &u : objects.addUniques)
-        clauses << QStringLiteral("ADD UNIQUE INDEX %1 (%2)")
-                       .arg(quoteIdentifier(u.name), quoteList(*this, u.columns));
+        clauses << u"ADD "_s + uniqueClause(*this, u);
     for (const IndexDef &index : objects.addIndexes) {
-        QStringList parts;
-        for (const QString &part : index.columns) {
-            Result<QString> p = indexPart(*this, after, part);
-            if (!p)
-                return fail(p.error());
-            parts << *p;
-        }
-        const QString method = index.method.toUpper();
-        const QString kind = method == u"FULLTEXT"_s ? u"FULLTEXT "_s
-            : method == u"SPATIAL"_s                 ? u"SPATIAL "_s
-            : index.unique                           ? u"UNIQUE "_s
-                                                     : QString();
-        QString clause = QStringLiteral("ADD %1INDEX %2 (%3)")
-                             .arg(kind, quoteIdentifier(index.name), parts.join(u", "_s));
-        if (method == u"HASH"_s)
-            clause += QStringLiteral(" USING HASH");
-        clauses << clause;
+        Result<QString> clause = indexClause(*this, after, index);
+        if (!clause)
+            return fail(clause.error());
+        clauses << u"ADD "_s + *clause;
     }
     for (const auto &[from, to] : objects.renameIndexes + objects.renameUniques)
         clauses << QStringLiteral("RENAME INDEX %1 TO %2")
                        .arg(quoteIdentifier(from), quoteIdentifier(to));
     for (const ConstraintDef &c : objects.addChecks)
-        clauses << QStringLiteral("ADD CONSTRAINT %1 CHECK (%2)")
-                       .arg(quoteIdentifier(c.name), c.expression.trimmed());
-    for (const ForeignKeyDef &fk : objects.addForeignKeys) {
-        QString clause
-            = QStringLiteral("ADD CONSTRAINT %1 FOREIGN KEY (%2) REFERENCES %3.%4 (%5)")
-                  .arg(quoteIdentifier(fk.name), quoteList(*this, fk.columns),
-                       quoteIdentifier(fk.refSchema.isEmpty() ? before.schema : fk.refSchema),
-                       quoteIdentifier(fk.refTable), quoteList(*this, fk.refColumns));
-        for (const auto &[what, action] :
-             {std::pair{u"UPDATE"_s, fk.onUpdate}, std::pair{u"DELETE"_s, fk.onDelete}}) {
-            const QString a = action.trimmed().toUpper();
-            if (!a.isEmpty() && a != u"NO ACTION"_s && a != u"RESTRICT"_s)
-                clause += QStringLiteral(" ON %1 %2").arg(what, a);
-        }
-        clauses << clause;
-    }
+        clauses << u"ADD "_s + checkClause(*this, c);
+    for (const ForeignKeyDef &fk : objects.addForeignKeys)
+        clauses << u"ADD "_s + foreignKeyClause(*this, fk, before.schema);
     if (after.comment != before.comment)
         clauses << QStringLiteral("COMMENT = ") + quoteLiteral(Value::text(after.comment));
     if (after.name != before.name)

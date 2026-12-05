@@ -159,11 +159,34 @@ void TableStructure::watch()
           });
 }
 
+bool TableStructure::isCreating() const
+{
+    return !m_path.isRoot() && m_path.last().kind == kind::Table && m_path.last().name.isEmpty();
+}
+
 void TableStructure::start()
 {
     Session *s = session();
     if (m_path.isRoot() || !s || s->state() != Session::State::Connected) {
         setLoading(false);
+        return;
+    }
+    if (isCreating()) {
+        // A new table (decision 216): nothing to load, an empty definition to edit; staged edits
+        // survive a reconnect.
+        setLoading(false);
+        setError({});
+        if (!m_def) {
+            TableDef def;
+            def.kind = kind::Table;
+            def.schema = m_path.find(kind::Schema);
+            if (def.schema.isEmpty())
+                def.schema = m_path.find(kind::Database);
+            m_def = std::move(def);
+            emit definitionChanged();
+            resetEdits();
+            editsUpdated();
+        }
         return;
     }
     CatalogCache *cache = s->catalogFor(m_path.find(kind::Database));
@@ -603,7 +626,8 @@ int TableStructure::addItem(const QString &section, const QString &kind)
                     && goesWith(r).isEmpty())
                     return -1;
             }
-            name = driverId() == u"mysql"_s ? u"PRIMARY"_s : m_name + u"_pkey"_s;
+            name = driverId() == u"mysql"_s ? u"PRIMARY"_s
+                                            : (m_name.isEmpty() ? u"table"_s : m_name) + u"_pkey"_s;
         } else {
             name = newItemName(k == u"unique"_s ? u"key"_s : u"idx"_s);
         }
@@ -896,6 +920,16 @@ void TableStructure::setTableName(const QString &name)
 {
     if (name == m_name || !m_def)
         return;
+    // New keys and constraints named after the table (newItemName) follow its new name.
+    const QString from = (m_name.isEmpty() ? u"table"_s : m_name) + u'_';
+    const QString to = (name.isEmpty() ? u"table"_s : name) + u'_';
+    for (QList<ItemRow> *rows : {&m_keys, &m_foreignKeys, &m_checks}) {
+        for (ItemRow &row : *rows) {
+            const QString item = row.values.value(u"name"_s).toString();
+            if (row.origin.isEmpty() && item.startsWith(from))
+                row.values.insert(u"name"_s, QString(to + item.mid(from.size())));
+        }
+    }
     m_name = name;
     editsUpdated();
 }
@@ -1064,8 +1098,10 @@ void TableStructure::apply()
     const QString begin = s->driver()->dialect().beginTransactionSql();
     const ExecOptions options = s->defaultExecOptions();
     ObjectPath newPath = m_path;
-    if (m_name != def->name && !newPath.isRoot())
+    if (m_name != def->name && !newPath.isRoot()) {
         newPath.parts.last().name = m_name;
+        newPath.parts.last().oid.clear(); // a new table's tab key (decision 216)
+    }
     m_applying = true;
     m_applyError.clear();
     emit applyStateChanged();
@@ -1171,10 +1207,13 @@ void TableStructure::applyFinished(const QString &error, const ObjectPath &newPa
     m_applyError.clear();
     emit applyStateChanged();
     const ObjectPath parent = m_path.parent();
+    const bool created = isCreating();
     if (newPath != m_path) {
         m_path = newPath;
         emit targetChanged();
     }
+    if (created)
+        watch(); // from now on it is a table like any other
     // What was applied stands until the reload brings the server's own definition.
     m_def = change().after;
     resetEdits();

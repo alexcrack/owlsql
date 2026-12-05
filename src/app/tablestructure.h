@@ -36,6 +36,8 @@ class TableStructure
     Q_PROPERTY(QString error READ error NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool connected READ isConnected NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool loaded READ isLoaded NOTIFY definitionChanged FINAL)
+    // A table not created yet: the path's table part has no name (decision 216).
+    Q_PROPERTY(bool creating READ isCreating NOTIFY targetChanged FINAL)
     // { schema, name, kind, comment, options }
     Q_PROPERTY(QVariantMap table READ table NOTIFY definitionChanged FINAL)
     // As edited: [{ name, type, nullable, defaultExpr, autoIncrement, generatedExpr, collation,
@@ -110,6 +112,7 @@ public:
     void setTableComment(const QString &comment);
     int changeCount() const;
     QStringList statements() const;
+    bool isCreating() const;
     bool changesSettings() const;
     QString previewError() const;
     QStringList destructive() const;

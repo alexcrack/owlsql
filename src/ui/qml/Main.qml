@@ -239,6 +239,37 @@ ApplicationWindow {
         saveTabs();
     }
 
+    // New Table… (decision 216): a structure tab on a table without a name; `oid` tells apart
+    // several new tables in the same place until they are created.
+    property int newTables: 0
+
+    function newTable(sessionId: string, tables: var) {
+        newTables += 1;
+        const path = tables.concat([
+                                       {
+                                           kind: "table",
+                                           name: "",
+                                           oid: "new-" + newTables
+                                       }
+                                   ]);
+        tabsModel.append({
+                             kind: "structure",
+                             title: qsTr("New Table"),
+                             icon: "list-details",
+                             sessionId: sessionId,
+                             path: JSON.stringify(path),
+                             bufferId: ""
+                         });
+        currentTab = tabsModel.count - 1;
+    }
+
+    function isNewTable(tab: var): bool {
+        if (tab.kind !== "structure")
+            return false;
+        const path = JSON.parse(tab.path);
+        return path.length > 0 && path[path.length - 1].name === "";
+    }
+
     // A structure tab's Apply (decision 212): not while the table's data tab has staged row
     // edits — they were made against the columns as they are.
     function applyStructure(structureTab: var, sessionId: string, path: string) {
@@ -301,8 +332,16 @@ ApplicationWindow {
     // session and path. They reopen disconnected.
     function saveTabs() {
         const tabs = [];
+        let current = currentTab;
         for (let i = 0; i < tabsModel.count; ++i) {
             const tab = tabsModel.get(i);
+            if (isNewTable(tab)) { // not created: nothing to reopen
+                if (i < currentTab)
+                    current -= 1;
+                else if (i === currentTab)
+                    current = 0;
+                continue;
+            }
             if (tab.kind === "welcome")
                 tabs.push("welcome");
             else
@@ -316,7 +355,7 @@ ApplicationWindow {
                           });
         }
         UiState.setValue("workspace.tabs", tabs);
-        UiState.setValue("workspace.currentTab", currentTab);
+        UiState.setValue("workspace.currentTab", current);
     }
 
     // A query tab with text asks first: closing it discards the buffer.
@@ -717,6 +756,7 @@ ApplicationWindow {
             objectName: "sidebar"
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
+            onNewTableRequested: (sessionId, tables) => window.newTable(sessionId, tables)
             onStructureRequested: (sessionId, path, name) => window.openStructure(sessionId, path,
                                                                                   name)
             onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database

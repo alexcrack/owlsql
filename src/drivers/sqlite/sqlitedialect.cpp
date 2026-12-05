@@ -84,6 +84,150 @@ QString fkAction(const QString &action)
     return a.isEmpty() || a == u"NO ACTION"_s ? QString() : a;
 }
 
+QString quoteList(const SqliteDialect &dialect, const QStringList &names)
+{
+    QStringList out;
+    for (const QString &n : names)
+        out << dialect.quoteIdentifier(n);
+    return out.join(u", "_s);
+}
+
+// A column as CREATE TABLE and ADD COLUMN take it; a single INTEGER key is declared on it.
+QString columnDefinition(const SqliteDialect &dialect, const ColumnDef &c, bool inlineKey,
+                         bool autoincrement)
+{
+    QString out = dialect.quoteIdentifier(c.name);
+    if (!c.type.trimmed().isEmpty())
+        out += u' ' + c.type.trimmed();
+    if (inlineKey)
+        out += autoincrement ? u" PRIMARY KEY AUTOINCREMENT"_s : u" PRIMARY KEY"_s;
+    if (!c.nullable && !inlineKey)
+        out += u" NOT NULL"_s;
+    if (!c.generatedExpr.isEmpty())
+        out += u" GENERATED ALWAYS AS (%1) %2"_s.arg(
+            c.generatedExpr, c.generatedStored ? u"STORED"_s : u"VIRTUAL"_s);
+    else if (!c.defaultExpr.trimmed().isEmpty())
+        out += u" DEFAULT "_s + c.defaultExpr.trimmed();
+    if (!c.collation.isEmpty())
+        out += u" COLLATE "_s + c.collation;
+    return out;
+}
+
+Result<QString> createIndexSql(const SqliteDialect &dialect, const TableDef &table,
+                               const IndexDef &index, const QString &onTable)
+{
+    if (index.columns.contains(u"<expression>"_s))
+        return fail(DbError::Category::Unsupported,
+                    u"Index “%1” is on an expression: it can be dropped here, not changed."_s.arg(
+                        index.name));
+    QStringList parts;
+    for (const QString &part : index.columns)
+        parts << indexPart(dialect, table, part);
+    QString sql = u"CREATE %1INDEX %2.%3 ON %4 (%5)"_s.arg(
+        index.unique ? u"UNIQUE "_s : QString(), dialect.quoteIdentifier(table.schema),
+        dialect.quoteIdentifier(index.name), dialect.quoteIdentifier(onTable), parts.join(u", "_s));
+    if (!index.predicate.trimmed().isEmpty())
+        sql += u" WHERE "_s + index.predicate.trimmed();
+    return sql;
+}
+
+// The CREATE TABLE of `change.after` under `name`: for the rebuild (decision 215) and a new table
+// (decision 216). What the old table's text said (AUTOINCREMENT, unnamed checks, WITHOUT ROWID,
+// STRICT) comes from `before.options`.
+Result<QString> createTableSql(const SqliteDialect &dialect, const TableChange &change,
+                               const QString &name)
+{
+    const TableDef &after = change.after;
+    const QVariantMap &options = change.before.options;
+    const bool withoutRowid = options.value(u"withoutRowid"_s).toBool();
+    const QString autoincrementColumn = options.value(u"autoincrement"_s).toString();
+    const QStringList unnamedChecks = options.value(u"unnamedChecks"_s).toStringList();
+    QStringList lines;
+    bool keyInline = false;
+    for (qsizetype i = 0; i < after.columns.size(); ++i) {
+        const ColumnDef &c = after.columns.at(i);
+        const QString &origin = change.origins.at(i);
+        // A single INTEGER key is declared on its column: it stays the rowid.
+        const bool inlineKey = !withoutRowid && after.primaryKey.size() == 1
+            && after.primaryKey.first() == c.name
+            && c.type.trimmed().compare(u"INTEGER"_s, Qt::CaseInsensitive) == 0;
+        const bool autoincrement = inlineKey
+            && ((!origin.isEmpty() && origin == autoincrementColumn)
+                || (origin.isEmpty() && c.autoIncrement));
+        if (origin.isEmpty() && c.autoIncrement && !inlineKey)
+            return fail(
+                DbError::Category::Unsupported,
+                u"In SQLite only an INTEGER PRIMARY KEY column auto-increments (“%1”)."_s.arg(
+                    c.name));
+        keyInline = keyInline || inlineKey;
+        lines << columnDefinition(dialect, c, inlineKey, autoincrement);
+    }
+    if (!after.primaryKey.isEmpty() && !keyInline)
+        lines << u"PRIMARY KEY (%1)"_s.arg(quoteList(dialect, after.primaryKey));
+    for (const ConstraintDef &u : after.uniques) {
+        lines << (u.name.startsWith(u"sqlite_autoindex"_s)
+                      ? QString()
+                      : u"CONSTRAINT %1 "_s.arg(dialect.quoteIdentifier(u.name)))
+                + u"UNIQUE (%1)"_s.arg(quoteList(dialect, u.columns));
+    }
+    for (qsizetype i = 0; i < after.checks.size(); ++i) {
+        const ConstraintDef &c = after.checks.at(i);
+        const bool unnamed
+            = unnamedChecks.contains(c.name) && change.checkOrigins.value(i) == c.name;
+        lines << (unnamed ? QString() : u"CONSTRAINT %1 "_s.arg(dialect.quoteIdentifier(c.name)))
+                + u"CHECK (%1)"_s.arg(c.expression.trimmed());
+    }
+    for (const ForeignKeyDef &fk : after.foreignKeys) {
+        QString line = u"FOREIGN KEY (%1) REFERENCES %2"_s.arg(
+            quoteList(dialect, fk.columns), dialect.quoteIdentifier(fk.refTable));
+        if (std::ranges::any_of(fk.refColumns, [](const QString &c) { return !c.isEmpty(); }))
+            line += u" (%1)"_s.arg(quoteList(dialect, fk.refColumns));
+        if (const QString a = fkAction(fk.onUpdate); !a.isEmpty())
+            line += u" ON UPDATE "_s + a;
+        if (const QString a = fkAction(fk.onDelete); !a.isEmpty())
+            line += u" ON DELETE "_s + a;
+        lines << line;
+    }
+    QStringList tableOptions;
+    if (withoutRowid)
+        tableOptions << u"WITHOUT ROWID"_s;
+    if (options.value(u"strict"_s).toBool())
+        tableOptions << u"STRICT"_s;
+    return u"CREATE TABLE %1.%2 (\n    %3\n)%4"_s.arg(
+        dialect.quoteIdentifier(after.schema), dialect.quoteIdentifier(name),
+        lines.join(u",\n    "_s),
+        tableOptions.isEmpty() ? QString() : u' ' + tableOptions.join(u", "_s));
+}
+
+// A new table (decision 216): CREATE TABLE, then its indexes, in one transaction.
+Result<DdlPlan> createTable(const SqliteDialect &dialect, const TableChange &change)
+{
+    const TableDef &after = change.after;
+    if (!after.comment.isEmpty() || std::ranges::any_of(after.columns, [](const ColumnDef &c) {
+            return !c.comment.isEmpty();
+        }))
+        return fail(DbError::Category::Unsupported, u"SQLite doesn't store comments."_s);
+    DdlPlan plan;
+    plan.transactional = true;
+    const auto add = [&plan](const QString &sql) {
+        plan.steps.append(
+            DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false});
+    };
+    Result<QString> create = createTableSql(dialect, change, after.name);
+    if (!create)
+        return fail(create.error());
+    add(*create);
+    for (const IndexDef &index : after.indexes) {
+        if (after.isConstraintIndex(index))
+            continue;
+        Result<QString> sql = createIndexSql(dialect, after, index, after.name);
+        if (!sql)
+            return fail(sql.error());
+        add(*sql);
+    }
+    return plan;
+}
+
 } // namespace
 
 Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
@@ -95,6 +239,8 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
     const auto unsupported = [](const QString &message) {
         return fail(DbError::Category::Unsupported, message);
     };
+    if (change.creates())
+        return createTable(*this, change);
     if (after.schema != before.schema)
         return unsupported(u"Moving a table to another database is not supported."_s);
     bool commented = after.comment != before.comment;
@@ -108,26 +254,8 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
     const TableObjectChanges objects = tableObjectChanges(change);
     const QString schema = quoteIdentifier(before.schema);
     const QString table = schema + u'.' + quoteIdentifier(before.name);
-    const auto quoteList = [this](const QStringList &names) {
-        QStringList out;
-        for (const QString &n : names)
-            out << quoteIdentifier(n);
-        return out.join(u", "_s);
-    };
-    const auto indexSql = [&](const IndexDef &index, const QString &onTable) -> Result<QString> {
-        if (index.columns.contains(u"<expression>"_s))
-            return unsupported(
-                u"Index “%1” is on an expression: it can be dropped here, not changed."_s.arg(
-                    index.name));
-        QStringList parts;
-        for (const QString &part : index.columns)
-            parts << indexPart(*this, after, part);
-        QString sql = u"CREATE %1INDEX %2.%3 ON %4 (%5)"_s.arg(
-            index.unique ? u"UNIQUE "_s : QString(), schema, quoteIdentifier(index.name),
-            quoteIdentifier(onTable), parts.join(u", "_s));
-        if (!index.predicate.trimmed().isEmpty())
-            sql += u" WHERE "_s + index.predicate.trimmed();
-        return sql;
+    const auto indexSql = [&](const IndexDef &index, const QString &onTable) {
+        return createIndexSql(*this, after, index, onTable);
     };
 
     // Native ALTER TABLE is enough unless something needs the rebuild (decision 215).
@@ -196,23 +324,6 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
     }
     rebuild = rebuild || keptAfter != keptBefore;
 
-    const auto columnDefinition = [&](const ColumnDef &c, bool inlineKey, bool autoincrement) {
-        QString out = quoteIdentifier(c.name);
-        if (!c.type.trimmed().isEmpty())
-            out += u' ' + c.type.trimmed();
-        if (inlineKey)
-            out += autoincrement ? u" PRIMARY KEY AUTOINCREMENT"_s : u" PRIMARY KEY"_s;
-        if (!c.nullable && !inlineKey)
-            out += u" NOT NULL"_s;
-        if (!c.generatedExpr.isEmpty())
-            out += u" GENERATED ALWAYS AS (%1) %2"_s.arg(
-                c.generatedExpr, c.generatedStored ? u"STORED"_s : u"VIRTUAL"_s);
-        else if (!c.defaultExpr.trimmed().isEmpty())
-            out += u" DEFAULT "_s + c.defaultExpr.trimmed();
-        if (!c.collation.isEmpty())
-            out += u" COLLATE "_s + c.collation;
-        return out;
-    };
     const QString droppedNote = dropped.isEmpty()
         ? QString()
         : u"Deletes column(s) %1 and their values."_s.arg(dropped.join(u", "_s));
@@ -248,7 +359,7 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
         for (qsizetype i = 0; i < after.columns.size(); ++i) {
             if (change.origins.at(i).isEmpty())
                 add(u"ALTER TABLE %1 ADD COLUMN %2"_s.arg(
-                    table, columnDefinition(after.columns.at(i), false, false)));
+                    table, columnDefinition(*this, after.columns.at(i), false, false)));
         }
         for (const IndexDef &index : creates) {
             Result<QString> sql = indexSql(index, before.name);
@@ -275,63 +386,11 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
         plan.steps.append(
             DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false});
     };
-    const bool withoutRowid = before.options.value(u"withoutRowid"_s).toBool();
-    const QString autoincrementColumn = before.options.value(u"autoincrement"_s).toString();
-    const QStringList unnamedChecks = before.options.value(u"unnamedChecks"_s).toStringList();
-    QStringList lines;
-    bool keyInline = false;
-    for (qsizetype i = 0; i < after.columns.size(); ++i) {
-        const ColumnDef &c = after.columns.at(i);
-        const QString &origin = change.origins.at(i);
-        // A single INTEGER key is declared on its column: it stays the rowid.
-        const bool inlineKey = !withoutRowid && after.primaryKey.size() == 1
-            && after.primaryKey.first() == c.name
-            && c.type.trimmed().compare(u"INTEGER"_s, Qt::CaseInsensitive) == 0;
-        const bool autoincrement = inlineKey
-            && ((!origin.isEmpty() && origin == autoincrementColumn)
-                || (origin.isEmpty() && c.autoIncrement));
-        if (origin.isEmpty() && c.autoIncrement && !inlineKey)
-            return unsupported(
-                u"In SQLite only an INTEGER PRIMARY KEY column auto-increments (“%1”)."_s.arg(
-                    c.name));
-        keyInline = keyInline || inlineKey;
-        lines << columnDefinition(c, inlineKey, autoincrement);
-    }
-    if (!after.primaryKey.isEmpty() && !keyInline)
-        lines << u"PRIMARY KEY (%1)"_s.arg(quoteList(after.primaryKey));
-    for (const ConstraintDef &u : after.uniques) {
-        lines << (u.name.startsWith(u"sqlite_autoindex"_s)
-                      ? QString()
-                      : u"CONSTRAINT %1 "_s.arg(quoteIdentifier(u.name)))
-                + u"UNIQUE (%1)"_s.arg(quoteList(u.columns));
-    }
-    for (qsizetype i = 0; i < after.checks.size(); ++i) {
-        const ConstraintDef &c = after.checks.at(i);
-        const bool unnamed
-            = unnamedChecks.contains(c.name) && change.checkOrigins.value(i) == c.name;
-        lines << (unnamed ? QString() : u"CONSTRAINT %1 "_s.arg(quoteIdentifier(c.name)))
-                + u"CHECK (%1)"_s.arg(c.expression.trimmed());
-    }
-    for (const ForeignKeyDef &fk : after.foreignKeys) {
-        QString line = u"FOREIGN KEY (%1) REFERENCES %2"_s.arg(quoteList(fk.columns),
-                                                               quoteIdentifier(fk.refTable));
-        if (std::ranges::any_of(fk.refColumns, [](const QString &c) { return !c.isEmpty(); }))
-            line += u" (%1)"_s.arg(quoteList(fk.refColumns));
-        if (const QString a = fkAction(fk.onUpdate); !a.isEmpty())
-            line += u" ON UPDATE "_s + a;
-        if (const QString a = fkAction(fk.onDelete); !a.isEmpty())
-            line += u" ON DELETE "_s + a;
-        lines << line;
-    }
-    QStringList tableOptions;
-    if (withoutRowid)
-        tableOptions << u"WITHOUT ROWID"_s;
-    if (before.options.value(u"strict"_s).toBool())
-        tableOptions << u"STRICT"_s;
     const QString temp = u"owl_new_"_s + before.name;
-    add(u"CREATE TABLE %1.%2 (\n    %3\n)%4"_s.arg(
-        schema, quoteIdentifier(temp), lines.join(u",\n    "_s),
-        tableOptions.isEmpty() ? QString() : u' ' + tableOptions.join(u", "_s)));
+    Result<QString> create = createTableSql(*this, change, temp);
+    if (!create)
+        return fail(create.error());
+    add(*create);
 
     // Rows: the surviving columns (generated ones compute themselves).
     QStringList targets;

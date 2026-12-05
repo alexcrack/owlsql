@@ -114,6 +114,38 @@ class TestMySqlCatalog : public QObject
 
     // The catalog's own definition, planned back against itself, is no change at all: what it
     // reports round-trips through the dialect.
+    // `table` as a new table `name` (decision 216), its keys, indexes and constraints renamed
+    // "<name>_…" so they don't clash with the original's.
+    static TableChange createAs(const TableDef &table, const QString &name)
+    {
+        TableChange change;
+        change.before.schema = table.schema;
+        change.before.kind = table.kind;
+        change.after = table;
+        change.after.name = name;
+        const auto renamed = [&](const QString &item) {
+            return name + u'_' + item;
+        };
+        if (!change.after.primaryKeyName.isEmpty() && change.after.primaryKeyName != u"PRIMARY")
+            change.after.primaryKeyName = renamed(change.after.primaryKeyName);
+        for (ConstraintDef &u : change.after.uniques)
+            u.name = renamed(u.name);
+        for (IndexDef &i : change.after.indexes) {
+            if (!i.primary)
+                i.name = renamed(i.name);
+        }
+        for (ForeignKeyDef &fk : change.after.foreignKeys)
+            fk.name = renamed(fk.name);
+        for (ConstraintDef &c : change.after.checks)
+            c.name = renamed(c.name);
+        change.origins = QStringList(table.columns.size(), QString());
+        change.indexOrigins = QStringList(table.indexes.size(), QString());
+        change.uniqueOrigins = QStringList(table.uniques.size(), QString());
+        change.foreignKeyOrigins = QStringList(table.foreignKeys.size(), QString());
+        change.checkOrigins = QStringList(table.checks.size(), QString());
+        return change;
+    }
+
     void verifyRoundTrip(const TableDef &table)
     {
         const Result<DdlPlan> plan = m_driver.dialect().tableChanges(TableChange::unchanged(table));
@@ -405,6 +437,20 @@ private slots:
         if (m_checks)
             QCOMPARE(after->checks.size(), 1);
         verifyRoundTrip(*after);
+
+        // Created again from its definition: the same table under another name.
+        applyPlan(createAs(*after, u"child_copy"_s));
+        const Result<TableDef> copy = cat().table(tablePath(u"child_copy"_s));
+        QVERIFY2(copy, qPrintable(copy ? QString() : copy.error().toString()));
+        QCOMPARE(columnNames(*copy), columnNames(*after));
+        QCOMPARE(copy->primaryKey, after->primaryKey);
+        QCOMPARE(copy->uniques.size(), after->uniques.size());
+        QCOMPARE(copy->indexes.size(), after->indexes.size());
+        QCOMPARE(copy->foreignKeys.size(), after->foreignKeys.size());
+        QCOMPARE(copy->foreignKeys.first().onDelete, u"CASCADE"_s);
+        QCOMPARE(copy->checks.size(), after->checks.size());
+        verifyRoundTrip(*copy);
+        exec(u"DROP TABLE owl_cat.child_copy"_s);
         exec(u"DROP TABLE owl_cat.child"_s);
         exec(u"DROP TABLE owl_cat.parent"_s);
     }
