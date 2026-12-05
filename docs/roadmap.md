@@ -127,6 +127,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] c. Indexes, keys, foreign keys and checks (decision 214) (#44).
   - [x] d. SQLite: native ALTERs or the table-rebuild recipe (decision 215) (#45).
   - [x] e. New Table (decision 216) (#46).
+  - [x] g. The section lists: numbered columns, types and plain defaults in their type's color,
+    SQL defaults, WHERE and check expressions highlighted, key / index / FK / check icons
+    (decision 218) (#49).
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
 - [ ] SQLite column origin metadata (`SQLITE_ENABLE_COLUMN_METADATA` via a vcpkg overlay port) so
   SQLite query results can be edited (from M1.5).
