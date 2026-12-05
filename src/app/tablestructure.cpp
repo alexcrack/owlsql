@@ -5,6 +5,7 @@
 #include "owl/core/catalogcache.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/driver.h"
+#include "resultmodel.h"
 #include "session.h"
 #include "sessionmanager.h"
 
@@ -16,6 +17,55 @@
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
+
+namespace {
+
+// The value kind a type name suggests: "varchar(20)" → Text; Unknown for names it doesn't know
+// (domains, enums, custom types).
+ValueKind kindOfTypeName(const QString &typeName)
+{
+    QString type = typeName.trimmed().toLower();
+    if (type.endsWith(u"[]") || type.startsWith(u'_'))
+        return ValueKind::Array;
+    if (type.startsWith(u"enum") || type.startsWith(u"set"))
+        return ValueKind::Text;
+    type = type.left(type.indexOf(u'('));
+    const auto has = [&type](std::initializer_list<QStringView> words) {
+        return std::ranges::any_of(words, [&type](QStringView w) { return type.contains(w); });
+    };
+    if (has({u"json"}))
+        return ValueKind::Json;
+    if (has({u"uuid"}))
+        return ValueKind::Uuid;
+    if (has({u"bool"}))
+        return ValueKind::Bool;
+    if (has({u"interval", u"date", u"time", u"year"}))
+        return ValueKind::Timestamp;
+    if (has({u"blob", u"bytea", u"binary"}))
+        return ValueKind::Bytes;
+    if (has({u"int", u"serial", u"bit"}))
+        return ValueKind::Int;
+    if (has({u"numeric", u"decimal", u"real", u"double", u"float", u"money", u"number"}))
+        return ValueKind::Decimal;
+    if (has({u"char", u"text", u"clob", u"string", u"name"}))
+        return ValueKind::Text;
+    return ValueKind::Unknown;
+}
+
+// The grid's color family of a column (ResultModel::familyOf): by its type's name, which follows
+// the editor and is what SQLite declares (its catalog kinds follow the storage affinity: DATE is
+// NUMERIC); for a name that says nothing, the catalog's kind while the type is unchanged.
+QString familyOf(const ColumnDef &c, const ColumnDef *was)
+{
+    ColumnInfo info;
+    info.nativeType = c.type;
+    info.kind = kindOfTypeName(c.type);
+    if (info.kind == ValueKind::Unknown && was && was->type == c.type)
+        info.kind = c.kind;
+    return ResultModel::familyOf(info);
+}
+
+} // namespace
 
 TableStructure::TableStructure(QObject *parent)
     : TableStructure(AppContext::current()->sessionManager(), parent)
@@ -357,6 +407,7 @@ QVariantList TableStructure::columns() const
             {u"collation"_s, c.collation},
             {u"comment"_s, c.comment},
             {u"enumValues"_s, c.enumValues},
+            {u"family"_s, familyOf(c, was)},
             {u"primaryKey"_s, row.removed ? 0 : static_cast<int>(primaryKey.indexOf(c.name)) + 1},
             {u"foreignKey"_s, !row.removed && referencing.contains(c.name)},
             {u"origin"_s, row.origin},

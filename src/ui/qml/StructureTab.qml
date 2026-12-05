@@ -134,27 +134,84 @@ Rectangle {
         return (list ?? []).join(", ");
     }
 
-    // Key marks ("PK", "PK2" in a composite key, "FK"), name, type, null, default, comment.
+    // A default that is a plain value ("0", "'abc'", "'{}'::jsonb", true, NULL) rather than an
+    // expression: shown in the type's color; expressions are highlighted as SQL.
+    function isLiteral(expr: string): bool {
+        const number = String.raw`-?\d+(\.\d+)?([eE][-+]?\d+)?`;
+        const quoted = String.raw`[bx]?'([^']|'')*'`;
+        const cast = String.raw`(::[\w ."]+(\(\d+(,\s*\d+)?\))?(\[\])?)?`;
+        const literal = new RegExp(String.raw`^\(*(${number}|${quoted}|true|false|null)\)*${cast}$`,
+                                   "i");
+        return literal.test(expr.trim());
+    }
+
+    // Key marks (a key and "PK", "PK2" in a composite key; a link and "FK"), name, type in its
+    // family's color, null, default, comment.
     function columnRows(columns: var, indexes: var): var {
         const primary = indexes.find(i => i.kind === "primary");
         const composite = (primary?.columns?.length ?? 0) > 1;
         return columns.map(c => {
             const marks = [];
             if (c.primaryKey > 0)
-                marks.push(composite ? "PK" + c.primaryKey : "PK");
+                marks.push({
+                               icon: "key",
+                               iconColor: root.iconColor("key"),
+                               text: composite ? "PK" + c.primaryKey : "PK"
+                           });
             if (c.foreignKey)
-                marks.push("FK");
-            let value = c.defaultExpr;
+                marks.push({
+                               icon: "link",
+                               iconColor: root.iconColor("link"),
+                               text: "FK"
+                           });
+            const typeColor = typeColors.of(c.family);
+            // Generated and SQL defaults highlighted, plain values in the type's color.
+            let value = "";
             if (c.generatedExpr)
-                value = qsTr("generated: %1").arg(c.generatedExpr);
-            else if (!value && c.autoIncrement)
+                value = {
+                    text: c.generatedExpr,
+                    sql: true
+                };
+            else if (c.defaultExpr && root.isLiteral(c.defaultExpr))
+                value = {
+                    text: c.defaultExpr,
+                    color: typeColor
+                };
+            else if (c.defaultExpr)
+                value = {
+                    text: c.defaultExpr,
+                    sql: true
+                };
+            else if (c.autoIncrement)
                 value = qsTr("auto increment");
             const comment = c.comment || c.enumValues.join(", ");
-            return [marks.join(" "), c.name, c.type, c.nullable ? "✓" : "", value, comment];
+            return [
+                        {
+                            parts: marks
+                        },
+                        c.name,
+                        {
+                            text: c.type,
+                            color: typeColor
+                        },
+                        c.nullable ? "✓" : "", value, comment];
         });
     }
 
+    // The icon of a key or index kind, as in the object tree.
+    function indexIcon(kind: string): string {
+        return kind === "primary" ? "key" : kind === "unique" ? "fingerprint" : "list-details";
+    }
+
+    function iconColor(icon: string): color {
+        return Theme.color[Theme.objectColorKey(icon)] ?? Theme.color.textSecondary;
+    }
+
     color: Theme.color.bgCanvas
+
+    TypeColors {
+        id: typeColors
+    }
 
     TableStructure {
         id: structure
@@ -412,10 +469,12 @@ Rectangle {
                         Layout.fillHeight: true
                         rowStates: structure.columns.map(c => c.state)
                         emptyText: structure.loaded ? qsTr("No columns") : ""
+                        numbered: true
+                        language: "sql:" + structure.driverId
                         columns: [
                             {
                                 title: "",
-                                width: 44,
+                                width: 64,
                                 accent: true
                             },
                             {
@@ -710,10 +769,11 @@ Rectangle {
                         Layout.fillHeight: true
                         rowStates: structure.indexes.map(i => i.state)
                         emptyText: qsTr("No indexes or keys")
+                        language: "sql:" + structure.driverId
                         columns: [
                             {
                                 title: qsTr("Kind"),
-                                width: 90,
+                                width: 110,
                                 accent: true
                             },
                             {
@@ -737,12 +797,24 @@ Rectangle {
                                 muted: true
                             }
                         ]
-                        rows: structure.indexes.map(i => [i.kind === "primary" ? qsTr("PRIMARY") :
-                                                                                 i.kind
-                                                                                 === "unique" ? qsTr(
-                                                                                                    "UNIQUE") :
-                                                                                                qsTr("INDEX"),
-                        i.name, root.joined(i.columns), i.method ?? "", i.predicate ?? ""])
+                        rows: structure.indexes.map(i => [
+                        {
+                            parts: [
+                                {
+                                    icon: root.indexIcon(i.kind),
+                                    iconColor: root.iconColor(root.indexIcon(i.kind)),
+                                    text: i.kind === "primary" ? qsTr("PRIMARY") : i.kind
+                                                                 === "unique" ? qsTr("UNIQUE") :
+                                                                                qsTr("INDEX")
+                                }
+                            ]
+                        },
+                        i.name, root.joined(i.columns), i.method ?? "",
+                        {
+                            text: i.predicate ?? "",
+                            sql: true
+                        }
+                        ])
                     }
                 }
 
@@ -866,8 +938,18 @@ Rectangle {
                                 muted: true
                             }
                         ]
-                        rows: structure.foreignKeys.map(f => [f.name, root.joined(f.columns),
-                        "%1%2 (%3)".arg(f.refSchema ? f.refSchema + "." : "").arg(f.refTable).arg(
+                        rows: structure.foreignKeys.map(f => [
+                        {
+                            parts: [
+                                {
+                                    icon: "link",
+                                    iconColor: root.iconColor("link"),
+                                    text: f.name
+                                }
+                            ]
+                        },
+                        root.joined(f.columns), "%1%2 (%3)".arg(f.refSchema ? f.refSchema + "." :
+                                                                              "").arg(f.refTable).arg(
                             root.joined(f.refColumns)), f.onUpdate, f.onDelete])
                     }
                 }
@@ -1001,6 +1083,7 @@ Rectangle {
                         Layout.fillHeight: true
                         rowStates: structure.checks.map(i => i.state)
                         emptyText: qsTr("No check constraints")
+                        language: "sql:" + structure.driverId
                         columns: [
                             {
                                 title: qsTr("Name"),
@@ -1012,7 +1095,21 @@ Rectangle {
                                 mono: true
                             }
                         ]
-                        rows: structure.checks.map(c => [c.name, c.expression])
+                        rows: structure.checks.map(c => [
+                        {
+                            parts: [
+                                {
+                                    icon: "circle-check",
+                                    iconColor: root.iconColor("circle-check"),
+                                    text: c.name
+                                }
+                            ]
+                        },
+                        {
+                            text: c.expression,
+                            sql: true
+                        }
+                        ])
                     }
                 }
 

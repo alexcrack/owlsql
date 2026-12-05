@@ -47,6 +47,7 @@ qt_add_qml_module(owlsql_ui
         qml/ServerIcon.qml
         qml/TagDot.qml
         qml/TagSwatch.qml
+        qml/TypeColors.qml
 )
 
 target_link_libraries(owlsql_ui PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2 owlsql_theme owlsql_style owlsql_app)
