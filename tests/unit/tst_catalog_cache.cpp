@@ -92,6 +92,23 @@ private slots:
         QVERIFY(cache.ddl(a).value_or(QString()).startsWith(u"CREATE TABLE a"_s));
     }
 
+    // The structure editor's choices (decision 217): loaded per schema / database, dropped with
+    // it.
+    void editChoices()
+    {
+        CatalogCache cache(m_worker.get());
+        const ObjectPath db = path({{kind::Database, u"fake"_s}});
+        QVERIFY(!cache.editChoices(db));
+        cache.loadEditChoices(db);
+        QVERIFY(cache.isLoading(CatalogCache::What::EditChoices, db));
+        QTRY_VERIFY(cache.editChoices(db));
+        const EditChoices choices = cache.editChoices(db).value_or(EditChoices{});
+        QCOMPARE(choices.types, (QStringList{u"int"_s, u"text"_s}));
+        QCOMPARE(choices.indexMethods, QStringList{u"hash"_s});
+        cache.invalidate(db);
+        QVERIFY(!cache.editChoices(db));
+    }
+
     void reportsErrors()
     {
         CatalogCache cache(m_worker.get());
