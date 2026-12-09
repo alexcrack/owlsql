@@ -109,6 +109,15 @@ ApplicationWindow {
         case "help.about":
             aboutDialog.open();
             break;
+        case "app.settings":
+            settingsDialog.show("");
+            break;
+        case "app.openSettingsFile":
+            Qt.openUrlExternally(Settings.fileUrl());
+            break;
+        case "app.openKeybindingsFile":
+            Qt.openUrlExternally(Keybindings.fileUrl());
+            break;
         case "query.new":
             newQuery(Sessions.activeSession);
             break;
@@ -686,6 +695,21 @@ ApplicationWindow {
         enabled: tabsModel.get(window.currentTab)?.kind === "query"
     }
     CommandAction {
+        id: settingsAction
+
+        command: "app.settings"
+    }
+    CommandAction {
+        id: openSettingsFileAction
+
+        command: "app.openSettingsFile"
+    }
+    CommandAction {
+        id: openKeybindingsFileAction
+
+        command: "app.openKeybindingsFile"
+    }
+    CommandAction {
         id: paletteAction
 
         command: "palette.open"
@@ -762,6 +786,10 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem {
                 action: closeTabAction
+            }
+            MenuSeparator {}
+            MenuItem {
+                action: settingsAction
             }
             MenuSeparator {}
             MenuItem {
@@ -847,6 +875,13 @@ ApplicationWindow {
         Menu {
             title: qsTr("&Help")
 
+            MenuItem {
+                action: openSettingsFileAction
+            }
+            MenuItem {
+                action: openKeybindingsFileAction
+            }
+            MenuSeparator {}
             MenuItem {
                 action: aboutAction
             }
@@ -1042,6 +1077,13 @@ ApplicationWindow {
     AboutDialog {
         id: aboutDialog
 
+        anchors.centerIn: parent
+    }
+
+    SettingsDialog {
+        id: settingsDialog
+
+        objectName: "settingsDialog"
         anchors.centerIn: parent
     }
 

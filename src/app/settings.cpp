@@ -27,58 +27,106 @@ QList<Settings::Key> Settings::schema()
          .type = QMetaType::QString,
          .defaultValue = QStringLiteral("system"),
          .allowed = {QStringLiteral("system"), QStringLiteral("light"), QStringLiteral("dark")},
-         .description = QStringLiteral("Color theme: follow the system, or always light/dark.")},
+         .description = tr("Color theme: follow the system, or always light/dark."),
+         .label = tr("Theme"),
+         .section = QStringLiteral("appearance"),
+         .choiceLabels = {tr("Follow the system"), tr("Light"), tr("Dark")},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("ui.reduceMotion"),
          .type = QMetaType::Bool,
          .defaultValue = false,
          .allowed = {},
-         .description = QStringLiteral("Turn off UI animations.")},
+         .description = tr("Turn off UI animations."),
+         .label = tr("Reduce motion"),
+         .section = QStringLiteral("appearance"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("ui.zoom"),
          .type = QMetaType::Int,
          .defaultValue = 100,
          .allowed = {},
-         .description = QStringLiteral("Zoom of text and UI elements, in percent (50-200; View → "
-                                       "Zoom In / Zoom Out / Default Zoom).")},
+         .description = tr("Size of text and UI elements, in percent (50–200). Also View → "
+                           "Zoom In / Zoom Out."),
+         .label = tr("Zoom"),
+         .section = QStringLiteral("appearance"),
+         .choiceLabels = {},
+         .minimum = 50,
+         .maximum = 200},
         {.name = QStringLiteral("grid.pageSize"),
          .type = QMetaType::Int,
          .defaultValue = 1000,
          .allowed = {},
-         .description = QStringLiteral("Rows per page when browsing a table (TableBrowser clamps "
-                                       "it to at least 1).")},
+         .description = tr("Rows loaded at a time when browsing a table."),
+         .label = tr("Rows per page"),
+         .section = QStringLiteral("grid"),
+         .choiceLabels = {},
+         .minimum = 1,
+         .maximum = 1000000},
         {.name = QStringLiteral("grid.colorByType"),
          .type = QMetaType::Bool,
          .defaultValue = true,
          .allowed = {},
-         .description = QStringLiteral("Color grid values by type (numbers, text, dates, "
-                                       "binary, spatial, JSON, …).")},
+         .description = tr("Color grid values by type (numbers, text, dates, "
+                           "binary, spatial, JSON, …)."),
+         .label = tr("Color values by type"),
+         .section = QStringLiteral("grid"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("grid.colors.dark"),
          .type = QMetaType::QVariantMap,
          .defaultValue = QVariantMap(),
          .allowed = gridFamilies,
-         .description = QStringLiteral("Grid value colors for the dark theme, by type family: "
-                                       "{\"text\": \"#8CCB8F\"}. Unset families use the "
-                                       "theme's.")},
+         .description = tr("Colors of grid values in the dark theme, by type. Types without "
+                           "one use the theme's color."),
+         .label = tr("Value colors (dark theme)"),
+         .section = QStringLiteral("grid"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("grid.colors.light"),
          .type = QMetaType::QVariantMap,
          .defaultValue = QVariantMap(),
          .allowed = gridFamilies,
-         .description = QStringLiteral("Grid value colors for the light theme, by type family "
-                                       "(as grid.colors.dark).")},
+         .description = tr("Colors of grid values in the light theme, by type. Types without "
+                           "one use the theme's color."),
+         .label = tr("Value colors (light theme)"),
+         .section = QStringLiteral("grid"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("editor.stopOnError"),
          .type = QMetaType::Bool,
          .defaultValue = true,
          .allowed = {},
-         .description = QStringLiteral("Stop running a script at the first failed statement.")},
+         .description = tr("Stop running a script at the first failed statement."),
+         .label = tr("Stop scripts at the first error"),
+         .section = QStringLiteral("editor"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
         {.name = QStringLiteral("history.retentionDays"),
          .type = QMetaType::Int,
          .defaultValue = 90,
          .allowed = {},
-         .description = QStringLiteral("Days query history is kept; 0 keeps it forever.")},
+         .description = tr("Days query history is kept; 0 keeps it forever."),
+         .label = tr("Keep history for"),
+         .section = QStringLiteral("history"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 36500},
         {.name = QStringLiteral("history.skipProd"),
          .type = QMetaType::Bool,
          .defaultValue = false,
          .allowed = {},
-         .description = QStringLiteral("Keep no history for production sessions.")},
+         .description = tr("Keep no history for production sessions."),
+         .label = tr("No history for production sessions"),
+         .section = QStringLiteral("history"),
+         .choiceLabels = {},
+         .minimum = 0,
+         .maximum = 0},
     };
 }
 
@@ -124,7 +172,9 @@ std::optional<QVariant> Settings::validate(const Key &key, const QJsonValue &val
             return value.toBool();
         break;
     case QMetaType::Int:
-        if (value.isDouble() && value.toDouble() == static_cast<double>(value.toInt()))
+        if (value.isDouble() && value.toDouble() == static_cast<double>(value.toInt())
+            && (key.minimum == key.maximum
+                || (value.toInt() >= key.minimum && value.toInt() <= key.maximum)))
             return value.toInt();
         break;
     case QMetaType::QString:
@@ -241,6 +291,60 @@ void Settings::reset(const QString &key)
 {
     if (const Key *spec = findKey(key))
         setValue(key, spec->defaultValue);
+}
+
+bool Settings::isDefault(const QString &key) const
+{
+    const Key *spec = findKey(key);
+    return !spec || m_values.value(key) == spec->defaultValue;
+}
+
+QVariantList Settings::keys() const
+{
+    QVariantList keys;
+    for (const Key &key : m_schema) {
+        QString type;
+        QVariantList choices;
+        switch (key.type) {
+        case QMetaType::Bool:
+            type = QStringLiteral("bool");
+            break;
+        case QMetaType::Int:
+            type = QStringLiteral("int");
+            break;
+        case QMetaType::QVariantMap:
+            type = QStringLiteral("colors");
+            break;
+        default:
+            type = key.allowed.isEmpty() ? QStringLiteral("string") : QStringLiteral("choice");
+            for (qsizetype i = 0; i < key.allowed.size(); ++i) {
+                choices << QVariantMap{
+                    {QStringLiteral("value"), key.allowed.at(i)},
+                    {QStringLiteral("label"), key.choiceLabels.value(i, key.allowed.at(i))}};
+            }
+            break;
+        }
+        keys << QVariantMap{
+            {QStringLiteral("name"), key.name},
+            {QStringLiteral("label"), key.label.isEmpty() ? key.name : key.label},
+            {QStringLiteral("section"), key.section},
+            {QStringLiteral("description"), key.description},
+            {QStringLiteral("type"), type},
+            {QStringLiteral("choices"), choices},
+            {QStringLiteral("allowed"), key.allowed},
+            {QStringLiteral("defaultValue"), key.defaultValue},
+            {QStringLiteral("minimum"), key.minimum},
+            {QStringLiteral("maximum"), key.maximum},
+        };
+    }
+    return keys;
+}
+
+QUrl Settings::fileUrl()
+{
+    if (!m_file->exists())
+        save();
+    return QUrl::fromLocalFile(m_file->path());
 }
 
 void Settings::save()

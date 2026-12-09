@@ -47,6 +47,7 @@ qt_add_qml_module(owlsql_ui
         qml/SessionEditor.qml
         qml/SessionList.qml
         qml/SessionRow.qml
+        qml/SettingsDialog.qml
         qml/ServerIcon.qml
         qml/TagDot.qml
         qml/TagSwatch.qml

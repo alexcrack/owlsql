@@ -5,6 +5,7 @@
 #include "settings.h"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -200,6 +201,139 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(registry.shortcut(u"view.toggleBottomPanel"_s), u"Ctrl+J"_s,
                                   5000);
         QCOMPARE(registry.shortcut(u"view.toggleTheme"_s), u"Ctrl+Shift+T"_s);
+    }
+
+    // The Settings dialog's view of the schema (decision 223).
+    void dialogSchema()
+    {
+        Settings settings(settingsPath(), nullptr);
+        const QStringList sections{u"appearance"_s, u"editor"_s, u"grid"_s, u"history"_s};
+        const QVariantList keys = settings.keys();
+        QCOMPARE(keys.size(), Settings::schema().size());
+        for (const QVariant &k : keys) {
+            const QVariantMap key = k.toMap();
+            const QString name = key.value(u"name"_s).toString();
+            QVERIFY2(!key.value(u"label"_s).toString().isEmpty(), qPrintable(name));
+            QVERIFY2(!key.value(u"description"_s).toString().isEmpty(), qPrintable(name));
+            QVERIFY2(sections.contains(key.value(u"section"_s).toString()), qPrintable(name));
+            QVERIFY2(!key.value(u"type"_s).toString().isEmpty(), qPrintable(name));
+        }
+        const auto find = [&](const QString &name) {
+            for (const QVariant &k : keys) {
+                if (k.toMap().value(u"name"_s).toString() == name)
+                    return k.toMap();
+            }
+            return QVariantMap();
+        };
+        const QVariantMap theme = find(u"theme.mode"_s);
+        QCOMPARE(theme.value(u"type"_s).toString(), u"choice"_s);
+        const QVariantList choices = theme.value(u"choices"_s).toList();
+        QCOMPARE(choices.size(), 3);
+        QCOMPARE(choices.at(1).toMap().value(u"value"_s).toString(), u"light"_s);
+        QCOMPARE(choices.at(1).toMap().value(u"label"_s).toString(), u"Light"_s);
+        QCOMPARE(find(u"ui.zoom"_s).value(u"maximum"_s).toInt(), 200);
+        QCOMPARE(find(u"grid.colors.dark"_s).value(u"type"_s).toString(), u"colors"_s);
+        QCOMPARE(find(u"editor.stopOnError"_s).value(u"type"_s).toString(), u"bool"_s);
+    }
+
+    void numberRangesAndDefaults()
+    {
+        Settings settings(settingsPath(), nullptr);
+        QVERIFY(settings.isDefault(u"ui.zoom"_s));
+        QVERIFY(settings.setValue(u"ui.zoom"_s, 150));
+        QVERIFY(!settings.isDefault(u"ui.zoom"_s));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
+        QVERIFY(!settings.setValue(u"ui.zoom"_s, 300));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
+        QVERIFY(!settings.setValue(u"grid.pageSize"_s, 0));
+        QVERIFY(settings.setValue(u"history.retentionDays"_s, 0)); // 0 = forever
+        QCOMPARE(settings.value(u"ui.zoom"_s).toInt(), 150);
+
+        // Out of range in the file: the default, with a problem.
+        writeFile(settingsPath(), R"({ "ui.zoom": 20 })");
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"ui.zoom: invalid value"_s));
+        settings.reload();
+        QCOMPARE(settings.value(u"ui.zoom"_s).toInt(), 100);
+        QCOMPARE(settings.problems().size(), 1);
+    }
+
+    void fileUrlCreatesTheFile()
+    {
+        Settings settings(settingsPath(), nullptr);
+        QVERIFY(!QFile::exists(settingsPath()));
+        QCOMPARE(settings.fileUrl().toLocalFile(), settingsPath());
+        QVERIFY(QFile::exists(settingsPath()));
+        QVERIFY(settings.problems().isEmpty());
+    }
+
+    // The Settings dialog edits keybindings.json, keeping what else is there.
+    void keybindingEdits()
+    {
+        writeFile(keysPath(), R"([
+            { "command": "view.toggleTheme", "key": "" },
+            { "command": "view.toggleSidebar", "key": "Ctrl+Alt+B" }
+        ])");
+        CommandRegistry registry(CommandRegistry::builtinCommands(), nullptr);
+        Keybindings keybindings(keysPath(), &registry, nullptr);
+        const auto entries = [&] {
+            QFile file(keysPath());
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).array()
+                                                  : QJsonArray();
+        };
+
+        QVERIFY(keybindings.setShortcut(u"view.toggleBottomPanel"_s, u"Ctrl+Shift+J"_s));
+        QCOMPARE(registry.shortcut(u"view.toggleBottomPanel"_s), u"Ctrl+Shift+J"_s);
+        QCOMPARE(entries().size(), 3);
+        QVERIFY(registry.shortcut(u"view.toggleTheme"_s).isEmpty()); // others kept
+
+        // The default shortcut, or reset, removes the entry.
+        QVERIFY(keybindings.setShortcut(u"view.toggleSidebar"_s, u"Ctrl+B"_s));
+        QCOMPARE(entries().size(), 2);
+        QVERIFY(keybindings.reset(u"view.toggleTheme"_s));
+        QCOMPARE(registry.shortcut(u"view.toggleTheme"_s), u"Ctrl+Shift+T"_s);
+        QCOMPARE(entries().size(), 1);
+
+        // No shortcut at all.
+        QVERIFY(keybindings.setShortcut(u"view.toggleSidebar"_s, QString()));
+        QVERIFY(registry.shortcut(u"view.toggleSidebar"_s).isEmpty());
+
+        QVERIFY(!keybindings.setShortcut(u"no.such.command"_s, u"Ctrl+1"_s));
+        QVERIFY(!keybindings.setShortcut(u"view.toggleSidebar"_s, u"NotAKey++"_s));
+
+        // Commands, clashes.
+        QCOMPARE(keybindings.commandUsing(u"Ctrl+Shift+J"_s, QString()),
+                 u"view.toggleBottomPanel"_s);
+        QVERIFY(keybindings.commandUsing(u"Ctrl+Shift+J"_s, u"view.toggleBottomPanel"_s).isEmpty());
+        bool found = false;
+        for (const QVariant &c : keybindings.commands()) {
+            const QVariantMap command = c.toMap();
+            if (command.value(u"id"_s).toString() != u"view.toggleBottomPanel")
+                continue;
+            found = true;
+            QVERIFY(command.value(u"custom"_s).toBool());
+            QCOMPARE(command.value(u"shortcut"_s).toString(), u"Ctrl+Shift+J"_s);
+        }
+        QVERIFY(found);
+
+        // A file that isn't a list is left alone.
+        writeFile(keysPath(), "{ broken");
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"must be a JSON array"_s));
+        keybindings.reload();
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"not a JSON array"_s));
+        QVERIFY(!keybindings.setShortcut(u"view.toggleSidebar"_s, u"Ctrl+B"_s));
+        QFile file(keysPath());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("{ broken"));
+    }
+
+    void keyTexts()
+    {
+        QCOMPARE(Keybindings::keyText(Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier),
+                 u"Ctrl+Shift+K"_s);
+        QCOMPARE(Keybindings::keyText(Qt::Key_F5, Qt::NoModifier), u"F5"_s);
+        QCOMPARE(Keybindings::keyText(Qt::Key_Backtab, Qt::ShiftModifier), u"Shift+Tab"_s);
+        QVERIFY(Keybindings::keyText(Qt::Key_Control, Qt::ControlModifier).isEmpty());
+        QVERIFY(Keybindings::keyText(Qt::Key_Shift, Qt::ShiftModifier).isEmpty());
     }
 };
 

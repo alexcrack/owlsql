@@ -8,6 +8,7 @@
 #include "historymodel.h"
 #include "iconprovider.h"
 #include "jsontreemodel.h"
+#include "keybindings.h"
 #include "logmodel.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
@@ -1095,6 +1096,118 @@ private slots:
         commands->trigger(QStringLiteral("view.toggleBottomPanel"));
         QTest::qWait(150);
         saveShot(window, QStringLiteral("main-dark-panel"));
+    }
+
+    void settingsDialog_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Settings (decision 223): every page renders, a switch saves at once, and a shortcut is
+    // recorded from real key presses without triggering the window's shortcuts.
+    void settingsDialog()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::Settings *settings = m_context->settings();
+        owl::app::Keybindings *keybindings = m_context->keybindings();
+        auto *commands = owl::app::CommandRegistry::instance();
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *dialog = window->findChild<QObject *>(u"settingsDialog"_s);
+        QVERIFY(dialog);
+        QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QQuickItem *content = window->contentItem(); // the root item: the overlay too
+        // Each row has a control per type; only its own is visible.
+        const std::function<QQuickItem *(QQuickItem *, const QString &)> visibleChild
+            = [&visibleChild](QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (!parent)
+                return nullptr;
+            for (QQuickItem *child : parent->childItems()) {
+                if (child->objectName() == name && child->isVisible())
+                    return child;
+                if (QQuickItem *found = visibleChild(child, name))
+                    return found;
+            }
+            return nullptr;
+        };
+        const auto click = [&](QQuickItem *item) {
+            QVERIFY(item);
+            QTest::mouseClick(
+                window, Qt::LeftButton, {},
+                item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+
+        for (const QString &page : {u"appearance"_s, u"editor"_s, u"grid"_s, u"history"_s}) {
+            dialog->setProperty("page", page);
+            QTest::qWait(100);
+            saveShot(window, u"settings-"_s + page + u"-"_s + theme);
+        }
+
+        // A switch writes settings.json at once; the reset button restores the default.
+        dialog->setProperty("page", u"appearance"_s);
+        QTest::qWait(50);
+        QQuickItem *motion = findItem(content, u"setting_ui.reduceMotion"_s);
+        QVERIFY(motion);
+        QVERIFY(settings->isDefault(u"ui.reduceMotion"_s));
+        click(visibleChild(motion, u"control"_s));
+        QTRY_VERIFY(settings->value(u"ui.reduceMotion"_s).toBool());
+        click(visibleChild(motion, u"reset"_s));
+        QTRY_VERIFY(settings->isDefault(u"ui.reduceMotion"_s));
+
+        // Search finds settings on every page.
+        dialog->setProperty("query", u"history"_s);
+        QTest::qWait(50);
+        QVERIFY(findItem(content, u"setting_history.skipProd"_s));
+        QVERIFY(!findItem(content, u"setting_ui.zoom"_s));
+        saveShot(window, u"settings-search-"_s + theme);
+        dialog->setProperty("query", QString());
+
+        // Shortcuts: click the keys, press new ones.
+        click(findItem(content, u"settingsPage_shortcuts"_s));
+        QTRY_COMPARE(dialog->property("page").toString(), u"shortcuts"_s);
+        QTest::qWait(100);
+        saveShot(window, u"settings-shortcuts-"_s + theme);
+        QQuickItem *panel = findItem(content, u"shortcut_view.toggleBottomPanel"_s);
+        QVERIFY(panel);
+        click(visibleChild(panel, u"keys"_s));
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_COMPARE(commands->shortcut(u"view.toggleBottomPanel"_s), u"Ctrl+Alt+L"_s);
+
+        // Ctrl+B while recording is the new key, not Toggle Sidebar; the clash is shown.
+        const bool sidebar = window->property("sidebarVisible").toBool();
+        click(visibleChild(findItem(content, u"shortcut_view.toggleBottomPanel"_s), u"keys"_s));
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_COMPARE(commands->shortcut(u"view.toggleBottomPanel"_s), u"Ctrl+B"_s);
+        QCOMPARE(window->property("sidebarVisible").toBool(), sidebar);
+        QCOMPARE(keybindings->commandUsing(u"Ctrl+B"_s, u"view.toggleBottomPanel"_s),
+                 u"view.toggleSidebar"_s);
+        QTest::qWait(100);
+        saveShot(window, u"settings-shortcut-clash-"_s + theme);
+
+        click(visibleChild(findItem(content, u"shortcut_view.toggleBottomPanel"_s), u"reset"_s));
+        QTRY_COMPARE(commands->shortcut(u"view.toggleBottomPanel"_s), u"Ctrl+J"_s);
+
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 
     // Layout survives a restart: UiState writes to owlsql.db and the shell restores from it.
