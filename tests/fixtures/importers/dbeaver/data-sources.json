@@ -1,0 +1,81 @@
+{
+	"folders": {
+		"Clients": {},
+		"Clients/Acme": {
+			"parent": "Clients"
+		}
+	},
+	"connections": {
+		"postgres-jdbc-18a1-1": {
+			"provider": "postgresql",
+			"driver": "postgres-jdbc",
+			"name": "Acme PG",
+			"save-password": true,
+			"read-only": true,
+			"folder": "Clients/Acme",
+			"description": "Acme's main DB",
+			"configuration": {
+				"host": "pg.acme.test",
+				"port": "5432",
+				"database": "acme",
+				"url": "jdbc:postgresql://pg.acme.test:5432/acme",
+				"configurationType": "MANUAL",
+				"type": "prod",
+				"auth-model": "native",
+				"bootstrap": {
+					"defaultCatalog": "acme",
+					"defaultSchema": "sales",
+					"initQueries": [
+						"SET search_path TO sales",
+						"SET timezone TO 'UTC'"
+					]
+				}
+			}
+		},
+		"mysql8-18a1-2": {
+			"provider": "mysql",
+			"driver": "mysql8",
+			"name": "Local MySQL",
+			"save-password": false,
+			"configuration": {
+				"url": "jdbc:mysql://127.0.0.1:3307/shop",
+				"configurationType": "URL",
+				"type": "dev"
+			}
+		},
+		"mariaDB-18a1-3": {
+			"provider": "mysql",
+			"driver": "mariaDB",
+			"name": "Maria",
+			"configuration": {
+				"host": "maria.test",
+				"port": "3306",
+				"type": "test",
+				"handlers": {
+					"ssh_tunnel": {
+						"enabled": true
+					}
+				}
+			}
+		},
+		"sqlite_jdbc-18a1-4": {
+			"provider": "generic",
+			"driver": "sqlite_jdbc",
+			"name": "Local file",
+			"configuration": {
+				"database": "/data/local.db",
+				"url": "jdbc:sqlite:/data/local.db",
+				"type": "dev"
+			}
+		},
+		"oracle_thin-18a1-5": {
+			"provider": "oracle",
+			"driver": "oracle_thin",
+			"name": "Oracle",
+			"configuration": {
+				"host": "ora",
+				"port": "1521"
+			}
+		}
+	}
+}

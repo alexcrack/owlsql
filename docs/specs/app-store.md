@@ -254,6 +254,15 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
 > **Implemented (M1.9a)** in `sessionimport.h`: JSON export / import, connection URLs, `~/.pgpass`,
 > `~/.my.cnf` → `ImportBundle` → `applyImport()` with a conflict policy (the per-conflict question is
 > UI, M1.9b). Passwords found in URLs and option files go to the keychain (decision 170).
+>
+> **Implemented (M3, decision 222)** in `src/app/importers/`: an abstract `ConnectionImporter`
+> (`id`, `name`, `filePatterns`, `fileHint`, `recognizes`, `read`, `defaultFiles`) with one class
+> per format — OwlSql JSON, `.pgpass`, `.my.cnf`, HeidiSQL (settings export /
+> `portable_settings.txt`), pgAdmin 4 (`servers.json`), DBeaver (`data-sources.json` +
+> `credentials-config.json`), MySQL Workbench (`connections.xml`). The file's content picks the
+> importer; the Import dialog first lists the tools' files found on this computer. Re-importing
+> finds sessions without ids by name and connection, and folders by name, so the conflict
+> question applies instead of duplicates.
 
 ---
 

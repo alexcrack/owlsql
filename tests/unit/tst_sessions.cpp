@@ -192,6 +192,50 @@ private slots:
         QCOMPARE(m_store->sessions().size(), 2);
     }
 
+    // Another tool's file imported again (decision 222): its sessions have no ids, so they are
+    // found by name and connection, and its folders by name; nothing is duplicated.
+    void reimportFindsWhatIsThere()
+    {
+        ImportBundle bundle;
+        bundle.folders = {{.id = u"tool:Work"_s,
+                           .parentId = {},
+                           .name = u"Work"_s,
+                           .position = 0,
+                           .expanded = true},
+                          {.id = u"tool:Work/EU"_s,
+                           .parentId = u"tool:Work"_s,
+                           .name = u"EU"_s,
+                           .position = 1,
+                           .expanded = true}};
+        ImportedSession incoming;
+        incoming.info = sample(u"orders"_s);
+        incoming.info.folderId = u"tool:Work/EU"_s;
+        incoming.info.importedFrom = u"workbench"_s;
+        bundle.sessions = {incoming};
+
+        const Result<QList<SessionInfo>> first = applyImport(*m_store, &m_secrets, bundle);
+        QVERIFY(first && first->size() == 1);
+        QCOMPARE(m_store->folders().size(), 2);
+        QCOMPARE(existingSessionFor(*m_store, incoming.info), first->first().id);
+
+        QCOMPARE(applyImport(*m_store, &m_secrets, bundle, ConflictPolicy::Skip)->size(), 0);
+        QCOMPARE(m_store->sessions().size(), 1);
+        bundle.sessions.first().info.notes = u"changed there"_s;
+        const Result<QList<SessionInfo>> replaced
+            = applyImport(*m_store, &m_secrets, bundle, ConflictPolicy::Replace);
+        QCOMPARE(replaced->first().id, first->first().id);
+        QCOMPARE(stored(first->first().id).notes, u"changed there"_s);
+        QCOMPARE(stored(first->first().id).folderId, first->first().folderId);
+        QCOMPARE(m_store->folders().size(), 2); // the folders were found again
+        QVERIFY(applyImport(*m_store, &m_secrets, bundle, ConflictPolicy::KeepBoth));
+        QCOMPARE(m_store->sessions().size(), 2);
+
+        // Another connection with the same name isn't the same session.
+        ImportedSession other = incoming;
+        other.info.params.port = 7777;
+        QVERIFY(existingSessionFor(*m_store, other.info).isEmpty());
+    }
+
     void urlImportStoresThePassword()
     {
         DriverRegistry drivers;
