@@ -553,9 +553,11 @@ The UI hides or disables features from capabilities, never from `driverId` check
 > One statement per `execute()` (decision 143); the first `sqlite3_step` runs in `execute()` so errors
 > and affected rows are immediate. Values typed per cell from the storage class (`BOOLEAN`/`JSON`
 > declared columns → bool/json). Read-only via `sqlite3_stmt_readonly`; cancel via
-> `sqlite3_interrupt`; error positions from `sqlite3_error_offset` (bytes → UTF-16). vcpkg's sqlite3 has
-> no `SQLITE_ENABLE_COLUMN_METADATA` option, so column origins are empty (follow-up for editable query
-> results, M2). Auto-commit off: an implicit `BEGIN` before the first statement that
+> `sqlite3_interrupt`; error positions from `sqlite3_error_offset` (bytes → UTF-16). Column origins
+> from `sqlite3_column_database_name` / `_table_name` / `_origin_name` (vcpkg's sqlite3 defines
+> `SQLITE_ENABLE_COLUMN_METADATA`): `schema` is the database (`main`, `temp`, an attached one), as
+> on MySQL; NOT NULL and primary key from `sqlite3_table_column_metadata` (decision 219).
+> Auto-commit off: an implicit `BEGIN` before the first statement that
 > `dialect.runsInTransaction()` (not BEGIN / COMMIT…, VACUUM, ATTACH, DETACH; decision 211).
 
 > **PostgreSQL (M1.6):** driver id `postgres`; `ConnectionParams` → libpq keywords (`socketPath` is

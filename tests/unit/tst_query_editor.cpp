@@ -524,6 +524,81 @@ private slots:
         QVERIFY(runner.copyAs(computed, {computed->index(0, 0)}, u"json"_s));
     }
 
+    // SQLite query results are edited like PostgreSQL and MySQL ones (decisions 210, 219): the
+    // driver reports each column's base table and column (aliases and joins included), a join
+    // edits each table by its own key, and expressions stay read-only.
+    void editQueryResults()
+    {
+        QueryRunner runner(m_manager.get());
+        runner.setSessionId(m_sessionId);
+        runner.setTabId(u"tab-edit"_s);
+        QVERIFY(
+            runAndWait(runner,
+                       statements({u"CREATE TABLE IF NOT EXISTS ep (id INTEGER PRIMARY KEY, "
+                                   u"name TEXT NOT NULL)"_s,
+                                   u"CREATE TABLE IF NOT EXISTS ec (id INTEGER PRIMARY KEY, "
+                                   u"parent_id INTEGER REFERENCES ep (id), note TEXT)"_s,
+                                   u"DELETE FROM ec"_s, u"DELETE FROM ep"_s,
+                                   u"INSERT INTO ep VALUES (1, 'one'), (2, 'two'), (3, 'three')"_s,
+                                   u"INSERT INTO ec VALUES (10, 1, 'a'), (11, 2, 'b')"_s})));
+
+        QVERIFY(
+            runAndWait(runner,
+                       statements({u"SELECT c.id, c.parent_id, p.id AS pid, p.name AS title, "
+                                   u"upper(p.name) AS up FROM ec c JOIN ep p ON p.id = c.parent_id "
+                                   u"ORDER BY c.id"_s})));
+        ResultModel *rows = runner.resultModel(0);
+        QVERIFY(rows);
+        const QList<ColumnInfo> &columns = rows->columnInfos();
+        QCOMPARE(columns.at(3).schema, u"main"_s);
+        QCOMPARE(columns.at(3).table, u"ep"_s);
+        QCOMPARE(columns.at(3).tableColumn, u"name"_s); // through the alias
+        QVERIFY(!columns.at(3).nullable);
+        QVERIFY(columns.at(2).isPrimaryKey);
+        QVERIFY(columns.at(4).table.isEmpty()); // an expression
+        QTRY_VERIFY(rows->isEditable());
+        QVERIFY(rows->isCellEditable(0, 1));
+        QVERIFY(rows->isCellEditable(0, 3));
+        QVERIFY(!rows->isCellEditable(0, 4));
+        QVERIFY(!rows->canDelete()); // two tables
+        QVERIFY(rows->setText(0, 1, u"3"_s));
+        QVERIFY(rows->setText(1, 3, u"deux"_s));
+        const QStringList sql = runner.changeSql(0);
+        QCOMPARE(sql.size(), 2);
+        QVERIFY2(sql.at(0).contains(u"\"ec\""_s), qPrintable(sql.join(u'\n')));
+        QVERIFY2(sql.at(1).contains(u"\"ep\""_s), qPrintable(sql.join(u'\n')));
+        runner.apply(0);
+        QTRY_VERIFY(!runner.isApplying());
+        QVERIFY2(runner.applyError().isEmpty(), qPrintable(runner.applyError()));
+        QCOMPARE(rows->changeCount(), 0);
+        QCOMPARE(rows->index(1, 3).data().toString(), u"deux"_s); // in place, not re-run
+
+        // One table: rows can be deleted too.
+        QVERIFY(runAndWait(runner, statements({u"SELECT id, name FROM ep ORDER BY id"_s})));
+        rows = runner.resultModel(0);
+        QTRY_VERIFY(rows->isEditable());
+        QVERIFY(rows->canDelete());
+        rows->deleteRows({rows->index(2, 0)});
+        runner.apply(0);
+        QTRY_VERIFY(!runner.isApplying());
+        QVERIFY2(runner.applyError().isEmpty(), qPrintable(runner.applyError()));
+
+        QVERIFY(runAndWait(runner,
+                           statements({u"SELECT (SELECT parent_id FROM ec WHERE id = 10) || ',' || "
+                                       u"(SELECT name FROM ep WHERE id = 2) || ',' || "
+                                       u"(SELECT count(*) FROM ep)"_s})));
+        QCOMPARE(runner.resultModel(0)->index(0, 0).data().toString(), u"3,deux,2"_s);
+
+        // Through a view, a column's origin is its base table.
+        QVERIFY(runAndWait(
+            runner,
+            statements({u"CREATE VIEW IF NOT EXISTS ev AS SELECT id AS key, name FROM ep"_s,
+                        u"SELECT key, name FROM ev"_s})));
+        const ColumnInfo &viewKey = runner.resultModel(1)->columnInfos().at(0);
+        QCOMPARE(viewKey.table, u"ep"_s);
+        QCOMPARE(viewKey.tableColumn, u"id"_s);
+    }
+
     void cleanupTestCase()
     {
         m_manager.reset();
