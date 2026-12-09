@@ -35,6 +35,13 @@ class TestPalette : public QObject
             command(u"transaction.commit"_s, u"Commit"_s, u"Transaction"_s)};
     }
 
+    // The match, or score -1 and no positions when there is none (no unchecked optional access).
+    static owl::app::FuzzyMatch matched(QStringView pattern, QStringView text)
+    {
+        return fuzzyMatch(pattern, text)
+            .value_or(owl::app::FuzzyMatch{.score = -1, .positions = {}});
+    }
+
     static QStringList ids(const PaletteModel &model)
     {
         QStringList out;
@@ -49,17 +56,17 @@ private slots:
         QVERIFY(fuzzyMatch(u"tbp", u"Toggle Bottom Panel").has_value());
         QVERIFY(!fuzzyMatch(u"tpb", u"Toggle Bottom Panel").has_value()); // order matters
         QVERIFY(!fuzzyMatch(u"zz", u"Refresh").has_value());
-        QCOMPARE(fuzzyMatch(u"", u"Refresh")->score, 0);
-        QCOMPARE(fuzzyMatch(u"TOG", u"Toggle Sidebar")->positions, (QList<int>{0, 1, 2}));
+        QCOMPARE(matched(u"", u"Refresh").score, 0);
+        QCOMPARE(matched(u"TOG", u"Toggle Sidebar").positions, (QList<int>{0, 1, 2}));
         // Word starts win over letters inside words.
-        QCOMPARE(fuzzyMatch(u"bp", u"Toggle Bottom Panel")->positions, (QList<int>{7, 14}));
+        QCOMPARE(matched(u"bp", u"Toggle Bottom Panel").positions, (QList<int>{7, 14}));
         // Spaces in the typed text are ignored; camelCase counts as a word start.
         QVERIFY(fuzzyMatch(u"bottom panel", u"Toggle Bottom Panel").has_value());
-        QCOMPARE(fuzzyMatch(u"s", u"toggleSidebar")->positions, (QList<int>{6}));
+        QCOMPARE(matched(u"s", u"toggleSidebar").positions, (QList<int>{6}));
         // A prefix beats the same letters spread out, a run beats gaps.
-        QVERIFY(fuzzyMatch(u"ref", u"Refresh")->score > fuzzyMatch(u"ref", u"Rename Field")->score);
-        QVERIFY(fuzzyMatch(u"side", u"Toggle Sidebar")->score
-                > fuzzyMatch(u"side", u"Show System Indexes Detail")->score);
+        QVERIFY(matched(u"ref", u"Refresh").score > matched(u"ref", u"Rename Field").score);
+        QVERIFY(matched(u"side", u"Toggle Sidebar").score
+                > matched(u"side", u"Show System Indexes Detail").score);
     }
 
     void listsWhatCanRun()

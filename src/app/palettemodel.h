@@ -26,7 +26,7 @@ class PaletteModel : public QAbstractListModel
     Q_PROPERTY(int count READ count NOTIFY countChanged FINAL)
 
 public:
-    enum Role {
+    enum Role : quint16 {
         KindRole = Qt::UserRole + 1, // "action"
         KeyRole, // the command id
         TitleRole,
