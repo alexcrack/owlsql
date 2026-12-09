@@ -138,7 +138,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] SQLite column origin metadata so SQLite query results can be edited (from M1.5); vcpkg's
   sqlite3 already builds with `SQLITE_ENABLE_COLUMN_METADATA`, no overlay port needed
   (decision 219) (#53).
-- [ ] **Exit:** can safely modify data and schema on all Tier-1 engines.
+- [ ] **Exit:** can safely modify data and schema on all Tier-1 engines — manual test per
+  [`testing/m2-exit-checklist.md`](testing/m2-exit-checklist.md).
 
 ## M3 — Productivity
 - [ ] Context-aware completion.
