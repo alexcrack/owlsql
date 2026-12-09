@@ -94,7 +94,7 @@ private slots:
         theme.setMode(ThemeManager::Mode::Light);
         QVERIFY(!theme.isDark());
         QCOMPARE(theme.name(), QStringLiteral("Owl Light"));
-        QCOMPARE(theme.color()->bgCanvas(), QColor(QStringLiteral("#F2F0EC")));
+        QCOMPARE(theme.color()->bgCanvas(), QColor(QStringLiteral("#FAF9F7")));
         QVERIFY(theme.color()->bgCanvas() != darkCanvas);
         QVERIFY(themeSpy.count() >= 1);
         QVERIFY(colorSpy.count() >= 1);

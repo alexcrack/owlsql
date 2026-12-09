@@ -45,13 +45,14 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg.canvas` | `#161514` | `#F2F0EC` | Window background behind panes |
-| `bg.surface` | `#1C1B19` | `#FAF9F7` | Panes: tree, workspace, bottom panel |
+| `bg.canvas` | `#161514` | `#FAF9F7` | Content: editor, grid, structure lists, Welcome page |
+| `bg.surface` | `#1C1B19` | `#F2F0EC` | Chrome: menu bar, sidebar, tab bar, toolbars, bottom panel, gutters |
 | `bg.raised` | `#242320` | `#FFFFFF` | Inputs, popups, menus, cards |
-| `bg.sunken` | `#131211` | `#EDEAE6` | Editor gutter, grid header, status bar |
-| `bg.hover` | `#2B2926` | `#ECE9E4` | Row / control hover |
+| `bg.sunken` | `#131211` | `#EAE6E1` | Status bar, list headers, chips, disabled inputs |
+| `bg.hover` | `#2B2926` | `#E8E4DE` | Row / control hover |
 | `bg.selected` | `#3A2E1B` | `#F6E6CC` | Selected row (accent-tinted) |
-| `bg.selectedInactive` | `#2E2C29` | `#E6E2DC` | Selection in an unfocused view |
+| `bg.selectedInactive` | `#2E2C29` | `#E0DBD4` | Selection in an unfocused view |
+| `bg.card` | `#1C1B19` | `#FFFFFF` | Cards (`Frame`) on content: the Welcome page's session list and editor |
 | `border.subtle` | `#2A2825` | `#E8E4DF` | Grid lines, inner dividers |
 | `border.default` | `#38352F` | `#D8D3CC` | Pane dividers, input borders |
 | `border.strong` | `#4D4943` | `#B9B3AA` | Hovered inputs, emphasis |

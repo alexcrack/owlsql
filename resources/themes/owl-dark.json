@@ -12,6 +12,7 @@
     "bg.hover": "#2B2926",
     "bg.selected": "#3A2E1B",
     "bg.selectedInactive": "#2E2C29",
+    "bg.card": "#1C1B19",
 
     "border.subtle": "#2A2825",
     "border.default": "#38352F",
