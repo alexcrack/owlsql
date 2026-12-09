@@ -13,7 +13,7 @@ T.Frame {
     font: Theme.font.ui
 
     background: Rectangle {
-        color: Theme.color.bgSurface
+        color: Theme.color.bgCard
         radius: Theme.radius.popup
         border.color: Theme.color.borderDefault
     }

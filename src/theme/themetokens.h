@@ -19,7 +19,7 @@ class ThemeManager;
 // clang-format off
 #define OWL_THEME_COLOR_TOKENS(X)                                                                  \
     X(bgCanvas) X(bgSurface) X(bgRaised) X(bgSunken) X(bgHover) X(bgSelected)                      \
-    X(bgSelectedInactive)                                                                          \
+    X(bgSelectedInactive) X(bgCard)                                                                \
     X(borderSubtle) X(borderDefault) X(borderStrong)                                               \
     X(textPrimary) X(textSecondary) X(textMuted) X(textDisabled)                                   \
     X(accentFill) X(accentFillHover) X(accentFillPressed) X(accentOnFill) X(accentLine)            \
@@ -74,6 +74,7 @@ class ThemeColors : public QObject
     Q_PROPERTY(QColor bgHover READ bgHover NOTIFY changed FINAL)
     Q_PROPERTY(QColor bgSelected READ bgSelected NOTIFY changed FINAL)
     Q_PROPERTY(QColor bgSelectedInactive READ bgSelectedInactive NOTIFY changed FINAL)
+    Q_PROPERTY(QColor bgCard READ bgCard NOTIFY changed FINAL)
     Q_PROPERTY(QColor borderSubtle READ borderSubtle NOTIFY changed FINAL)
     Q_PROPERTY(QColor borderDefault READ borderDefault NOTIFY changed FINAL)
     Q_PROPERTY(QColor borderStrong READ borderStrong NOTIFY changed FINAL)
