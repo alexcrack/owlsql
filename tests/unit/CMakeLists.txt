@@ -6,6 +6,7 @@ owl_add_unit_test(tst_ui_smoke SOURCES tst_ui_smoke.cpp
 target_compile_definitions(tst_ui_smoke PRIVATE "OWL_DRIVER_DIR=\"${OWL_DRIVER_OUTPUT_DIR}\"")
 add_dependencies(tst_ui_smoke owlsql_driver_postgres owlsql_driver_mysql owlsql_driver_sqlite)
 owl_add_unit_test(tst_commands SOURCES tst_commands.cpp LIBS owlsql_app)
+owl_add_unit_test(tst_palette SOURCES tst_palette.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_appdata SOURCES tst_appdata.cpp LIBS owlsql_app Qt6::Sql)
 owl_add_unit_test(tst_settings SOURCES tst_settings.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_log SOURCES tst_log.cpp LIBS owlsql_app)

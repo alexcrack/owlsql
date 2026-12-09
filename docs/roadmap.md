@@ -142,7 +142,10 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 
 ## M3 — Productivity
 - [ ] Context-aware completion.
-- [ ] Command palette.
+- [ ] Command palette (decision 220):
+  - [x] a. Actions: Ctrl+K / Ctrl+Shift+P, fuzzy matching, only commands that can run now,
+    recent picks; new commands for changes, grid edits and transactions; F4 bound (#55).
+  - [ ] b. Objects (`@`, `ICatalog::search()`) and history (`#`).
 - [ ] Session / workspace restore — layout and open tabs are restored since #6; still to do:
   query tabs, unsaved buffers, per-tab state.
 - [ ] Settings dialog (moved from M0).

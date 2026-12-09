@@ -29,6 +29,8 @@ Rectangle {
     // Staged edits in the results (specs/data-grid.md §5.1 rule 2): Main asks before closing,
     // a run asks before dropping them.
     readonly property int changeCount: runner.changeCount
+    // The grid the window's grid commands act on (decision 220).
+    readonly property var activeGrid: gridLoader.item
     readonly property bool isProd: session.level === "prod"
     // A passing message from the grid (paste results), shown in the staged bar for a while.
     property string notice
@@ -102,6 +104,16 @@ Rectangle {
             previewDialog.show(runner.changeSql(root.shownResult), true);
         else
             runner.apply(root.shownResult);
+    }
+
+    // Window commands (decision 220): Discard Changes, Preview Changes SQL, the grid's edits.
+    function discardChanges() {
+        runner.discardChanges(root.shownResult);
+    }
+
+    function previewChanges() {
+        if (root.changeCount > 0)
+            previewDialog.show(runner.changeSql(root.shownResult), false);
     }
 
     // Commit: on production the statement count is confirmed first.

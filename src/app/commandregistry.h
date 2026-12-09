@@ -5,6 +5,7 @@
 #include <QKeySequence>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -14,9 +15,10 @@ class QQmlEngine;
 namespace owl::app {
 
 // Every user-invokable action, identified by a stable id ("view.toggleBottomPanel").
-// Menus, shortcuts, the command palette (M3) and keybindings.json overrides all go through it
-// (decision 081). QML: CommandAction { command: "view.toggleSidebar" } and
-// Connections { target: Commands; function onTriggered(id) { ... } }.
+// Menus, shortcuts, the command palette and keybindings.json overrides all go through it
+// (decisions 081, 220). Each CommandAction reports whether its command can run now
+// (setEnabled); the palette lists only those. QML: CommandAction { command: "view.toggleSidebar" }
+// and Connections { target: Commands; function onTriggered(id) { ... } }.
 class CommandRegistry : public QObject
 {
     Q_OBJECT
@@ -38,6 +40,9 @@ public:
         QString title;
         QString category;
         QKeySequence defaultShortcut;
+        // A key the focused view handles itself (the grid's Ctrl+Insert): shown, never bound
+        // window-wide, where it would take the key from text fields too.
+        QKeySequence localShortcut;
     };
 
     // Deliberately not default-constructible (see ThemeManager): QML must use create().
@@ -63,6 +68,10 @@ public:
     Q_INVOKABLE QString shortcutText(const QString &id) const;
     Q_INVOKABLE void trigger(const QString &id);
 
+    // Whether the command can run now (its CommandAction's `enabled`); unreported: true.
+    Q_INVOKABLE void setEnabled(const QString &id, bool enabled);
+    Q_INVOKABLE bool isEnabled(const QString &id) const;
+
     QKeySequence effectiveShortcut(const QString &id) const;
     // keybindings.json support: an empty sequence removes the shortcut.
     void setShortcutOverride(const QString &id, const QKeySequence &sequence);
@@ -71,6 +80,7 @@ public:
 signals:
     void triggered(const QString &id);
     void changed();
+    void enabledChanged();
 
 private:
     const Command *find(const QString &id) const;
@@ -78,6 +88,7 @@ private:
     QList<Command> m_commands;
     QHash<QString, qsizetype> m_index;
     QHash<QString, QKeySequence> m_overrides;
+    QSet<QString> m_disabled;
     int m_revision = 0;
 };
 

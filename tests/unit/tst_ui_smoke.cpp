@@ -598,8 +598,39 @@ private slots:
         window->setProperty("currentTab", productTab);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
+        // The command palette (decision 220): Ctrl+K, type, Enter runs the best match; with
+        // nothing typed it lists the recent picks; Ctrl+Shift+P opens it too, Esc closes it.
+        {
+            const bool panel = window->property("bottomPanelVisible").toBool();
+            QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+            QQuickItem *paletteField = findItem(window->contentItem(), u"paletteField"_s);
+            QVERIFY(paletteField);
+            QTRY_VERIFY(paletteField->hasActiveFocus());
+            for (const QChar c : u"bott"_s)
+                QTest::keyClick(window, c.toLatin1());
+            QQuickItem *paletteList = findItem(window->contentItem(), u"paletteList"_s);
+            QTRY_VERIFY(paletteList->property("count").toInt() >= 1);
+            QTest::qWait(150);
+            saveShot(window, u"command-palette-"_s + theme);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(window->property("bottomPanelVisible").toBool(), !panel);
+            QTRY_VERIFY(!paletteField->isVisible());
+
+            QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(paletteField->hasActiveFocus());
+            QTRY_VERIFY(paletteList->property("count").toInt() >= 1); // the recent pick
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(window->property("bottomPanelVisible").toBool(), panel);
+
+            QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+            QTRY_VERIFY(paletteField->hasActiveFocus());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!paletteField->isVisible());
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        }
+
         // The product's structure in its own tab (decision 212): F4 on the data tab.
-        owl::app::CommandRegistry::instance()->trigger(u"object.structure"_s);
+        QTest::keyClick(window, Qt::Key_F4);
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);
         QTRY_VERIFY(findItem(window->contentItem(), u"structureTab"_s));
         QQuickItem *structureTab = findItem(window->contentItem(), u"structureTab"_s);
