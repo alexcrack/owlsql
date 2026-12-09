@@ -219,8 +219,6 @@ Rectangle {
 
     ImportDialog {
         id: importDialog
-
-        objectName: "importDialog"
     }
 
     FileDialog {

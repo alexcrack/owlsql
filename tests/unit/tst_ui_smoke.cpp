@@ -238,8 +238,15 @@ private slots:
         QTRY_VERIFY(importDialog->property("opened").toBool());
         QTest::qWait(150);
         saveShot(window, u"import-"_s + theme);
-        QVERIFY(QMetaObject::invokeMethod(importDialog, "close"));
+        // Choose a file…: the import dialog makes way for the file dialog.
+        auto *chooseFile = window->findChild<QObject *>(u"chooseImportFile"_s);
+        auto *fileDialog = window->findChild<QObject *>(u"importFileDialog"_s);
+        QVERIFY(chooseFile && fileDialog);
+        QVERIFY(QMetaObject::invokeMethod(chooseFile, "click"));
         QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QTRY_VERIFY(fileDialog->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(fileDialog, "reject"));
+        QTRY_VERIFY(!fileDialog->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
