@@ -5,3 +5,7 @@
 *.ttf binary
 *.otf binary
 *.woff2 binary
+
+# Importer samples (decision 222): HeidiSQL writes CRLF; DBeaver credentials are encrypted bytes.
+tests/fixtures/importers/heidisql-settings.txt -text
+tests/fixtures/importers/dbeaver/credentials-config.json binary

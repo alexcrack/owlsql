@@ -17,6 +17,12 @@ qt_add_qml_module(owlsql_app
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
         fuzzymatch.h fuzzymatch.cpp
+        importers/connectionimporter.h importers/connectionimporter.cpp
+        importers/builtinimporters.h importers/builtinimporters.cpp
+        importers/dbeaverimporter.h importers/dbeaverimporter.cpp
+        importers/heidisqlimporter.h importers/heidisqlimporter.cpp
+        importers/pgadminimporter.h importers/pgadminimporter.cpp
+        importers/workbenchimporter.h importers/workbenchimporter.cpp
         objectsearch.h objectsearch.cpp
         palettemodel.h palettemodel.cpp
         editorcontroller.h editorcontroller.cpp
@@ -58,5 +64,5 @@ target_include_directories(owlsql_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(owlsql_app
     PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core
     PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain
-        KF6::SyntaxHighlighting)
+        KF6::SyntaxHighlighting OpenSSL::Crypto)
 owl_set_target_options(owlsql_app)

@@ -96,9 +96,18 @@ public:
     Q_INVOKABLE static QString localPath(const QUrl &url);
 
     // --- Import / export -------------------------------------------------------------------------
-    // Reads a sessions file (.owlsql-sessions.json, .pgpass, .my.cnf — by name, then content) and
-    // keeps it for applyImport(): { ok, error, source, sessions, conflicts, warnings: [...] }.
+    // Reads a connections file in any format a ConnectionImporter recognizes (decision 222) and
+    // keeps it for applyImport(): { ok, error, source, sourceName, sessions, conflicts,
+    // warnings: [...] }. Conflicts: sessions with the same id, or the same name and connection.
     Q_INVOKABLE QVariantMap inspectImport(const QUrl &file);
+    // The same for a native path (a candidate from importCandidates()).
+    Q_INVOKABLE QVariantMap inspectImportPath(const QString &path);
+    // Other tools' connection files found on this computer: [{ id, name, path, hint }].
+    Q_INVOKABLE QVariantList importCandidates() const;
+    // Every format that can be imported, for people: [{ id, name, hint }].
+    Q_INVOKABLE QVariantList importFormats() const;
+    // File dialog filters for the formats that can be imported.
+    Q_INVOKABLE QStringList importFilters() const;
     // policy: "keepBoth" | "replace" | "skip". { ok, error, imported }.
     Q_INVOKABLE QVariantMap applyImport(const QString &policy);
     // Writes the given sessions (all when empty) and their folders. { ok, error, exported }.

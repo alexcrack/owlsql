@@ -109,7 +109,7 @@ Without `libsecret-1-dev`, Linux builds can only store passwords in KWallet.
 
 ### Dependencies
 
-- **libpq, libmariadb, sqlite3 and tl-expected** come from the vcpkg manifest
+- **libpq, libmariadb, sqlite3, OpenSSL and tl-expected** come from the vcpkg manifest
   ([`vcpkg.json`](vcpkg.json), with a pinned `builtin-baseline`).
 - **QtKeychain and KSyntaxHighlighting** (with KDE's ECM) are downloaded at pinned tags and built
   against your Qt during the **first configure**, which takes a few minutes. Later configures
