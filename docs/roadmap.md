@@ -135,8 +135,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     (decision 218) (#49).
 
 - [ ] MySQL / MariaDB driver → moved to M1.7 (decision 154).
-- [ ] SQLite column origin metadata (`SQLITE_ENABLE_COLUMN_METADATA` via a vcpkg overlay port) so
-  SQLite query results can be edited (from M1.5).
+- [x] SQLite column origin metadata so SQLite query results can be edited (from M1.5); vcpkg's
+  sqlite3 already builds with `SQLITE_ENABLE_COLUMN_METADATA`, no overlay port needed
+  (decision 219) (#53).
 - [ ] **Exit:** can safely modify data and schema on all Tier-1 engines.
 
 ## M3 — Productivity

@@ -119,6 +119,23 @@ public:
             c.name = QString::fromUtf8(sqlite3_column_name(stmt, i));
             c.nativeType = QString::fromUtf8(sqlite3_column_decltype(stmt, i));
             c.kind = kindForDeclaredType(c.nativeType);
+            // The base column, through aliases, subqueries and views; none for expressions.
+            // `schema` is the database ("main", "temp", an attached one), as MySQL's is.
+            if (const char *table = sqlite3_column_table_name(stmt, i)) {
+                const char *database = sqlite3_column_database_name(stmt, i);
+                const char *origin = sqlite3_column_origin_name(stmt, i);
+                c.schema = QString::fromUtf8(database);
+                c.table = QString::fromUtf8(table);
+                c.tableColumn = QString::fromUtf8(origin);
+                int notNull = 0;
+                int primaryKey = 0;
+                if (sqlite3_table_column_metadata(db, database, table, origin, nullptr, nullptr,
+                                                  &notNull, &primaryKey, nullptr)
+                    == SQLITE_OK) {
+                    c.nullable = notNull == 0;
+                    c.isPrimaryKey = primaryKey != 0;
+                }
+            }
             m_columns.append(c);
         }
     }

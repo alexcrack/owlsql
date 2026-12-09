@@ -121,12 +121,12 @@ Footer shows selection stats: count, and for numeric selections sum / avg / min 
 3. Never editable: computed expressions, aggregates, views without key metadata,
    truncated values without key (Driver API §6.3), prod sessions in read-only mode.
 
-> **Implemented (M2.1c, decision 210):** rule 2 for PostgreSQL and MySQL query results — the
+> **Implemented (M2.1c, decision 210):** rule 2 for PostgreSQL, MySQL and (decision 219) SQLite query results — the
 > server names a column's base table (PostgreSQL by oid, resolved through the catalog); a join
 > edits each table by its own key, one UPDATE per table and row; deletes only with a single
 > table, no inserts; locked columns explain why in the header tooltip. Apply keeps the rows as
-> edited rather than re-running the query. SQLite results stay read-only until column metadata
-> is compiled in.
+> edited rather than re-running the query. SQLite reports origins through views and subqueries too,
+> so such a column edits its base table when that table's key is in the result.
 
 ### 5.2 Staging
 
