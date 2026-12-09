@@ -2,7 +2,7 @@
 import QtQuick
 import OwlSql.Theme
 
-// A session: the "server" icon in its colour tag (design-system.md §3.4) — one of red, orange,
+// A session: the "server" icon in its color tag (design-system.md §3.4) — one of red, orange,
 // amber, green, teal, blue, violet, pink.
 OwlIcon {
     property string tag: "green"

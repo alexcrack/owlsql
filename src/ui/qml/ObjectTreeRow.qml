@@ -7,7 +7,7 @@ import OwlSql.Style
 import OwlSql.Theme
 
 // One row of the object tree (design-system.md §7): chevron, icon, name, badge. Folders, sessions
-// (server icon in the tag colour, level, connection state), catalog objects (system ones muted) and placeholder rows
+// (server icon in the tag color, level, connection state), catalog objects (system ones muted) and placeholder rows
 // ("Loading…", errors).
 Item {
     id: root

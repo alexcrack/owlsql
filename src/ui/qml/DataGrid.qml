@@ -2021,7 +2021,7 @@ Item {
     }
 
     // The value in a popup (Ctrl+Enter, specs/data-grid.md §6): large text with wrap, line and
-    // character counts; JSON / XML coloured, JSON formatted; a value cut short for the grid is
+    // character counts; JSON / XML colored, JSON formatted; a value cut short for the grid is
     // fetched whole first. Ctrl+Enter applies, Esc cancels.
     Popup {
         id: valueEditor

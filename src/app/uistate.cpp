@@ -74,11 +74,11 @@ QVariant UiState::value(const QString &key, const QVariant &defaultValue) const
 
 void UiState::setValue(const QString &key, const QVariant &value)
 {
-    // QML hands over JS values; normalise to plain JSON-compatible variants.
-    const QVariant normalised = QJsonValue::fromVariant(value).toVariant();
-    if (m_values.value(key) == normalised && m_values.contains(key))
+    // QML hands over JS values; normalize to plain JSON-compatible variants.
+    const QVariant normalized = QJsonValue::fromVariant(value).toVariant();
+    if (m_values.value(key) == normalized && m_values.contains(key))
         return;
-    m_values.insert(key, normalised);
+    m_values.insert(key, normalized);
     m_dirty.insert(key);
     m_flushTimer.start();
 }

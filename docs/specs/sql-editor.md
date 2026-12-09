@@ -37,7 +37,7 @@ EditorController (C++, QML_ELEMENT) — owns all logic, works on the QTextDocume
  └─ DiagnosticsModel    server errors mapped to document ranges
 ```
 
-**Swappability (decision 016):** all behaviour lives in `EditorController` and OwlCore. The
+**Swappability (decision 016):** all behavior lives in `EditorController` and OwlCore. The
 `TextArea` is only a rendering/input surface. A future scene-graph editor replaces the
 TextArea + Decorations pair and binds to the same controller — `SqlEditor.qml`'s API doesn't change.
 

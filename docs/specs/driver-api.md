@@ -487,7 +487,7 @@ Before running, the app asks `dialect.placeholders()`. If any, a dialog prompts 
 
 On `DbError::Category::Lost`:
 
-| Worker state | Behaviour |
+| Worker state | Behavior |
 |---|---|
 | Autocommit, idle, failed job is a **read** | Reconnect silently, restore session state (database, search_path, autocommit), retry once. |
 | Failed job is a write | Reconnect, **do not retry**; report the error. |

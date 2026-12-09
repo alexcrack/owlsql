@@ -62,7 +62,7 @@ private slots:
 
     void keychainJobsCanBeCreated()
     {
-        // No secret-store access in CI: just prove the library links and initialises.
+        // No secret-store access in CI: just prove the library links and initializes.
         QKeychain::ReadPasswordJob job(u"OwlSql-test"_s);
         job.setKey(u"session/test/password"_s);
         QCOMPARE(job.service(), u"OwlSql-test"_s);

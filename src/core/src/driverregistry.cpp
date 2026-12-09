@@ -111,7 +111,7 @@ Result<ConnectionParams> DriverRegistry::parseUrl(const QString &url) const
         if (r)
             return r;
         if (r.error().category != DbError::Category::Unsupported)
-            last = r.error(); // a driver recognised it but found a problem
+            last = r.error(); // a driver recognized it but found a problem
     }
     return fail(last);
 }

@@ -31,7 +31,7 @@ public:
         ExpandedRole,
         DriverIdRole,
         LevelRole, // "dev" | "staging" | "prod"
-        TagRole, // colour tag name (the level's default when not set)
+        TagRole, // color tag name (the level's default when not set)
         StateRole, // "" (closed) | "connecting" | "needsPassword" | "connected" | "failed"
         LastUsedRole, // QDateTime, invalid if never
         ChildCountRole, // folders: sessions inside (recursively)
@@ -80,7 +80,7 @@ private:
     QList<Row> m_rows;
 };
 
-// The default tag colour of a safety level (design-system.md §3.4).
+// The default tag color of a safety level (design-system.md §3.4).
 QString defaultTag(SafetyLevel level);
 
 } // namespace owl::app

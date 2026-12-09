@@ -303,7 +303,7 @@ private slots:
         const Result<QString> customer = cat().ddl(tablePath(u"customer"_s));
         QVERIFY2(customer, qPrintable(customer ? QString() : customer.error().toString()));
         QVERIFY(customer->startsWith(u"CREATE TABLE `customer`"_s));
-        // Triggers: MySQL 8 normalises the text, 5.7 and MariaDB keep it as written.
+        // Triggers: MySQL 8 normalizes the text, 5.7 and MariaDB keep it as written.
         QVERIFY2(customer->contains(u"customer_touch"_s)
                      && customer->contains(u"BEFORE UPDATE ON"_s),
                  qPrintable(*customer));

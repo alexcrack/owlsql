@@ -141,7 +141,7 @@ private slots:
         const Result<ConnectionParams> broken
             = m_registry.parseUrl(u"postgresql://host:notaport/"_s);
         QVERIFY(!broken);
-        QCOMPARE(broken.error().category, DbError::Category::Other); // recognised, but invalid
+        QCOMPARE(broken.error().category, DbError::Category::Other); // recognized, but invalid
     }
 
     void mysqlUrls()

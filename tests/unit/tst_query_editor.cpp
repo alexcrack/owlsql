@@ -47,7 +47,7 @@ class TestQueryEditor : public QObject
         return statements.value(i).toMap().value(u"sql"_s).toString();
     }
 
-    // Formats on a block whose text matches `word`, by their colour.
+    // Formats on a block whose text matches `word`, by their color.
     static QColor colorOf(QTextDocument &doc, const QString &word)
     {
         const int at = static_cast<int>(doc.toPlainText().indexOf(word));

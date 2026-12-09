@@ -176,7 +176,7 @@ private slots:
         QCOMPARE(ThemeManager::objectColorKey(u"box-multiple"_s), u"objectType"_s);
         QCOMPARE(ThemeManager::objectColorKey(u"stacked-bolt"_s), u"objectTrigger"_s);
         QCOMPARE(ThemeManager::objectColorKey(u"refresh"_s), QString());
-        // Every key is a colour token.
+        // Every key is a color token.
         ThemeManager theme(ThemeManager::Paths{}, nullptr);
         for (const QString &icon : theme.iconNames()) {
             const QString key = ThemeManager::objectColorKey(icon);

@@ -70,7 +70,7 @@ struct SessionInfo
     QString driverId;
     ConnectionParams params; // params.password is always empty here
     SafetyLevel safetyLevel = SafetyLevel::Dev;
-    QString color; // tag colour name; empty = the level's colour
+    QString color; // tag color name; empty = the level's color
     SessionOptions options;
     QString notes;
     QHash<QString, SecretMode> secretModes; // secret::* → mode; missing = None

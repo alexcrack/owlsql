@@ -4,7 +4,7 @@ import QtQuick.Templates as T
 import OwlSql.Style
 import OwlSql.Theme
 
-// A pickable colour tag; tag "" means "the safety level's colour" (shown as a ring).
+// A pickable color tag; tag "" means "the safety level's color" (shown as a ring).
 T.AbstractButton {
     id: root
 
@@ -15,10 +15,10 @@ T.AbstractButton {
     implicitHeight: 20
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.RadioButton
-    Accessible.name: tag === "" ? qsTr("Level colour") : tag
+    Accessible.name: tag === "" ? qsTr("Level color") : tag
     Accessible.checked: selected
     ToolTip.visible: hovered
-    ToolTip.text: tag === "" ? qsTr("Use the level's colour") : tag
+    ToolTip.text: tag === "" ? qsTr("Use the level's color") : tag
 
     background: Rectangle {
         radius: width / 2

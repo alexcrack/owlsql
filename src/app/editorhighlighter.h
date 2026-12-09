@@ -16,7 +16,7 @@ namespace owl::app {
 // KSyntaxHighlighting tokenizes each line, the formats go straight onto the blocks' layouts, and
 // the touched range is marked dirty once per pass — QSyntaxHighlighter marks every block
 // separately, which relayouts everything below it each time. Each block keeps its end-of-line
-// state, so an edit re-tokenizes from the changed block until the state matches again. Colours come
+// state, so an edit re-tokenizes from the changed block until the state matches again. Colors come
 // from our own palette by KSyntaxHighlighting text style (decision 186), not from a
 // KSyntaxHighlighting theme.
 class EditorHighlighter : public KSyntaxHighlighting::AbstractHighlighter

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// MySQL / MariaDB driver behaviour beyond the shared conformance suite: the type matrix through
+// MySQL / MariaDB driver behavior beyond the shared conformance suite: the type matrix through
 // both protocols, column origins, parameter round trips, multiple result sets, warnings, error
 // details, transactions, closing partly read results, lost connections, TLS modes. Runs against
 // MySQL 8.4 / 5.7 and MariaDB 11.8 / 10.6 (tests/support/testserver.h).

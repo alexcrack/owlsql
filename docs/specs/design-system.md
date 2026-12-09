@@ -2,14 +2,14 @@
 
 Status: **draft**, decisions 054–069 (see `../decisions.md`).
 Covers: theme tokens and palettes, typography, sizing, motion, control list, and mockups of
-the main screens. Colour values are first proposals — expect tuning once real screens exist.
+the main screens. Color values are first proposals — expect tuning once real screens exist.
 
 ---
 
 ## 1. Character
 
 - **Modern IDE-like**, compact, flat, 1px dividers (decision 010).
-- **Owl amber** accent on **warm neutral** greys — a deliberate break from the blue-IDE norm.
+- **Owl amber** accent on **warm neutral** grays — a deliberate break from the blue-IDE norm.
 - **Native title bar** and OS menu bar (macOS uses the global menu bar).
 - **Subtle motion** (100–150 ms), never on data (grid scrolling, typing).
 - Accessibility target: **basic** — everything keyboard-reachable, visible focus; no formal
@@ -28,7 +28,7 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
      · exposes grouped tokens: Theme.color.*, Theme.font.*, Theme.size.*, Theme.radius.*, Theme.motion.*
             │
    OwlSql.Style (custom Qt Quick Controls style, based on Basic templates)
-   OwlSql.Ui components read only Theme tokens — never literal colours or sizes
+   OwlSql.Ui components read only Theme tokens — never literal colors or sizes
 ```
 
 - Token files are JSON from day one, so user theme files (post-1.0, decision 030) are only a
@@ -39,7 +39,7 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
 
 ---
 
-## 3. Colour tokens
+## 3. Color tokens
 
 ### 3.1 Neutrals (warm)
 
@@ -69,7 +69,7 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
 | `accent.fillPressed` | `#D08F2A` | `#B57318` | |
 | `accent.onFill` | `#1C1300` | `#1C1300` | Text/icons on accent fill (dark text in both themes) |
 | `accent.line` | `#E8A33D` | `#C7801A` | Active tab underline, focus ring, selection bar |
-| `accent.text` | `#F0B356` | `#955C08` | Links, accent-coloured text |
+| `accent.text` | `#F0B356` | `#955C08` | Links, accent-colored text |
 | `accent.subtle` | `#3A2E1B` | `#F6E6CC` | Tinted backgrounds (= `bg.selected`) |
 
 ### 3.3 Semantic
@@ -82,12 +82,12 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
 | `info` (notices, hints) | `#6AA7E8` | `#2F6DB5` |
 | `*.subtle` variants | 15 % alpha of the above over `bg.surface` | 12 % alpha |
 
-Staged-edit colours in the grid: edited cell `warning.subtle` + left marker; inserted row
+Staged-edit colors in the grid: edited cell `warning.subtle` + left marker; inserted row
 `success.subtle`; deleted row `danger.subtle` + strikethrough.
 
 ### 3.4 Session tags and safety levels
 
-Session colour tags (user-picked) come from a fixed 8-colour set tuned for both themes:
+Session color tags (user-picked) come from a fixed 8-color set tuned for both themes:
 `red, orange, amber, green, teal, blue, violet, pink`.
 
 | Level | Default tag | Extra treatment |
@@ -96,10 +96,10 @@ Session colour tags (user-picked) come from a fixed 8-colour set tuned for both 
 | staging | blue | — |
 | prod | red | 2px `danger` frame around the workspace, red **PROD** badge in status bar, confirmations (decision 015) |
 
-### 3.5 Grid value colours (toggle, decisions 059, 203)
+### 3.5 Grid value colors (toggle, decisions 059, 203)
 
-NULL is always `text.muted`, italic. With "Colour values by type" on (`grid.colorByType`, default
-on), values are coloured by their column's type family (`ResultModel.family`; a column without a
+NULL is always `text.muted`, italic. With "Color values by type" on (`grid.colorByType`, default
+on), values are colored by their column's type family (`ResultModel.family`; a column without a
 declared type — SQLite expressions — uses each value's kind). `grid.colors.dark` /
 `grid.colors.light` in `settings.json` replace any of them: `{"text": "#8CCB8F"}`.
 
@@ -117,7 +117,7 @@ declared type — SQLite expressions — uses each value's kind). `grid.colors.d
 | network | inet, cidr, macaddr, inet4 / inet6 | `grid.network` | `#6FC8E8` | `#0E6E8C` |
 | other | anything else (money, xml, ranges, custom types) | `text.primary` | | |
 
-### 3.6 Object icon colours (decision 201)
+### 3.6 Object icon colors (decision 201)
 
 Icons of catalog objects (tree, workspace tabs) are tinted by kind; system objects use
 `text.muted`. The token is chosen from the icon name (`Theme.objectColorKey(icon)`).
@@ -196,12 +196,12 @@ requests reduced motion (where Qt exposes it) or by a setting.
 - **Tabler Icons** outline set, 16px, 1.5px stroke, tinted from `text.secondary` (normal),
   `text.primary` (hover/active), `accent.text` (active toggles).
 - `OwlIcon { name: "table" }` component → loads the SVG from resources, tints via `color`.
-- Engine logos (PostgreSQL, MySQL, MariaDB, SQLite) are separate full-colour SVGs used only in the
+- Engine logos (PostgreSQL, MySQL, MariaDB, SQLite) are separate full-color SVGs used only in the
   session list and connection form.
 - Object-kind → icon mapping lives in the catalog (`ObjectNode.icon`), not in QML. A group
   ("Tables") uses the children's plural Tabler icon when one exists, else `stacked-<icon>`: the
   provider draws the child icon twice, offset, the front copy's box cleared behind it.
-- Sessions show `server` in their tag colour (§3.4). Object icons are coloured per §3.6.
+- Sessions show `server` in their tag color (§3.4). Object icons are colored per §3.6.
 - `ToolButton { icon.color }` tints the icon while enabled: Run / Run All `success`, Stop
   `danger`.
 
@@ -218,7 +218,7 @@ widens on hover) · SplitView handle · ProgressBar + BusyIndicator · Dialog ·
 
 **App components:**
 WorkspaceTabBar (underline tabs, dirty dot, close on hover, middle-click close, overflow menu,
-session colour dot) · InnerTabBar (smaller underline tabs inside an object tab) ·
+session color dot) · InnerTabBar (smaller underline tabs inside an object tab) ·
 ObjectTree (tree row: chevron, icon, name, badge, muted counts; filter field on top) ·
 DataGrid (header: name, type hint, sort arrow, filter button; row-number column; staged-edit
 markers; per-type cell editors) · FilterBar (WHERE box + chips for column filters) ·
@@ -272,7 +272,7 @@ screenshots both). Button variants: `variant: "primary" | "secondary" | "ghost" 
 │ │   ● prod-pg         PROD   │ │ Name    [prod-pg              ]    │ │
 │ │   ● stage-pg        STAGE  │ │ Folder  [Work                 ▾]   │ │
 │ │ ▸ Personal                 │ │ Level   ( dev | staging | ●prod )  │ │
-│ │ Recent                     │ │ Colour  ● ● ● ● ● ● ● ●            │ │
+│ │ Recent                     │ │ Color  ● ● ● ● ● ● ● ●            │ │
 │ │   ● local-lite  2 h ago    │ │ ─ Connection  SSL  SSH  Advanced ─ │ │
 │ │                            │ │ Host [db.internal   ] Port [5432]  │ │
 │ │                            │ │ User [app           ] Pass [•••• ] │ │
@@ -330,7 +330,7 @@ tab; one per table. Opened by the data tab's **Structure** button, **Edit Struct
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Staged rows use the grid's colours (amber edited, green new, red struck-through removed). The
+Staged rows use the grid's colors (amber edited, green new, red struck-through removed). The
 preview is read-only; hand edits go through Open in Query Tab. DDL is a read-only section with
 Copy and Open in Query Tab. Views show Columns and DDL only.
 
@@ -367,7 +367,7 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
 
 ---
 
-## 9. Behaviour notes
+## 9. Behavior notes
 
 - **Bottom panel**: collapsed by default; opens itself on an error or server notice; Ctrl+J
   toggles; tabs Log / History / Messages.
@@ -379,14 +379,14 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
 - **Object tabs**: one workspace tab per object for its data; its structure opens in a
   separate Structure tab (§8.4, decision 212).
 - **Grid lines**: zebra rows + vertical lines by default; both toggleable in settings.
-- **Session colour dot** appears on tree root, every tab belonging to the session, and status bar.
+- **Session color dot** appears on tree root, every tab belonging to the session, and status bar.
 
 ---
 
 ## 10. Open questions
 
 - ✅ Logo: "J · Folded Wings", an owl that is a database cylinder, with a hand-tuned 16–24 px drawing and an ink-tile app icon (decision 175, `resources/logo/`, `tools/make-app-icons.sh`).
-- ✅ OS colour scheme: `QStyleHints::colorScheme` / `colorSchemeChanged`; explicit Light/Dark is
+- ✅ OS color scheme: `QStyleHints::colorScheme` / `colorSchemeChanged`; explicit Light/Dark is
   passed back with `setColorScheme()` so native title bars match (decision 107).
 - ✅ Reduced motion: Qt 6.12 exposes no OS hint, so it is an OwlSql setting
   (`Theme.reduceMotion`, zeroes `Theme.motion.*`) (decision 108).

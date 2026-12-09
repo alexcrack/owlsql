@@ -12,7 +12,7 @@ namespace owl::app {
 
 class EditorHighlighter;
 
-// Syntax colours for a plain TextArea (the grid's value editor): the SQL editor's highlighter
+// Syntax colors for a plain TextArea (the grid's value editor): the SQL editor's highlighter
 // and palette over another language. CodeHighlighter { textDocument: area.textDocument;
 // language: "json"; dark: Theme.dark }
 class CodeHighlighter : public QObject
@@ -21,7 +21,7 @@ class CodeHighlighter : public QObject
     QML_ELEMENT
     Q_PROPERTY(QQuickTextDocument *textDocument READ textDocument WRITE setTextDocument NOTIFY
                    textDocumentChanged FINAL)
-    // "json", "xml", "sql"; anything else: no colours.
+    // "json", "xml", "sql"; anything else: no colors.
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged FINAL)
     Q_PROPERTY(bool dark READ isDark WRITE setDark NOTIFY darkChanged FINAL)
 

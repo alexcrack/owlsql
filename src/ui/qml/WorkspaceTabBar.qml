@@ -6,7 +6,7 @@ import OwlSql.Style
 import OwlSql.Theme
 
 // Underline-style workspace tabs (decision 061). The model provides `title`, `icon` and `kind`
-// ("query", "welcome", "object") roles; icons take their object colour.
+// ("query", "welcome", "object") roles; icons take their object color.
 Rectangle {
     id: root
 

@@ -193,7 +193,7 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 > **Implemented (M2.1b-2, decision 206):** Ctrl+Enter (grid or cell editor) or the cell menu's
 > *Open in Editor… / View Value…* opens the value in a popup: wrap toggle, line and character
 > counts, input checks as in the cell editor, NULL, Copy; Ctrl+Enter stages, Esc cancels.
-> JSON and XML are coloured with the SQL editor's palette (KSyntaxHighlighting); JSON opens
+> JSON and XML are colored with the SQL editor's palette (KSyntaxHighlighting); JSON opens
 > formatted (keys in their order) with Format / Compact, and reformatting alone stages nothing.
 > Read-only cells (query results, views, keyless tables) open read-only. A value cut short for
 > the grid (§6.3 of the driver API) is fetched whole by the row key when its editor opens (F2,
@@ -263,7 +263,7 @@ Every editor offers *Set NULL* and *Set DEFAULT* (when the column has a default)
 
 - NULL: dimmed italic `NULL`; empty string: empty cell (decision 059).
 - Numbers right-aligned, tabular figures; booleans ✓ / ✗; truncated values end with `…` + badge.
-- Per-type value colours behind the `grid.colorByType` toggle; zebra and vertical lines toggles.
+- Per-type value colors behind the `grid.colorByType` toggle; zebra and vertical lines toggles.
 - Long text is shown on one line (newlines as `↵`), tooltip with the first ~500 chars.
 
 ---
