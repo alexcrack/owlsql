@@ -196,8 +196,15 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
   `ui.zoom` (percent, 50–200), `grid.pageSize`, `grid.colorByType`, `grid.colors.dark` /
   `grid.colors.light` (type family → color, design-system §3.5), `editor.stopOnError`,
   `history.retentionDays` (0 = keep forever), `history.skipProd`. The example below shows the planned set.
-- Schema-driven: each key has type, default, description, allowed values. The Settings UI and
-  validation are generated from it; `Help → Open settings.json` opens the file in an OwlSql tab.
+- Schema-driven: each key has type, default, description, allowed values, and for the Settings
+  dialog a label, a page, choice names and a number range. The dialog and validation are
+  generated from it; `Help → Open settings.json` opens the file in the system editor.
+
+> **Implemented (M3, decision 223)**: File → Settings (Ctrl+,) — pages Appearance, Editor, Data
+> grid, History and Keyboard shortcuts; a search across all settings; a reset button on every
+> changed setting; value colors as swatches over the current theme's colors. Shortcuts are
+> recorded by pressing keys and written to `keybindings.json` (other entries kept); a key used by
+> another command is marked. Problems in either file are shown at the top.
 - Unknown keys are kept and reported as warnings; invalid values fall back to defaults with a
   banner. File changes on disk are picked up live.
 

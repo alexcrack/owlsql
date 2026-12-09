@@ -42,6 +42,9 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("app.quit", tr("Quit OwlSql"), app, QKeySequence(QKeySequence::Quit)),
         // Ctrl+Shift+P opens it too (Main.qml), as in VS Code and JetBrains IDEs.
         command("palette.open", tr("Command Palette"), app, keys("Ctrl+K")),
+        command("app.settings", tr("Settings"), app, keys("Ctrl+,")),
+        command("app.openSettingsFile", tr("Open settings.json"), app),
+        command("app.openKeybindingsFile", tr("Open keybindings.json"), app),
         command("view.toggleSidebar", tr("Toggle Sidebar"), view, keys("Ctrl+B")),
         command("view.toggleBottomPanel", tr("Toggle Bottom Panel"), view, keys("Ctrl+J")),
         command("view.toggleTheme", tr("Toggle Light/Dark Theme"), view, keys("Ctrl+Shift+T")),

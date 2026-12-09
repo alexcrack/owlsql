@@ -6,6 +6,7 @@
 #include <QMetaType>
 #include <QObject>
 #include <QStringList>
+#include <QUrl>
 #include <QVariant>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -29,6 +30,7 @@ class Settings : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(QStringList problems READ problems NOTIFY problemsChanged FINAL)
+    Q_PROPERTY(QString filePath READ filePath CONSTANT FINAL)
 
 public:
     struct Key
@@ -40,6 +42,13 @@ public:
         QVariant defaultValue;
         QStringList allowed; // strings: allowed values; color maps: allowed keys (empty = any)
         QString description;
+        // The Settings dialog (decision 223): a short title, the page, the names of `allowed`
+        // strings, and the range of numbers.
+        QString label;
+        QString section; // appearance, editor, grid, history
+        QStringList choiceLabels;
+        int minimum = 0;
+        int maximum = 0; // minimum == maximum: no range
     };
 
     Settings(const QString &filePath, QObject *parent);
@@ -52,6 +61,13 @@ public:
     // Validates and saves; returns false (and changes nothing) for unknown keys/invalid values.
     Q_INVOKABLE bool setValue(const QString &key, const QVariant &value);
     Q_INVOKABLE void reset(const QString &key);
+    Q_INVOKABLE bool isDefault(const QString &key) const;
+    // The schema for the Settings dialog: [{name, label, section, description, type ("bool",
+    // "int", "choice", "string", "colors"), choices: [{value, label}], defaultValue, minimum,
+    // maximum}], in schema order.
+    Q_INVOKABLE QVariantList keys() const;
+    // Writes the file if there is none yet, so it can be opened in an editor; returns its URL.
+    Q_INVOKABLE QUrl fileUrl();
 
     QStringList problems() const { return m_problems; }
     QString filePath() const;
