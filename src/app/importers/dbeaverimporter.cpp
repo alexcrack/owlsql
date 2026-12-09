@@ -214,7 +214,7 @@ Result<ImportBundle> DBeaverImporter::read(const QString &path, const QByteArray
         s.info.options.readOnly = c.value(u"read-only"_s).toBool();
         const QJsonObject bootstrap = config.value(u"bootstrap"_s).toObject();
         QStringList init;
-        for (const QJsonValue &q : bootstrap.value(u"initQueries"_s).toArray())
+        for (const auto &q : bootstrap.value(u"initQueries"_s).toArray())
             init << q.toString();
         s.info.options.startupScript = init.join(u";\n"_s);
         s.info.options.defaultDatabase = bootstrap.value(u"defaultCatalog"_s).toString();
