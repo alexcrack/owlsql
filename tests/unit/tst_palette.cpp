@@ -2,15 +2,23 @@
 // The command palette (decision 220): fuzzy matching and the palette's model.
 #include "commandregistry.h"
 #include "fuzzymatch.h"
+#include "historystore.h"
+#include "objectsearch.h"
 #include "palettemodel.h"
 
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
+using owl::ObjectPath;
 using owl::app::CommandRegistry;
 using owl::app::fuzzyMatch;
+using owl::app::HistoryStore;
+using owl::app::ObjectSearch;
 using owl::app::PaletteModel;
+namespace kind = owl::kind;
+namespace group = owl::group;
 
 class TestPalette : public QObject
 {
@@ -40,6 +48,41 @@ class TestPalette : public QObject
     {
         return fuzzyMatch(pattern, text)
             .value_or(owl::app::FuzzyMatch{.score = -1, .positions = {}});
+    }
+
+    // A table or view as a session's catalog finds it: [database, schema, group, object].
+    static ObjectSearch::Hit hit(const QString &session, const QString &schema, const QString &name,
+                                 QLatin1StringView k = kind::Table)
+    {
+        const ObjectPath path = ObjectPath{}
+                                    .child({.kind = kind::Database, .name = u"app"_s, .oid = {}})
+                                    .child({.kind = kind::Schema, .name = schema, .oid = {}})
+                                    .child({.kind = kind::Group,
+                                            .name = k == kind::View ? group::Views : group::Tables,
+                                            .oid = {}})
+                                    .child({.kind = k, .name = name, .oid = {}});
+        return {.sessionId = session,
+                .sessionName = session.toUpper(),
+                .object = {.path = path, .icon = k == kind::View ? u"eye"_s : u"table"_s}};
+    }
+
+    static QStringList titles(const PaletteModel &model)
+    {
+        QStringList out;
+        for (int i = 0; i < model.rowCount(); ++i)
+            out << model.index(i).data(PaletteModel::TitleRole).toString();
+        return out;
+    }
+
+    static QStringList sections(const PaletteModel &model)
+    {
+        QStringList out;
+        for (int i = 0; i < model.rowCount(); ++i) {
+            const QString section = model.index(i).data(PaletteModel::SectionRole).toString();
+            if (out.isEmpty() || out.last() != section)
+                out << section;
+        }
+        return out;
     }
 
     static QStringList ids(const PaletteModel &model)
@@ -158,7 +201,133 @@ private slots:
         model.activate(5); // out of range: nothing
         QCOMPARE(triggered.count(), 2);
     }
+
+    void objects();
+    void history();
 };
+
+// Tables and views of the connected sessions (decision 221).
+void TestPalette::objects()
+{
+    CommandRegistry registry(commands(), nullptr);
+    ObjectSearch search(nullptr);
+    PaletteModel model;
+    model.setRegistry(&registry);
+    model.setObjectSearch(&search);
+    QSignalSpy chosen(&model, &PaletteModel::objectChosen);
+
+    // No session connected: "@" says so.
+    model.setQuery(u"@ord"_s);
+    QCOMPARE(model.mode(), u"objects"_s);
+    QVERIFY(model.isBusy()); // waiting to search
+    QTRY_VERIFY(!model.isBusy());
+    QCOMPARE(model.count(), 0);
+    QVERIFY(model.emptyText().startsWith(u"Connect to a session"_s));
+
+    // What the sessions found: matched again on the name, best first; scattered letters out.
+    search.setHits(u"ord"_s,
+                   {hit(u"s1"_s, u"public"_s, u"big_orders"_s, kind::View),
+                    hit(u"s1"_s, u"public"_s, u"orders"_s), hit(u"s2"_s, u"sales"_s, u"orders"_s),
+                    hit(u"s1"_s, u"public"_s, u"order_totals"_s),
+                    hit(u"s1"_s, u"public"_s, u"customer_address"_s)});
+    QCOMPARE(titles(model),
+             (QStringList{u"orders"_s, u"orders"_s, u"order_totals"_s, u"big_orders"_s}));
+    QCOMPARE(model.index(0).data(PaletteModel::KindRole).toString(), u"object"_s);
+    QCOMPARE(model.index(0).data(PaletteModel::DetailRole).toString(), u"public · S1"_s);
+    QCOMPARE(model.index(1).data(PaletteModel::DetailRole).toString(), u"sales · S2"_s);
+    QCOMPARE(model.index(0).data(PaletteModel::IconRole).toString(), u"table"_s);
+    QCOMPARE(model.index(3).data(PaletteModel::MatchesRole).toList(), (QVariantList{4, 5, 6}));
+    QCOMPARE(sections(model), QStringList{u"Objects"_s});
+
+    // Enter: its data tab; Shift+Enter: its structure. Picked objects become recent picks.
+    model.activate(1, true);
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(chosen.at(0).at(0).toString(), u"s2"_s);
+    QCOMPARE(ObjectPath::fromVariant(chosen.at(0).at(1)),
+             hit(u"s2"_s, u"sales"_s, u"orders"_s).object.path);
+    QCOMPARE(chosen.at(0).at(2).toString(), u"orders"_s);
+    QCOMPARE(chosen.at(0).at(3).toString(), u"table"_s);
+    QCOMPARE(chosen.at(0).at(4).toBool(), true);
+    QCOMPARE(model.recent().size(), 1);
+    QVERIFY(model.recent().first().startsWith(u'{'));
+    // …and rank first among equal matches next time.
+    QCOMPARE(model.index(0).data(PaletteModel::DetailRole).toString(), u"sales · S2"_s);
+
+    // Plain text: actions and objects, the better-matching section first.
+    registry.setEnabled(u"view.toggleSidebar"_s, true);
+    model.setQuery(u"orders"_s);
+    search.setHits(u"orders"_s, {hit(u"s1"_s, u"public"_s, u"orders"_s)});
+    QCOMPARE(sections(model), QStringList{u"Objects"_s});
+    model.setQuery(u"tog"_s);
+    search.setHits(u"tog"_s, {hit(u"s1"_s, u"public"_s, u"tags_of_goods"_s)});
+    QCOMPARE(sections(model), (QStringList{u"Actions"_s, u"Objects"_s}));
+
+    // Nothing typed: the recent object, then actions; "@" alone: recent objects only.
+    model.setRecent({u"tree.refresh"_s, model.recent().first()});
+    model.setQuery({});
+    QCOMPARE(titles(model), (QStringList{u"Refresh"_s, u"orders"_s}));
+    QCOMPARE(sections(model), QStringList{u"Recent"_s});
+    model.setQuery(u"@"_s);
+    QCOMPARE(titles(model), QStringList{u"orders"_s});
+    model.activate(0);
+    QCOMPARE(chosen.count(), 2);
+    QCOMPARE(chosen.at(1).at(4).toBool(), false);
+}
+
+// Statements run before: "#" searches them, the newest first; nothing typed shows the last few.
+void TestPalette::history()
+{
+    QTemporaryDir dir;
+    HistoryStore store;
+    QString error;
+    QVERIFY2(store.open(dir.filePath(u"history.db"_s), dir.filePath(u"backups"_s), &error),
+             qPrintable(error));
+    const QDateTime base = QDateTime::currentDateTime().addSecs(-60);
+    const auto ran = [&](const QString &sql, int seconds) {
+        HistoryStore::Record r;
+        r.at = base.addSecs(seconds);
+        r.sessionId = u"s1"_s;
+        r.sessionName = u"local"_s;
+        r.driverId = u"sqlite"_s;
+        r.sql = sql;
+        r.status = u"ok"_s;
+        store.record(r);
+    };
+    ran(u"SELECT *\n  FROM customer"_s, 0);
+    ran(u"SELECT count(*) FROM orders"_s, 1);
+    for (int i = 0; i < 6; ++i)
+        ran(u"UPDATE t SET n = %1"_s.arg(i), 2 + i);
+    store.flush();
+
+    CommandRegistry registry(commands(), nullptr);
+    PaletteModel model;
+    model.setRegistry(&registry);
+    model.setHistory(&store);
+    QSignalSpy chosen(&model, &PaletteModel::historyChosen);
+
+    model.setQuery(u"#select"_s);
+    QCOMPARE(model.mode(), u"history"_s);
+    QCOMPARE(titles(model),
+             (QStringList{u"SELECT count(*) FROM orders"_s, u"SELECT * FROM customer"_s}));
+    QCOMPARE(model.index(0).data(PaletteModel::KindRole).toString(), u"history"_s);
+    QVERIFY(model.index(0).data(PaletteModel::DetailRole).toString().startsWith(u"local · "_s));
+    QCOMPARE(model.index(0).data(PaletteModel::MatchesRole).toList(),
+             (QVariantList{0, 1, 2, 3, 4, 5}));
+    model.activate(1);
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(chosen.at(0).at(0).toString(), u"s1"_s);
+    QCOMPARE(chosen.at(0).at(1).toString(), u"SELECT *\n  FROM customer"_s);
+    QVERIFY(model.recent().isEmpty()); // history isn't a recent pick: it is its own list
+
+    model.setQuery(u"# nothing like this"_s);
+    QCOMPARE(model.count(), 0);
+    QCOMPARE(model.emptyText(), u"No matching statements"_s);
+
+    model.setQuery({});
+    QCOMPARE(model.count(), PaletteModel::RecentHistory);
+    QCOMPARE(sections(model), QStringList{u"History"_s});
+    QCOMPARE(titles(model).first(), u"UPDATE t SET n = 5"_s);
+}
 
 QTEST_MAIN(TestPalette)
 #include "tst_palette.moc"

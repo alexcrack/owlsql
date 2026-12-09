@@ -40,7 +40,8 @@ namespace owl {
 //     ColumnDef::generatedStored
 // 13: TableChange with an unnamed `before` creates the table (decision 216)
 // 14: ICatalog::editChoices() (decision 217)
-inline constexpr int coreApiVersion = 14;
+// 15: ICatalog::search(), FoundObject (decision 221)
+inline constexpr int coreApiVersion = 15;
 
 struct SslOptions
 {

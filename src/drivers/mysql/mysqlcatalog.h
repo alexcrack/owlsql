@@ -27,6 +27,7 @@ public:
     Result<TableDef> table(const ObjectPath &path) override;
     Result<QString> ddl(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
+    Result<QList<FoundObject>> search(const QString &typed, int limit) override;
 
 private:
     bool isMariaDb() const;

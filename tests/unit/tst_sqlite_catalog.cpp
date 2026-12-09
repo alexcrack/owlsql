@@ -261,6 +261,35 @@ private slots:
         QVERIFY(choices->indexMethods.isEmpty());
     }
 
+    // Finding objects by name for the command palette (decision 221): tables and views of every
+    // attached database, merged best first, sqlite_* left out.
+    void search()
+    {
+        ICatalog &c = m_conn->catalog();
+        const auto found = [&c](const QString &typed, int limit) {
+            QStringList out;
+            const Result<QList<FoundObject>> r = c.search(typed, limit);
+            if (!r)
+                return QStringList{r.error().toString()};
+            for (const FoundObject &f : *r)
+                out << f.path.find(kind::Database) + u'.' + f.path.last().name;
+            return out;
+        };
+        QCOMPARE(found(u"ord"_s, 50), (QStringList{u"main.orders"_s, u"main.big_orders"_s}));
+        QCOMPARE(found(u"t"_s, 50), (QStringList{u"other.t"_s, u"main.customer"_s}));
+        QCOMPARE(found(u"t"_s, 1), QStringList{u"other.t"_s});
+        QCOMPARE(found(u"b o"_s, 50), QStringList{u"main.big_orders"_s}); // spaces don't count
+        QCOMPARE(found(u"sqlite"_s, 50), QStringList{});
+
+        const Result<QList<FoundObject>> view = c.search(u"big_orders"_s, 5);
+        QVERIFY(view && view->size() == 1);
+        QCOMPARE(view->first().path,
+                 mainPath()
+                     .child(ref(kind::Group, group::Views))
+                     .child(ref(kind::View, u"big_orders"_s)));
+        QCOMPARE(view->first().icon, iconFor(kind::View));
+    }
+
     // What the PRAGMAs leave out comes from the CREATE TABLE text.
     void createTableText()
     {

@@ -1029,6 +1029,14 @@ ApplicationWindow {
 
     CommandPalette {
         id: palette
+
+        onOpenObject: (sessionId, path, name, icon, structure) => {
+            if (structure)
+                window.openStructure(sessionId, path, name);
+            else
+                window.openObject(sessionId, path, name, icon, "");
+        }
+        onOpenQuery: (sessionId, sql) => window.newQueryWith(sessionId, sql)
     }
 
     AboutDialog {

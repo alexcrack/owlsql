@@ -229,6 +229,37 @@ private slots:
         QCOMPARE(names(*cat().children(view)), QStringList{u"columns"_s});
     }
 
+    // Finding objects by name for the command palette (decision 221): tables and views of every
+    // database but the system ones, best first, with the tree's paths.
+    void search()
+    {
+        const auto inFixture = [this](const QString &typed) {
+            const Result<QList<FoundObject>> found = cat().search(typed, 50);
+            QStringList out;
+            if (!found)
+                return QStringList{found.error().toString()};
+            for (const FoundObject &f : *found) {
+                if (f.path.find(kind::Database) == u"owl_cat")
+                    out << f.path.last().kind + u':' + f.path.last().name;
+            }
+            return out;
+        };
+        QCOMPARE(inFixture(u"ord"_s), (QStringList{u"table:orders"_s, u"view:big_orders"_s}));
+        QCOMPARE(inFixture(u"CUST"_s), QStringList{u"table:customer"_s});
+        QCOMPARE(inFixture(u"bgo"_s), QStringList{u"view:big_orders"_s});
+        QCOMPARE(inFixture(u"b%o"_s), QStringList{});
+        const Result<QList<FoundObject>> system = cat().search(u"innodb_table_stats"_s, 50);
+        QVERIFY(system);
+        QVERIFY(system->isEmpty()); // mysql.* left out
+
+        const Result<QList<FoundObject>> found = cat().search(u"big_orders"_s, 50);
+        QVERIFY(found);
+        QVERIFY(!found->isEmpty());
+        QCOMPARE(found->first().path,
+                 groupPath(group::Views).child(ref(kind::View, u"big_orders"_s)));
+        QCOMPARE(found->first().icon, iconFor(kind::View));
+    }
+
     // MySQL's own types, with a length where they need one; its index kinds (decision 217).
     void editChoices()
     {
