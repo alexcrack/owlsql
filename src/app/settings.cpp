@@ -27,7 +27,7 @@ QList<Settings::Key> Settings::schema()
          .type = QMetaType::QString,
          .defaultValue = QStringLiteral("system"),
          .allowed = {QStringLiteral("system"), QStringLiteral("light"), QStringLiteral("dark")},
-         .description = QStringLiteral("Colour theme: follow the system, or always light/dark.")},
+         .description = QStringLiteral("Color theme: follow the system, or always light/dark.")},
         {.name = QStringLiteral("ui.reduceMotion"),
          .type = QMetaType::Bool,
          .defaultValue = false,
@@ -49,20 +49,20 @@ QList<Settings::Key> Settings::schema()
          .type = QMetaType::Bool,
          .defaultValue = true,
          .allowed = {},
-         .description = QStringLiteral("Colour grid values by type (numbers, text, dates, "
+         .description = QStringLiteral("Color grid values by type (numbers, text, dates, "
                                        "binary, spatial, JSON, …).")},
         {.name = QStringLiteral("grid.colors.dark"),
          .type = QMetaType::QVariantMap,
          .defaultValue = QVariantMap(),
          .allowed = gridFamilies,
-         .description = QStringLiteral("Grid value colours for the dark theme, by type family: "
+         .description = QStringLiteral("Grid value colors for the dark theme, by type family: "
                                        "{\"text\": \"#8CCB8F\"}. Unset families use the "
                                        "theme's.")},
         {.name = QStringLiteral("grid.colors.light"),
          .type = QMetaType::QVariantMap,
          .defaultValue = QVariantMap(),
          .allowed = gridFamilies,
-         .description = QStringLiteral("Grid value colours for the light theme, by type family "
+         .description = QStringLiteral("Grid value colors for the light theme, by type family "
                                        "(as grid.colors.dark).")},
         {.name = QStringLiteral("editor.stopOnError"),
          .type = QMetaType::Bool,

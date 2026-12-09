@@ -54,7 +54,7 @@ void CodeHighlighter::setDark(bool dark)
 {
     if (dark == m_highlighter->isDark())
         return;
-    m_highlighter->setDark(dark); // re-colours
+    m_highlighter->setDark(dark); // re-colors
     emit darkChanged();
 }
 

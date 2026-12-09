@@ -353,7 +353,7 @@ Frame {
                         spacing: Theme.space.xxs
 
                         Label {
-                            text: qsTr("Colour")
+                            text: qsTr("Color")
                             font: Theme.font.uiSmall
                             color: Theme.color.textSecondary
                         }

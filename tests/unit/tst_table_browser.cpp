@@ -99,7 +99,7 @@ class TestTableBrowser : public QObject
     }
 
 private slots:
-    void colourFamilies_data()
+    void colorFamilies_data()
     {
         QTest::addColumn<int>("kind");
         QTest::addColumn<QString>("nativeType");
@@ -132,7 +132,7 @@ private slots:
         row("money", ValueKind::Unknown, u"money"_s, u"other"_s);
     }
 
-    void colourFamilies()
+    void colorFamilies()
     {
         QFETCH(int, kind);
         QFETCH(QString, nativeType);
@@ -674,7 +674,7 @@ private slots:
         QCOMPARE(browser.totalRows(), 5);
         browser.countRows();
         QVERIFY(idle(browser));
-        QCOMPARE(browser.totalRows(), 5); // count(*) honours the filter
+        QCOMPARE(browser.totalRows(), 5); // count(*) honors the filter
 
         // Header clicks: asc → desc → off; Shift adds keys; the key breaks ties.
         browser.toggleSort(u"note"_s, false);

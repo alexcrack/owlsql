@@ -2,7 +2,7 @@
 import QtQuick
 import OwlSql.Theme
 
-// A session's colour tag (design-system.md §3.4): one of red, orange, amber, green, teal, blue,
+// A session's color tag (design-system.md §3.4): one of red, orange, amber, green, teal, blue,
 // violet, pink.
 Rectangle {
     id: root

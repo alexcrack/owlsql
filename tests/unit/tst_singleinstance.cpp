@@ -17,7 +17,7 @@ private slots:
     void serverNameIsStablePerDataDir()
     {
         const QString a = SingleInstance::serverNameFor(u"/tmp/a"_s);
-        QCOMPARE(SingleInstance::serverNameFor(u"/tmp/a/"_s), a); // normalised path
+        QCOMPARE(SingleInstance::serverNameFor(u"/tmp/a/"_s), a); // normalized path
         QVERIFY(SingleInstance::serverNameFor(u"/tmp/b"_s) != a);
         QVERIFY(a.startsWith(u"owlsql-"_s));
     }

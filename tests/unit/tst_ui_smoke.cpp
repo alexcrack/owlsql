@@ -451,7 +451,7 @@ private slots:
         browser->discardChanges();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
-        // The value editor (M2.1b-2): JSON formatted and coloured; long text edited and staged.
+        // The value editor (M2.1b-2): JSON formatted and colored; long text edited and staged.
         QObject *valueEditor = popup(u"valueEditor"_s);
         QVERIFY(valueEditor);
         QVERIFY(QMetaObject::invokeMethod(dataGrid, "openValueEditor", Q_ARG(int, 0), Q_ARG(int, 8),
@@ -834,7 +834,7 @@ private slots:
         ThemeManager::instance()->setZoom(100);
         QTest::qWait(50);
 
-        // Values coloured by type family.
+        // Values colored by type family.
         area->setProperty("text",
                           u"SELECT 42 AS integer_v, 4.25 AS real_v, 'text' AS text_v, "
                           u"x'CAFE' AS binary_v, NULL AS null_v;"_s);
@@ -854,7 +854,7 @@ private slots:
         saveShot(window, u"query-tab-guard-"_s + theme);
         QVERIFY(QMetaObject::invokeMethod(guardDialog, "reject"));
         QTRY_VERIFY(!guardDialog->property("visible").toBool());
-        QCOMPARE(queryTab->property("resultTabs").toList().size(), 1); // the type colours run
+        QCOMPARE(queryTab->property("resultTabs").toList().size(), 1); // the type colors run
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
 
         // Manual commit (decision 211): the status bar shows the open transaction with Commit /

@@ -82,8 +82,8 @@ public:
 
     // Names of all bundled icons (for the component gallery and pickers), sorted.
     Q_INVOKABLE QStringList iconNames() const;
-    // The colour token ("objectTable") of an object icon from the catalog ("table",
-    // "stacked-table"), "" for other icons. QML reads Theme.color[key], so the colour follows the
+    // The color token ("objectTable") of an object icon from the catalog ("table",
+    // "stacked-table"), "" for other icons. QML reads Theme.color[key], so the color follows the
     // theme: Theme.color[Theme.objectColorKey(icon)] ?? fallback.
     Q_INVOKABLE static QString objectColorKey(const QString &icon);
 

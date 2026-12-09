@@ -86,7 +86,7 @@ private slots:
         QCOMPARE(settings.value(u"theme.mode"_s).toString(), u"system"_s);
     }
 
-    void gridColourMaps()
+    void gridColorMaps()
     {
         Settings settings(settingsPath(), nullptr);
         QCOMPARE(settings.value(u"grid.colors.dark"_s).toMap(), QVariantMap());
@@ -96,8 +96,8 @@ private slots:
         QCOMPARE(readJson(settingsPath()).value(u"grid.colors.dark"_s).toObject().value(u"text"_s),
                  u"#00ff00"_s);
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
-        QVERIFY(!settings.setValue(u"grid.colors.light"_s,
-                                   QVariantMap{{u"text"_s, u"not a colour"_s}}));
+        QVERIFY(
+            !settings.setValue(u"grid.colors.light"_s, QVariantMap{{u"text"_s, u"not a color"_s}}));
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"Invalid value"_s));
         QVERIFY(!settings.setValue(u"grid.colors.light"_s, QVariantMap{{u"strings"_s, u"#000"_s}}));
         QVERIFY(settings.setValue(u"grid.colors.dark"_s, QVariantMap())); // back to default

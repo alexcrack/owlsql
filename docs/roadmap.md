@@ -55,7 +55,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   (decisions 166–170). — #17
 - [x] **1.9b Session manager (UI)** — Welcome-tab manager (folders, search, add / edit / duplicate /
   delete, import / export), generated connection form with Test and Paste URL, password prompt,
-  safety-level colours, prod frame and PROD badge, open sessions in the sidebar and status bar
+  safety-level colors, prod frame and PROD badge, open sessions in the sidebar and status bar
   (decisions 171–174). — #18
 - [x] **1.10 Object tree** — sidebar tree over the catalog: styled tree rows, lazy loading, filter,
   full PG depth, icons, refresh, remembered expansion, hidden system objects (decisions 176–178).
@@ -80,13 +80,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] **1.13b History** — `history.db` with a batching writer, FTS5 search, retention and the prod
   opt-out; History panel, open from history in a query tab (decisions 199–200). — #28
 - [x] **1.14 M1 polish** — fixes and changes from using M1:
-  - [x] **1.14a Icons and colours** — sessions show a server icon in their tag colour; tree groups
+  - [x] **1.14a Icons and colors** — sessions show a server icon in their tag color; tree groups
     show their children's plural icon or a stacked copy of it; object and tab icons take theme
-    colours (`object.*` tokens); green Run, red Stop (decision 201). — #29
+    colors (`object.*` tokens); green Run, red Stop (decision 201). — #29
   - [x] **1.14b Zoom and pane dividers** — View → Zoom In / Out / Default Zoom (`ui.zoom`, kept
     across runs) scales all theme metrics; dividers grabbed over 10px with a 3px accent line on
     hover / drag (decision 202). — #30
-  - [x] **1.14c Grid type colours** — type families integer, real, text, binary, date/time,
+  - [x] **1.14c Grid type colors** — type families integer, real, text, binary, date/time,
     spatial, boolean, JSON, UUID, network with per-theme tokens, overridable in `settings.json`
     (`grid.colors.dark` / `.light`) (decision 203). — #31
 - [x] **Exit:** browse and query real PostgreSQL, MySQL / MariaDB and SQLite databases on all 3 OSes;
@@ -112,7 +112,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   preview SQL, apply in one transaction (#34).
 - [x] 2.1b-1 Cell editors: booleans, enum / set pickers, dates with a calendar, input checks,
   paste (#35).
-- [x] 2.1b-2 Value editor popup (Ctrl+Enter): large text, JSON / XML coloured, JSON format /
+- [x] 2.1b-2 Value editor popup (Ctrl+Enter): large text, JSON / XML colored, JSON format /
   compact; values cut short for the grid fetched whole by key and editable (#36).
 - [x] 2.1b-3 JSON tree-style constructor mode (decisions 022, 207) (#37).
 - [x] 2.1b-4 Binary editor (hex, image preview, text view, load / save file; decision 208) (#38).

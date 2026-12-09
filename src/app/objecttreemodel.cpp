@@ -357,7 +357,7 @@ void ObjectTreeModel::rebuildTop()
     for (const SessionInfo &s : sessions)
         names.insert(QStringLiteral("s:") + s.id, s.name);
 
-    if (wanted == shown) { // only names, colours or levels changed
+    if (wanted == shown) { // only names, colors or levels changed
         std::function<void(Node *)> update = [&](Node *n) {
             for (const auto &c : n->children) {
                 c->name = names.value(c->key());

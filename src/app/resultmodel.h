@@ -43,7 +43,7 @@ public:
         IsTruncatedRole,
         CategoryRole, // "text" | "number" | "boolean" | "date" | "json" | "binary"
         AlignRightRole,
-        FamilyRole, // colour family, see familyOf()
+        FamilyRole, // color family, see familyOf()
         // Cell: "edited" (changed value), "inserted" or "deleted" (the row), "" (unchanged).
         // Vertical header: the row's state ("edited" when any cell changed).
         EditStateRole,
@@ -86,7 +86,7 @@ public:
     const ColumnInfo &columnInfo(int column) const;
     // "text", "number", "boolean", "date", "json" or "binary" (CategoryRole).
     static QString categoryOf(ValueKind kind);
-    // The family a column's values are coloured by (FamilyRole, design-system.md §3.5):
+    // The family a column's values are colored by (FamilyRole, design-system.md §3.5):
     // "integer", "real", "text", "binary", "datetime", "spatial", "boolean", "json", "uuid",
     // "network" or "other". Cells of an "other" column without a declared type use their value's.
     static QString familyOf(const ColumnInfo &column);

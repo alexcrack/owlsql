@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// SqlDialect behaviour through the SQLite dialect: splitting, classification, placeholders,
+// SqlDialect behavior through the SQLite dialect: splitting, classification, placeholders,
 // quoting (specs/driver-api.md §5, specs/sql-editor.md §3); the CREATE TABLE reader and the
 // structure editor's plans (decision 215).
 #include "sqlitecreatetable.h"

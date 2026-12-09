@@ -38,7 +38,7 @@ public:
         TooltipRole,
         SystemRole,
         LevelRole, // sessions: "dev" | "staging" | "prod"
-        TagRole, // sessions: colour tag
+        TagRole, // sessions: color tag
         StateRole, // sessions: "" | "connecting" | "needsPassword" | "connected" | "failed"
         ErrorRole, // message rows: true for errors
         LoadingRole, // message rows: true while loading

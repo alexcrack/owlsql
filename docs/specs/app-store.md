@@ -2,7 +2,7 @@
 
 Status: **draft**, decisions 083–090 (see `../decisions.md`).
 Covers: where OwlSql keeps its own data, the SQLite schemas, settings file, secrets, session
-sharing, workspace restore, migrations, single-instance behaviour.
+sharing, workspace restore, migrations, single-instance behavior.
 
 ---
 
@@ -76,7 +76,7 @@ CREATE TABLE session (
   params         TEXT NOT NULL,               -- JSON: ConnectionParams minus secrets
   ssh            TEXT,                        -- JSON: tunnel config or NULL
   safety_level   TEXT NOT NULL DEFAULT 'dev', -- dev | staging | prod
-  color          TEXT,                        -- tag colour name or NULL (= level default)
+  color          TEXT,                        -- tag color name or NULL (= level default)
   options        TEXT NOT NULL DEFAULT '{}',  -- JSON: see §3.1
   notes          TEXT,
   secret_modes   TEXT NOT NULL DEFAULT '{}',  -- JSON: {"password":"keychain",...}
@@ -160,7 +160,7 @@ CREATE TABLE entry (
   id            INTEGER PRIMARY KEY,
   executed_at   TEXT NOT NULL,
   session_id    TEXT,                         -- not a FK (sessions live in the other file)
-  session_name  TEXT NOT NULL,                -- denormalised: survives session deletion
+  session_name  TEXT NOT NULL,                -- denormalized: survives session deletion
   driver_id     TEXT NOT NULL,
   database      TEXT, schema TEXT,
   sql           TEXT NOT NULL,
@@ -194,7 +194,7 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
   (`Settings::schema()`), so the file stays small and readable.
 - Implemented keys: `theme.mode` (`system` | `light` | `dark`), `ui.reduceMotion` (M0),
   `ui.zoom` (percent, 50–200), `grid.pageSize`, `grid.colorByType`, `grid.colors.dark` /
-  `grid.colors.light` (type family → colour, design-system §3.5), `editor.stopOnError`,
+  `grid.colors.light` (type family → color, design-system §3.5), `editor.stopOnError`,
   `history.retentionDays` (0 = keep forever), `history.skipProd`. The example below shows the planned set.
 - Schema-driven: each key has type, default, description, allowed values. The Settings UI and
   validation are generated from it; `Help → Open settings.json` opens the file in an OwlSql tab.
