@@ -23,6 +23,8 @@ Rectangle {
     property var history: savedState.history ?? []
     // Staged grid edits (specs/data-grid.md §5): Main asks before closing a tab that has some.
     readonly property int changeCount: tableBrowser.model.changeCount
+    // The grid the window's grid commands act on (decision 220).
+    readonly property var activeGrid: grid
     readonly property bool isProd: Sessions.info(sessionId).level === "prod"
     // A passing message from the grid (paste results), shown in the staged bar for a while.
     property string notice
@@ -52,6 +54,16 @@ Rectangle {
             previewDialog.show(tableBrowser.changeSql(), true);
         else
             tableBrowser.apply();
+    }
+
+    // Window commands (decision 220): Discard Changes, Preview Changes SQL, the grid's edits.
+    function discardChanges() {
+        tableBrowser.discardChanges();
+    }
+
+    function previewChanges() {
+        if (root.changeCount > 0)
+            previewDialog.show(tableBrowser.changeSql(), false);
     }
 
     // Rows again from the server (after the table's structure changed).
@@ -103,12 +115,6 @@ Rectangle {
         onQueryChanged: saveTimer.restart()
         // Paging, sorting or filtering with staged changes: apply, discard or stay.
         onChangesPending: pendingDialog.open()
-    }
-
-    Shortcut {
-        sequences: [StandardKey.Save]
-        enabled: root.visible && root.changeCount > 0
-        onActivated: root.requestApply()
     }
 
     Connections {

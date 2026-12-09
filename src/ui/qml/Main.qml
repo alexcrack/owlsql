@@ -20,6 +20,13 @@ ApplicationWindow {
     readonly property int tabCount: tabsModel.count
     property bool quitConfirmed: false // open transactions: the user agreed to roll them back
     property int currentTab: 0
+    // The current tab's content (object, query or structure tab; null for Welcome). Window
+    // commands act on it through requestApply(), discardChanges(), previewChanges(), activeGrid,
+    // changeCount (decision 220).
+    readonly property var currentTabItem: tabRepeater.count >= 0 ? (tabRepeater.itemAt(
+                                                                        currentTab) as Loader)
+                                                                   ?.item ?? null : null
+    readonly property var currentGrid: currentTabItem?.activeGrid ?? null
 
     width: UiState.value("window.width", 1280)
     height: UiState.value("window.height", 800)
@@ -117,6 +124,46 @@ ApplicationWindow {
         case "query.cancel":
             currentQueryTab()?.cancel();
             break;
+        case "palette.open":
+            palette.show(window);
+            break;
+        case "changes.apply":
+            if (tabsModel.get(currentTab)?.kind === "structure")
+                applyStructure(currentTabItem, tabsModel.get(currentTab).sessionId, tabsModel.get(
+                                   currentTab).path);
+            else
+                currentTabItem?.requestApply();
+            break;
+        case "changes.discard":
+            currentTabItem?.discardChanges();
+            break;
+        case "changes.preview":
+            currentTabItem?.previewChanges();
+            break;
+        case "grid.insertRow":
+            currentGrid?.insertRow();
+            break;
+        case "grid.duplicateRows":
+            currentGrid?.duplicateSelection();
+            break;
+        case "grid.deleteRows":
+            currentGrid?.deleteSelection();
+            break;
+        case "grid.setNull":
+            currentGrid?.setNullSelection();
+            break;
+        case "transaction.commit":
+            currentQueryTab()?.requestCommit();
+            break;
+        case "transaction.rollback":
+            currentQueryTab()?.rollback();
+            break;
+        case "transaction.toggleAutocommit":
+        {
+            const tab = currentQueryTab();
+            tab?.setAutocommit(!tab.autocommit);
+        }
+        break;
         }
     }
 
@@ -638,6 +685,63 @@ ApplicationWindow {
         command: "query.cancel"
         enabled: tabsModel.get(window.currentTab)?.kind === "query"
     }
+    CommandAction {
+        id: paletteAction
+
+        command: "palette.open"
+    }
+    // Ctrl+Shift+P opens the palette too, as in VS Code and JetBrains IDEs.
+    Shortcut {
+        sequences: ["Ctrl+Shift+P"]
+        onActivated: window.handleCommand("palette.open")
+    }
+    CommandAction {
+        id: structureAction
+
+        command: "object.structure"
+    }
+    CommandAction {
+        command: "changes.apply"
+        enabled: (window.currentTabItem?.changeCount ?? 0) > 0
+    }
+    CommandAction {
+        command: "changes.discard"
+        enabled: (window.currentTabItem?.changeCount ?? 0) > 0
+    }
+    CommandAction {
+        command: "changes.preview"
+        enabled: (window.currentTabItem?.changeCount ?? 0) > 0
+    }
+    // The grid's own keys (Ctrl+Insert, Delete…) stay with the grid: these have no window
+    // shortcut, only the palette and menus run them.
+    CommandAction {
+        command: "grid.insertRow"
+        enabled: (window.currentGrid?.editable ?? false) && window.currentGrid.model.canInsert
+    }
+    CommandAction {
+        command: "grid.duplicateRows"
+        enabled: (window.currentGrid?.editable ?? false) && window.currentGrid.model.canInsert
+    }
+    CommandAction {
+        command: "grid.deleteRows"
+        enabled: (window.currentGrid?.editable ?? false) && window.currentGrid.model.canDelete
+    }
+    CommandAction {
+        command: "grid.setNull"
+        enabled: window.currentGrid?.editable ?? false
+    }
+    CommandAction {
+        command: "transaction.commit"
+        enabled: window.currentTabItem?.txState === "open"
+    }
+    CommandAction {
+        command: "transaction.rollback"
+        enabled: ["open", "failed"].includes(window.currentTabItem?.txState ?? "")
+    }
+    CommandAction {
+        command: "transaction.toggleAutocommit"
+        enabled: window.currentTabItem?.txState === "idle"
+    }
 
     menuBar: MenuBar {
         Menu {
@@ -667,6 +771,11 @@ ApplicationWindow {
 
         Menu {
             title: qsTr("&View")
+
+            MenuItem {
+                action: paletteAction
+            }
+            MenuSeparator {}
 
             MenuItem {
                 action: toggleSidebarAction
@@ -916,6 +1025,10 @@ ApplicationWindow {
         border.width: 2
         border.color: Theme.color.danger
         Accessible.ignored: true
+    }
+
+    CommandPalette {
+        id: palette
     }
 
     AboutDialog {

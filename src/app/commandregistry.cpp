@@ -16,11 +16,12 @@ CommandRegistry *s_instance = nullptr;
 QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
 {
     const auto command = [](const char *id, const QString &title, const QString &category,
-                            const QKeySequence &shortcut = {}) {
+                            const QKeySequence &shortcut = {}, const QKeySequence &local = {}) {
         return Command{.id = QString::fromLatin1(id),
                        .title = title,
                        .category = category,
-                       .defaultShortcut = shortcut};
+                       .defaultShortcut = shortcut,
+                       .localShortcut = local};
     };
     const auto keys = [](const char *portableText) {
         return QKeySequence(QString::fromLatin1(portableText), QKeySequence::PortableText);
@@ -33,9 +34,14 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
     const QString tree = tr("Object Tree");
     const QString help = tr("Help");
     const QString query = tr("Query");
+    const QString changes = tr("Changes");
+    const QString grid = tr("Grid");
+    const QString transaction = tr("Transaction");
 
     return {
         command("app.quit", tr("Quit OwlSql"), app, QKeySequence(QKeySequence::Quit)),
+        // Ctrl+Shift+P opens it too (Main.qml), as in VS Code and JetBrains IDEs.
+        command("palette.open", tr("Command Palette"), app, keys("Ctrl+K")),
         command("view.toggleSidebar", tr("Toggle Sidebar"), view, keys("Ctrl+B")),
         command("view.toggleBottomPanel", tr("Toggle Bottom Panel"), view, keys("Ctrl+J")),
         command("view.toggleTheme", tr("Toggle Light/Dark Theme"), view, keys("Ctrl+Shift+T")),
@@ -61,6 +67,16 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("query.runAll", tr("Run All Statements"), query, keys("Ctrl+Shift+Return")),
         command("query.runSelection", tr("Run Selection"), query, keys("Shift+F9")),
         command("query.cancel", tr("Cancel Query"), query),
+        command("changes.apply", tr("Apply Changes"), changes, keys("Ctrl+S")),
+        command("changes.discard", tr("Discard Changes"), changes),
+        command("changes.preview", tr("Preview Changes SQL"), changes),
+        command("grid.insertRow", tr("Insert Row"), grid, {}, keys("Ctrl+Ins")),
+        command("grid.duplicateRows", tr("Duplicate Rows"), grid, {}, keys("Ctrl+D")),
+        command("grid.deleteRows", tr("Delete Rows"), grid, {}, keys("Ctrl+Del")),
+        command("grid.setNull", tr("Set NULL"), grid, {}, keys("Del")),
+        command("transaction.commit", tr("Commit"), transaction),
+        command("transaction.rollback", tr("Rollback"), transaction),
+        command("transaction.toggleAutocommit", tr("Toggle Auto-commit"), transaction),
         command("help.about", tr("About OwlSql"), help),
     };
 }
@@ -125,7 +141,24 @@ QString CommandRegistry::shortcut(const QString &id) const
 
 QString CommandRegistry::shortcutText(const QString &id) const
 {
-    return effectiveShortcut(id).toString(QKeySequence::NativeText);
+    QKeySequence sequence = effectiveShortcut(id);
+    if (const Command *command = find(id); sequence.isEmpty() && command)
+        sequence = command->localShortcut;
+    return sequence.toString(QKeySequence::NativeText);
+}
+
+void CommandRegistry::setEnabled(const QString &id, bool enabled)
+{
+    const bool changedNow = enabled ? m_disabled.remove(id) : !m_disabled.contains(id);
+    if (!enabled)
+        m_disabled.insert(id);
+    if (changedNow)
+        emit enabledChanged();
+}
+
+bool CommandRegistry::isEnabled(const QString &id) const
+{
+    return !m_disabled.contains(id);
 }
 
 QVariantMap CommandRegistry::titles() const

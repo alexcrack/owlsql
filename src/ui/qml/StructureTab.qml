@@ -47,6 +47,22 @@ Rectangle {
         }
     }
 
+    // Window commands (decision 220): Apply Changes goes through the window's check of the data
+    // tab (applyRequested), Discard and Preview act here.
+    function requestApply() {
+        if (structure.statements.length > 0 && !structure.applying)
+            root.applyRequested();
+    }
+
+    function discardChanges() {
+        if (!structure.applying)
+            structure.discard();
+    }
+
+    function previewChanges() {
+        previewPane.shown = true;
+    }
+
     // Side panels take half the tab (decision 217).
     readonly property int panelWidth: Math.max(300, Math.round(root.width / 2))
     // The table's columns as edited, for keys, indexes and foreign keys.

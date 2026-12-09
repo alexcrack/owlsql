@@ -366,6 +366,10 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
    Prefixes: > actions   @ objects   # history   ! snippets
 ```
 
+> **Implemented (decision 220):** actions — Ctrl+K or Ctrl+Shift+P; fuzzy matching on the title
+> (and the category), commands that can't run now hidden, recent picks first and when nothing is
+> typed, `>` lists every action. Objects and history follow.
+
 ---
 
 ## 9. Behavior notes

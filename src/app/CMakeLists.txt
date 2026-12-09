@@ -16,6 +16,8 @@ qt_add_qml_module(owlsql_app
         binaryvalue.h binaryvalue.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
+        fuzzymatch.h fuzzymatch.cpp
+        palettemodel.h palettemodel.cpp
         editorcontroller.h editorcontroller.cpp
         editorhighlighter.h editorhighlighter.cpp
         historymodel.h historymodel.cpp
