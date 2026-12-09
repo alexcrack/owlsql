@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<data grt_format="2.0">
+  <value _ptr_="0x55d0c3a1b0a0" type="list" content-type="object" content-struct-name="db.mgmt.Connection">
+    <value type="object" struct-name="db.mgmt.Connection" id="{6B8C2F3E-1A2B-4C5D-8E9F-000000000001}" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native</link>
+      <value type="string" key="hostIdentifier">Mysql@127.0.0.1:3306</value>
+      <value type="int" key="isDefault">1</value>
+      <value _ptr_="0x55d0c3a1b0b0" type="dict" key="modules"/>
+      <value _ptr_="0x55d0c3a1b0c0" type="dict" key="parameterValues">
+        <value type="string" key="SQL_MODE"></value>
+        <value type="string" key="hostName">127.0.0.1</value>
+        <value type="int" key="port">3306</value>
+        <value type="string" key="schema">shop</value>
+        <value type="string" key="sslCA">/etc/ssl/ca.pem</value>
+        <value type="int" key="useSSL">2</value>
+        <value type="string" key="userName">root</value>
+      </value>
+      <value type="string" key="name">Local instance 3306</value>
+      <link type="object" struct-name="GrtObject" key="owner">{00000000-0000-0000-0000-000000000000}</link>
+    </value>
+    <value type="object" struct-name="db.mgmt.Connection" id="{6B8C2F3E-1A2B-4C5D-8E9F-000000000002}" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native_sshtun</link>
+      <value type="string" key="hostIdentifier">Mysql@10.0.0.5:3306@bastion:22</value>
+      <value _ptr_="0x55d0c3a1b0d0" type="dict" key="parameterValues">
+        <value type="string" key="hostName">10.0.0.5</value>
+        <value type="int" key="port">3306</value>
+        <value type="string" key="sshHost">bastion:22</value>
+        <value type="string" key="userName">app</value>
+      </value>
+      <value type="string" key="name">Production/Orders DB</value>
+    </value>
+    <value type="object" struct-name="db.mgmt.Connection" id="{6B8C2F3E-1A2B-4C5D-8E9F-000000000003}" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native_socket</link>
+      <value _ptr_="0x55d0c3a1b0e0" type="dict" key="parameterValues">
+        <value type="string" key="socket">/var/run/mysqld/mysqld.sock</value>
+        <value type="string" key="userName">me</value>
+        <value type="int" key="useSSL">0</value>
+      </value>
+      <value type="string" key="name">Socket</value>
+    </value>
+  </value>
+</data>

@@ -2,6 +2,7 @@
 #include "sessionmanager.h"
 
 #include "appcontext.h"
+#include "importers/connectionimporter.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/driverregistry.h"
 #include "secretstore.h"
@@ -12,7 +13,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QRegularExpression>
 
 namespace owl::app {
 
@@ -459,49 +459,80 @@ void SessionManager::cancelTest()
 
 QVariantMap SessionManager::inspectImport(const QUrl &file)
 {
+    return inspectImportPath(file.isLocalFile() ? file.toLocalFile() : file.toString());
+}
+
+QVariantMap SessionManager::inspectImportPath(const QString &path)
+{
     m_pendingImport.reset();
-    const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return result(false, tr("Cannot read %1: %2").arg(path, f.errorString()));
     const QByteArray bytes = f.readAll();
-    const QString name = QFileInfo(path).fileName().toLower();
-    const QString text = QString::fromUtf8(bytes);
-
-    QString source;
-    ImportBundle bundle;
-    static const QRegularExpression pgpassLine(QStringLiteral("^[^#\\n]*(?::[^:\\n]*){4}$"),
-                                               QRegularExpression::MultilineOption);
-    if (name.endsWith(u".json") || text.trimmed().startsWith(u'{')) {
-        Result<ImportBundle> json = importSessionsJson(bytes);
-        if (!json)
-            return result(false, json.error().message);
-        bundle = *json;
-        source = QStringLiteral("json");
-    } else if (name.contains(u"pgpass")
-               || (!text.contains(u'[') && pgpassLine.match(text).hasMatch())) {
-        bundle = importPgpass(text);
-        source = QStringLiteral("pgpass");
-    } else if (name.endsWith(u".cnf") || name.endsWith(u".ini") || text.contains(u"[client")
-               || text.contains(u"[mysql]")) {
-        bundle = importMyCnf(text);
-        source = QStringLiteral("mycnf");
-    } else {
-        return result(false, tr("Not a sessions file, .pgpass or .my.cnf"));
-    }
+    const ConnectionImporter *importer = importerFor(path, bytes);
+    if (!importer)
+        return result(false,
+                      tr("Not a connections file OwlSql knows (OwlSql, HeidiSQL, pgAdmin 4, "
+                         "DBeaver, MySQL Workbench, .pgpass, .my.cnf)"));
+    Result<ImportBundle> read = importer->read(path, bytes);
+    if (!read)
+        return result(false, read.error().message);
+    ImportBundle bundle = std::move(*read);
+    const QString source = importer->id();
 
     int conflicts = 0;
     for (const ImportedSession &s : std::as_const(bundle.sessions)) {
-        if (!s.info.id.isEmpty() && m_store && m_store->session(s.info.id))
+        if (m_store && !existingSessionFor(*m_store, s.info).isEmpty())
             ++conflicts;
     }
     QVariantMap out = result(true);
     out.insert(QStringLiteral("source"), source);
+    out.insert(QStringLiteral("sourceName"), importer->name());
     out.insert(QStringLiteral("sessions"), static_cast<int>(bundle.sessions.size()));
     out.insert(QStringLiteral("conflicts"), conflicts);
     out.insert(QStringLiteral("warnings"), bundle.warnings);
     m_pendingImport = std::move(bundle);
     return out;
+}
+
+QVariantList SessionManager::importCandidates() const
+{
+    QVariantList out;
+    for (const ImportCandidate &c : owl::app::importCandidates()) {
+        out.append(QVariantMap{{QStringLiteral("id"), c.importer->id()},
+                               {QStringLiteral("name"), c.importer->name()},
+                               {QStringLiteral("path"), c.path},
+                               {QStringLiteral("hint"), c.importer->fileHint()}});
+    }
+    return out;
+}
+
+QVariantList SessionManager::importFormats() const
+{
+    QVariantList out;
+    for (const ConnectionImporter *importer : connectionImporters()) {
+        out.append(QVariantMap{{QStringLiteral("id"), importer->id()},
+                               {QStringLiteral("name"), importer->name()},
+                               {QStringLiteral("hint"), importer->fileHint()}});
+    }
+    return out;
+}
+
+QStringList SessionManager::importFilters() const
+{
+    QStringList all;
+    QStringList filters;
+    for (const ConnectionImporter *importer : connectionImporters()) {
+        const QStringList patterns = importer->filePatterns();
+        filters << QStringLiteral("%1 (%2)").arg(importer->name(), patterns.join(u' '));
+        for (const QString &p : patterns) {
+            if (!all.contains(p))
+                all << p;
+        }
+    }
+    filters.prepend(tr("All supported (%1)").arg(all.join(u' ')));
+    filters << tr("All files (*)");
+    return filters;
 }
 
 QVariantMap SessionManager::applyImport(const QString &policy)

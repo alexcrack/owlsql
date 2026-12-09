@@ -50,9 +50,15 @@ ImportBundle importMyCnf(const QString &text);
 
 enum class ConflictPolicy : quint8 { KeepBoth, Replace, Skip };
 
-// Writes the bundle's folders and sessions (merging by id) and stores provided passwords in
-// `secrets` (password mode "keychain"; "ask" when there is no keychain). Returns the sessions
-// written.
+// The stored session `imported` would duplicate: the same id, or (imports without ids: other
+// tools' files) the same name, driver and connection — what importing the same file again
+// finds. "" if none.
+QString existingSessionFor(const SessionStore &store, const SessionInfo &imported);
+
+// Writes the bundle's folders and sessions and stores provided passwords in `secrets` (password
+// mode "keychain"; "ask" when there is no keychain). Sessions that exist (existingSessionFor())
+// follow `policy`; folders are merged by id, then by name under the same parent. Returns the
+// sessions written.
 Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets,
                                        const ImportBundle &bundle,
                                        ConflictPolicy policy = ConflictPolicy::KeepBoth);

@@ -153,7 +153,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] SSH tunnels.
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [ ] Snippets, find text across database.
-- [ ] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench).
+- [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 
 ## M4 — Object editors → 1.0
 - [ ] Views / matviews, functions / procedures / triggers, users / roles / grants,

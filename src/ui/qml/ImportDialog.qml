@@ -8,34 +8,40 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// Import sessions (decision 170): an OwlSql sessions file, ~/.pgpass or ~/.my.cnf. Shows what
-// the file holds, asks what to do with sessions that already exist, then imports.
+// Import connections (decisions 170, 222): from another tool's file found on this computer
+// (DBeaver, MySQL Workbench, ~/.pgpass…) or a chosen file in any supported format (OwlSql,
+// HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench, .pgpass, .my.cnf). Shows what the file holds,
+// asks what to do with sessions that already exist, then imports.
 Dialog {
     id: root
 
     property var preview: ({})
+    property var candidates: []
+    readonly property bool choosing: root.preview.ok === undefined
 
     signal imported(int count)
 
     function start() {
-        preview = {};
-        fileDialog.open();
+        root.preview = {};
+        root.candidates = Sessions.importCandidates();
+        root.open();
+    }
+
+    function inspect(path: string) {
+        root.preview = Sessions.inspectImportPath(path);
+        root.open();
     }
 
     title: qsTr("Import connections")
     modal: true
-    width: 480
+    width: 520
 
     FileDialog {
         id: fileDialog
 
-        title: qsTr("Choose a sessions file, .pgpass or .my.cnf")
-        nameFilters: [qsTr("All supported (*.json *.pgpass pgpass.conf *.cnf *.ini)"), qsTr(
-                "All files (*)")]
-        onAccepted: {
-            root.preview = Sessions.inspectImport(selectedFile);
-            root.open();
-        }
+        title: qsTr("Choose a connections file")
+        nameFilters: Sessions.importFilters()
+        onAccepted: root.inspect(Sessions.localPath(selectedFile))
     }
 
     ColumnLayout {
@@ -43,6 +49,83 @@ Dialog {
         anchors.right: parent.right
         spacing: Theme.space.m
 
+        // Step 1: a file found here, or one to choose.
+        Label {
+            Layout.fillWidth: true
+            visible: root.choosing && root.candidates.length > 0
+            text: qsTr("Connections found on this computer:")
+            wrapMode: Text.Wrap
+        }
+
+        Repeater {
+            model: root.choosing ? root.candidates : []
+
+            delegate: RowLayout {
+                id: candidate
+
+                required property var modelData
+
+                objectName: "importCandidate"
+                Layout.fillWidth: true
+                spacing: Theme.space.s
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+
+                    Label {
+                        text: candidate.modelData.name
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: candidate.modelData.path
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textMuted
+                        elide: Text.ElideMiddle
+                    }
+                }
+
+                Button {
+                    text: qsTr("Import…")
+                    onClicked: root.inspect(candidate.modelData.path)
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: root.choosing
+            text: qsTr("Or choose a file:")
+            wrapMode: Text.Wrap
+        }
+
+        Repeater {
+            model: root.choosing ? Sessions.importFormats() : []
+
+            delegate: Label {
+                required property var modelData
+
+                Layout.fillWidth: true
+                text: "• <b>" + modelData.name + "</b> — " + modelData.hint
+                textFormat: Text.StyledText
+                font: Theme.font.uiSmall
+                color: Theme.color.textSecondary
+                wrapMode: Text.Wrap
+            }
+        }
+
+        Button {
+            visible: root.choosing
+            text: qsTr("Choose a file…")
+            onClicked: {
+                root.close();
+                fileDialog.open();
+            }
+        }
+
+        // Step 2: what the file holds.
         Label {
             Layout.fillWidth: true
             visible: root.preview.ok === false
@@ -54,7 +137,8 @@ Dialog {
         Label {
             Layout.fillWidth: true
             visible: root.preview.ok === true
-            text: qsTr("%n session(s) found.", "", root.preview.sessions ?? 0)
+            text: qsTr("%1: %n session(s) found.", "", root.preview.sessions ?? 0).arg(root.preview.sourceName
+                                                                                       ?? "")
             wrapMode: Text.Wrap
         }
 
@@ -109,6 +193,7 @@ Dialog {
         }
 
         Button {
+            visible: !root.choosing
             text: qsTr("Import")
             variant: "primary"
             enabled: root.preview.ok === true && (root.preview.sessions ?? 0) > 0

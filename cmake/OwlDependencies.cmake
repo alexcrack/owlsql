@@ -13,6 +13,9 @@ find_package(unofficial-libmariadb CONFIG REQUIRED)
 find_package(SQLite3 3.35 REQUIRED)
 # Result<T> (decision 078); header-only.
 find_package(tl-expected CONFIG REQUIRED)
+# libcrypto: decrypting DBeaver's credentials file on import (decision 222). Already in the tree
+# through libpq; declared in vcpkg.json too.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # --- Qt-based libraries: pinned source tags, built against our Qt --------------------------------
 include(OwlExternal)

@@ -281,16 +281,40 @@ ImportBundle importMyCnf(const QString &text)
     return bundle;
 }
 
+QString existingSessionFor(const SessionStore &store, const SessionInfo &imported)
+{
+    if (!imported.id.isEmpty())
+        return store.session(imported.id) ? imported.id : QString();
+    const ConnectionParams &a = imported.params;
+    for (const SessionInfo &s : store.sessions()) {
+        const ConnectionParams &b = s.params;
+        if (s.name == imported.name && s.driverId == imported.driverId && a.host == b.host
+            && a.port == b.port && a.socketPath == b.socketPath && a.database == b.database
+            && a.user == b.user)
+            return s.id;
+    }
+    return {};
+}
+
 Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets,
                                        const ImportBundle &bundle, ConflictPolicy policy)
 {
     QHash<QString, QString> folderIds; // imported id → stored id
+    const QList<FolderInfo> existing = store.folders();
     for (const FolderInfo &f : bundle.folders) {
         if (!f.id.isEmpty() && store.folder(f.id)) {
             folderIds.insert(f.id, f.id); // already there: reuse
             continue;
         }
         const QString parent = folderIds.value(f.parentId);
+        // Importing the same file again: its folders are there by name.
+        const auto same = std::ranges::find_if(existing, [&](const FolderInfo &e) {
+            return e.name == f.name && e.parentId == parent;
+        });
+        if (same != existing.cend()) {
+            folderIds.insert(f.id, same->id);
+            continue;
+        }
         Result<FolderInfo> added = store.addFolder(f.name, parent);
         if (!added)
             return fail(added.error());
@@ -302,11 +326,10 @@ Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets
     for (const ImportedSession &imported : bundle.sessions) {
         SessionInfo s = imported.info;
         s.folderId = folderIds.value(s.folderId);
-        if (!s.id.isEmpty() && store.session(s.id)) {
+        if (const QString same = existingSessionFor(store, s); !same.isEmpty()) {
             if (policy == ConflictPolicy::Skip)
                 continue;
-            if (policy == ConflictPolicy::KeepBoth)
-                s.id.clear();
+            s.id = policy == ConflictPolicy::Replace ? same : QString();
         }
         if (!imported.password.isEmpty())
             s.secretModes.insert(secret::Password,
