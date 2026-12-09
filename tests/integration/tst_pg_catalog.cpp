@@ -281,6 +281,50 @@ private slots:
         QCOMPARE(names(*cat().children(matview)), (QStringList{u"columns"_s, u"indexes"_s}));
     }
 
+    // Finding objects by name for the command palette (decision 221): tables, views and
+    // materialized views, best first, with the tree's paths (OIDs included); partitions and
+    // system schemas left out; LIKE's wildcards taken literally.
+    void search()
+    {
+        const auto inFixture = [this](const QString &typed) {
+            const Result<QList<FoundObject>> found = cat().search(typed, 50);
+            QStringList out;
+            if (!found)
+                return QStringList{found.error().toString()};
+            for (const FoundObject &f : *found) {
+                if (f.path.find(kind::Schema) == u"owl_cat")
+                    out << f.path.last().kind + u':' + f.path.last().name;
+            }
+            return out;
+        };
+        QCOMPARE(inFixture(u"ord"_s),
+                 (QStringList{u"table:orders"_s, u"matview:order_totals"_s, u"view:big_orders"_s}));
+        QCOMPARE(inFixture(u"OTOT"_s),
+                 QStringList{u"matview:order_totals"_s}); // in order, any case
+        QCOMPARE(inFixture(u"events"_s), QStringList{u"table:events"_s}); // not events_2024
+        QCOMPARE(inFixture(u"big_o"_s), QStringList{u"view:big_orders"_s});
+        QCOMPARE(inFixture(u"b%o"_s), QStringList{}); // % is a character, not a wildcard
+
+        const Result<QList<FoundObject>> system = cat().search(u"pg_class"_s, 50);
+        QVERIFY(system);
+        QVERIFY(system->isEmpty());
+        QCOMPARE(cat().search(u"customer"_s, 0)->size(), 0);
+
+        const Result<QList<FoundObject>> found = cat().search(u"orders"_s, 50);
+        QVERIFY(found);
+        const auto it = std::ranges::find_if(*found, [](const FoundObject &f) {
+            return f.path.find(kind::Schema) == u"owl_cat" && f.path.last().name == u"orders";
+        });
+        QVERIFY(it != found->cend());
+        const ObjectPath tree = nodePath(group::Tables, u"orders"_s);
+        QCOMPARE(it->path.last(), tree.last()); // same OID as the tree's node
+        QCOMPARE(it->path.parts.at(2), tree.parts.at(2));
+        QVERIFY(!it->path.parts.at(0).oid.isEmpty()); // database and schema carry OIDs too
+        QVERIFY(!it->path.parts.at(1).oid.isEmpty());
+        QCOMPARE(it->icon, iconFor(kind::Table));
+        QVERIFY(cat().table(it->path));
+    }
+
     // Types and index methods to pick from (decision 217): built-in types first, the database's
     // own (qualified outside the search path) after; no arrays or table row types.
     void editChoices()

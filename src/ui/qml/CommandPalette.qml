@@ -7,13 +7,76 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// The command palette (Ctrl+K / Ctrl+Shift+P; design-system.md §8.6, decision 220): type to find
-// an action that can run now, Up / Down to choose, Enter to run it, Esc to close. With nothing
-// typed it lists the recent picks; ">" lists every action. Focus goes back where it was.
+// The command palette (Ctrl+K / Ctrl+Shift+P; design-system.md §8.6, decisions 220, 221): type to
+// find an action that can run now or a table / view of a connected session; ">" actions only,
+// "@" objects only, "#" the query history. Up / Down to choose, Enter to run or open,
+// Shift+Enter for an object's structure, Esc to close. With nothing typed: the recent picks and
+// the last statements. Focus goes back where it was.
 Popup {
     id: root
 
+    component PaletteRow: ItemDelegate {
+        id: row
+
+        required property int index
+        required property string kind
+        required property string key
+        required property string title
+        required property string detail
+        required property string shortcut
+        required property string iconName
+        required property var matches
+
+        width: ListView.view.width
+        height: Theme.size.row + Theme.space.xs
+        focusPolicy: Qt.NoFocus
+        highlighted: ListView.isCurrentItem
+        onClicked: root.run(row.index, false)
+
+        contentItem: RowLayout {
+            spacing: Theme.space.s
+
+            OwlIcon {
+                name: row.iconName
+                size: Theme.size.iconSmall
+                color: row.kind === "object" ? Theme.color[Theme.objectColorKey(row.iconName)]
+                                               ?? Theme.color.textSecondary :
+                                               Theme.color.textSecondary
+            }
+
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.StyledText
+                text: root.emphasized(row.title, row.matches)
+                font: row.kind === "history" ? Theme.font.code : Theme.font.ui
+                elide: Text.ElideRight
+            }
+
+            Label {
+                Layout.maximumWidth: row.width * 0.4
+                visible: row.detail !== ""
+                text: row.detail
+                font: Theme.font.uiSmall
+                color: Theme.color.textMuted
+                elide: Text.ElideMiddle
+            }
+
+            KeyChip {
+                text: row.shortcut
+            }
+        }
+    }
+
     property Item returnFocus: null
+    // The selection is kept by key while results arrive for the same text (sessions answer one
+    // by one); new text selects the best match.
+    property string keptKey
+    property string resetQuery
+
+    // A table or view chosen: its data tab (structure: its structure tab).
+    signal openObject(string sessionId, var path, string name, string icon, bool structure)
+    // A statement from the history chosen: a new query tab with it.
+    signal openQuery(string sessionId, string sql)
 
     // Opens over `window`, giving the focus back to its current item when closed.
     function show(window: var) {
@@ -22,12 +85,12 @@ Popup {
         root.open();
     }
 
-    function run(row: int) {
+    function run(row: int, alternate: bool) {
         if (row < 0 || row >= palette.count)
             return;
         root.close();
         // After the focus is back: a command may move it (Filter Objects, New Query).
-        Qt.callLater(() => palette.activate(row));
+        Qt.callLater(() => palette.activate(row, alternate));
     }
 
     // The title with the matched characters emphasized (StyledText).
@@ -65,7 +128,17 @@ Popup {
         query: field.text
         Component.onCompleted: palette.recent = UiState.value("palette.recent", [])
         onRecentChanged: UiState.setValue("palette.recent", palette.recent)
-        onModelReset: list.currentIndex = palette.count > 0 ? 0 : -1
+        onModelAboutToBeReset: root.keptKey = palette.query === root.resetQuery ? ((
+                                                                                       list.currentItem as PaletteRow)
+                                                                                   ?.key ?? "") : ""
+        onModelReset: {
+            root.resetQuery = palette.query;
+            const kept = root.keptKey === "" ? -1 : palette.rowOf(root.keptKey);
+            list.currentIndex = kept >= 0 ? kept : palette.count > 0 ? 0 : -1;
+        }
+        onObjectChosen: (sessionId, path, name, icon, structure) => root.openObject(sessionId, path, name,
+                                                                                    icon, structure)
+        onHistoryChosen: (sessionId, sql) => root.openQuery(sessionId, sql)
     }
 
     contentItem: ColumnLayout {
@@ -77,15 +150,19 @@ Popup {
             objectName: "paletteField"
             Layout.fillWidth: true
             Layout.margins: Theme.space.s
-            placeholderText: qsTr("Type a command… (> actions)")
+            placeholderText: qsTr("Find an action, a table, a past query…")
             Accessible.name: qsTr("Command palette")
-            onAccepted: root.run(list.currentIndex)
+            onAccepted: root.run(list.currentIndex, false)
             Keys.onDownPressed: list.currentIndex = Math.min(list.currentIndex + 1, palette.count
                                                              - 1)
             Keys.onUpPressed: list.currentIndex = Math.max(list.currentIndex - 1, 0)
             Keys.onPressed: event => {
                 const page = Math.max(1, Math.floor(list.height / Theme.size.row) - 1);
-                if (event.key === Qt.Key_PageDown) {
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers
+                                                                                    & Qt.ShiftModifier)) {
+                    root.run(list.currentIndex, true);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
                     list.currentIndex = Math.min(list.currentIndex + page, palette.count - 1);
                     event.accepted = true;
                 } else if (event.key === Qt.Key_PageUp) {
@@ -130,50 +207,7 @@ Popup {
                 color: Theme.color.textMuted
             }
 
-            delegate: ItemDelegate {
-                id: row
-
-                required property int index
-                required property string title
-                required property string detail
-                required property string shortcut
-                required property string iconName
-                required property var matches
-
-                width: ListView.view.width
-                height: Theme.size.row + Theme.space.xs
-                focusPolicy: Qt.NoFocus
-                highlighted: ListView.isCurrentItem
-                onClicked: root.run(row.index)
-
-                contentItem: RowLayout {
-                    spacing: Theme.space.s
-
-                    OwlIcon {
-                        name: row.iconName
-                        size: Theme.size.iconSmall
-                        color: Theme.color.textSecondary
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        textFormat: Text.StyledText
-                        text: root.emphasized(row.title, row.matches)
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        visible: row.detail !== ""
-                        text: row.detail
-                        font: Theme.font.uiSmall
-                        color: Theme.color.textMuted
-                    }
-
-                    KeyChip {
-                        text: row.shortcut
-                    }
-                }
-            }
+            delegate: PaletteRow {}
         }
 
         Label {
@@ -184,8 +218,7 @@ Popup {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             color: Theme.color.textMuted
-            text: field.text.trim() === "" ? qsTr("Type to find an action, or > to list them all.") :
-                                             qsTr("No matching actions")
+            text: palette.emptyText
         }
 
         Rectangle {
@@ -203,7 +236,13 @@ Popup {
             Label {
                 font: Theme.font.uiSmall
                 color: Theme.color.textMuted
-                text: qsTr("↑↓ choose · Enter run · Esc close")
+                readonly property string kind: (list.currentItem as PaletteRow)?.kind ?? ""
+
+                text: kind === "object" ? qsTr(
+                                              "↑↓ choose · Enter open · Shift+Enter structure · Esc close") :
+                                          kind === "history" ? qsTr(
+                                                                   "↑↓ choose · Enter open in a new query · Esc close") :
+                                                               qsTr("↑↓ choose · Enter run · Esc close")
             }
 
             Item {
@@ -213,7 +252,7 @@ Popup {
             Label {
                 font: Theme.font.uiSmall
                 color: Theme.color.textMuted
-                text: qsTr("> actions")
+                text: qsTr("> actions   @ objects   # history")
             }
         }
     }

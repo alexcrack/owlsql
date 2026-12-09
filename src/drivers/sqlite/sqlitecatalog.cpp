@@ -113,6 +113,44 @@ ValueKind kindForDeclaredType(const QString &declared)
     return ValueKind::Decimal; // NUMERIC affinity
 }
 
+// Tables and views of every attached database, not sqlite_* ones (decision 221): each database
+// answers its best `limit`, and the lists are merged.
+Result<QList<FoundObject>> SqliteCatalog::search(const QString &typed, int limit)
+{
+    auto dbs = query(m_conn, QStringLiteral("PRAGMA database_list"));
+    if (!dbs)
+        return fail(dbs.error());
+    const catalog::SearchPatterns patterns = catalog::searchPatterns(typed);
+    QList<FoundObject> out;
+    for (const catalog::Row &db : *dbs) {
+        const QString database = text(db.at(1));
+        auto rows = query(
+            m_conn,
+            QStringLiteral("SELECT name, type FROM %1.sqlite_schema "
+                           "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite!_%' "
+                           "ESCAPE '!' AND lower(name) LIKE ? ESCAPE '!' "
+                           "ORDER BY lower(name) LIKE ? ESCAPE '!' DESC, "
+                           "lower(name) LIKE ? ESCAPE '!' DESC, length(name), name LIMIT %2")
+                .arg(ident(database))
+                .arg(qMax(0, limit)),
+            {Value::text(patterns.subsequence), Value::text(patterns.prefix),
+             Value::text(patterns.contains)});
+        if (!rows)
+            return fail(rows.error());
+        for (const catalog::Row &r : *rows) {
+            const QLatin1StringView k = text(r.at(1)) == u"view" ? kind::View : kind::Table;
+            const ObjectPath path
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = database, .oid = {}})
+                      .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                      .child({.kind = k, .name = text(r.at(0)), .oid = {}});
+            out.append({.path = path, .icon = iconFor(k)});
+        }
+    }
+    catalog::rankFound(out, typed, limit);
+    return out;
+}
+
 Result<QList<ObjectNode>> SqliteCatalog::children(const ObjectPath &path)
 {
     QList<ObjectNode> out;

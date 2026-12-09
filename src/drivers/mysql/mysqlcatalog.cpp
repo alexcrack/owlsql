@@ -186,6 +186,42 @@ bool MySqlCatalog::isMariaDb() const
     return m_conn.serverInfo().product == u"MariaDB";
 }
 
+// Tables and views of every database but the system ones (decision 221). Names are lowercased
+// for the comparison: information_schema's collation depends on lower_case_table_names.
+Result<QList<FoundObject>> MySqlCatalog::search(const QString &typed, int limit)
+{
+    const catalog::SearchPatterns patterns = catalog::searchPatterns(typed);
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE = 'VIEW' FROM information_schema.TABLES "
+            "WHERE TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW') "
+            "AND TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', "
+            "'sys') "
+            "AND LOWER(TABLE_NAME) LIKE ? ESCAPE '!' "
+            "ORDER BY LOWER(TABLE_NAME) LIKE ? ESCAPE '!' DESC, "
+            "LOWER(TABLE_NAME) LIKE ? ESCAPE '!' DESC, CHAR_LENGTH(TABLE_NAME), TABLE_NAME, "
+            "TABLE_SCHEMA "
+            "LIMIT %1")
+            .arg(qMax(0, limit)),
+        {Value::text(patterns.subsequence), Value::text(patterns.prefix),
+         Value::text(patterns.contains)});
+    if (!rows)
+        return fail(rows.error());
+    QList<FoundObject> out;
+    out.reserve(rows->size());
+    for (const Row &r : *rows) {
+        const QLatin1StringView k = integer(r.at(2)) == 1 ? kind::View : kind::Table;
+        const ObjectPath path
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(0)), .oid = {}})
+                  .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                  .child({.kind = k, .name = text(r.at(1)), .oid = {}});
+        out.append({.path = path, .icon = iconFor(k)});
+    }
+    return out;
+}
+
 Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
 {
     QList<ObjectNode> out;

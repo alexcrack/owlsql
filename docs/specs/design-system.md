@@ -366,9 +366,13 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
    Prefixes: > actions   @ objects   # history   ! snippets
 ```
 
-> **Implemented (decision 220):** actions — Ctrl+K or Ctrl+Shift+P; fuzzy matching on the title
-> (and the category), commands that can't run now hidden, recent picks first and when nothing is
-> typed, `>` lists every action. Objects and history follow.
+> **Implemented (decisions 220, 221):** Ctrl+K or Ctrl+Shift+P. Actions: fuzzy matching on the
+> title (and the category), commands that can't run now hidden, `>` lists every action. Objects
+> (`@`): tables and views of every connected session, Enter opens the data, Shift+Enter the
+> structure. History (`#`): full-text search of the statements run, Enter opens one in a new query
+> tab. Plain text searches actions and objects, the better-matching section first. With nothing
+> typed: the recent picks (actions and objects), then the last five statements. Snippets (`!`)
+> come with snippets.
 
 ---
 

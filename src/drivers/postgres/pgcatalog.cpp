@@ -473,6 +473,48 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
     return out;
 }
 
+// Tables (partitions are found through their parent), views and materialized views of the
+// connection's database, outside pg_catalog / information_schema / TOAST / temp schemas; paths
+// carry OIDs as the tree's do (decision 221).
+Result<QList<FoundObject>> PgCatalog::search(const QString &typed, int limit)
+{
+    const catalog::SearchPatterns patterns = catalog::searchPatterns(typed);
+    auto rows = query(
+        m_conn,
+        QStringLiteral("SELECT c.relname, c.oid, c.relkind, n.nspname, n.oid, d.datname, d.oid "
+                       "FROM pg_catalog.pg_class c "
+                       "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                       "JOIN pg_catalog.pg_database d ON d.datname = current_database() "
+                       "WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition "
+                       "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                       "AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' "
+                       "AND lower(c.relname) LIKE $1 ESCAPE '!' "
+                       "ORDER BY lower(c.relname) LIKE $2 ESCAPE '!' DESC, "
+                       "lower(c.relname) LIKE $3 ESCAPE '!' DESC, length(c.relname), c.relname "
+                       "LIMIT %1")
+            .arg(qMax(0, limit)),
+        {Value::text(patterns.subsequence), Value::text(patterns.prefix),
+         Value::text(patterns.contains)});
+    if (!rows)
+        return fail(rows.error());
+    QList<FoundObject> out;
+    out.reserve(rows->size());
+    for (const Row &r : *rows) {
+        const QString relkind = text(r.at(2));
+        const QLatin1StringView k = relkind == u"v" ? kind::View
+            : relkind == u"m"                       ? kind::MaterializedView
+                                                    : kind::Table;
+        const ObjectPath path
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(5)), .oid = text(r.at(6))})
+                  .child({.kind = kind::Schema, .name = text(r.at(3)), .oid = text(r.at(4))})
+                  .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                  .child({.kind = k, .name = text(r.at(0)), .oid = text(r.at(1))});
+        out.append({.path = path, .icon = iconFor(k)});
+    }
+    return out;
+}
+
 Result<QString> PgCatalog::relationOid(const ObjectPath &path)
 {
     for (qsizetype i = path.parts.size() - 1; i >= 0; --i) {

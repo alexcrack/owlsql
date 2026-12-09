@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "owl/core/catalogsupport.h"
 
+#include <algorithm>
+
+using namespace Qt::StringLiterals;
+
 namespace owl::catalog {
 
 Result<QList<Row>> query(IConnection &connection, const QString &sql, QList<Value> params)
@@ -81,6 +85,58 @@ bool boolean(const Value &v)
 QStringList list(const Value &v, QChar separator)
 {
     return text(v).split(separator, Qt::SkipEmptyParts);
+}
+
+SearchPatterns searchPatterns(QStringView text)
+{
+    QString plain;
+    QString subsequence = u"%"_s;
+    for (const QChar c : text) {
+        if (c.isSpace())
+            continue;
+        const QChar lower = c.toLower();
+        const QString escaped = lower == u'%' || lower == u'_' || lower == u'!'
+            ? QString(u'!') + lower
+            : QString(lower);
+        plain += escaped;
+        subsequence += escaped + u'%';
+    }
+    return {.subsequence = subsequence, .prefix = plain + u'%', .contains = u'%' + plain + u'%'};
+}
+
+void rankFound(QList<FoundObject> &found, QStringView text, int limit)
+{
+    QString needle;
+    for (const QChar c : text) {
+        if (!c.isSpace())
+            needle += c.toLower();
+    }
+    const auto rank = [&needle](const FoundObject &f) {
+        const QString name = f.path.isRoot() ? QString() : f.path.last().name.toLower();
+        return name.startsWith(needle) ? 0 : name.contains(needle) ? 1 : 2;
+    };
+    std::ranges::stable_sort(found, [&rank](const FoundObject &a, const FoundObject &b) {
+        const int ra = rank(a);
+        const int rb = rank(b);
+        if (ra != rb)
+            return ra < rb;
+        const QString &na = a.path.last().name;
+        const QString &nb = b.path.last().name;
+        if (na.size() != nb.size())
+            return na.size() < nb.size();
+        return na < nb;
+    });
+    if (limit >= 0 && found.size() > limit)
+        found.resize(limit);
+}
+
+QLatin1StringView groupOf(QLatin1StringView kind)
+{
+    if (kind == kind::View)
+        return group::Views;
+    if (kind == kind::MaterializedView)
+        return group::MaterializedViews;
+    return group::Tables;
 }
 
 } // namespace owl::catalog

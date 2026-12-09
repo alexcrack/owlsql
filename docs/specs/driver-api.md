@@ -286,6 +286,7 @@ public:
     virtual Result<RoutineDef> routine(const ObjectPath&) = 0;
     virtual Result<QString>    ddl(const ObjectPath&) = 0;   // "CREATE ..." text for the DDL tab
     virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods (coreApi 14)
+    virtual Result<QList<FoundObject>> search(const QString& text, int limit); // by name (coreApi 15)
     virtual Result<QList<ObjectNode>> search(const SearchQuery&) = 0;   // command palette / find
     // ... roles, sequences, types, extensions, triggers, indexes as the editors need them
 };
@@ -394,6 +395,16 @@ public:
 > types and index methods a structure editor offers for the schema (or database) at `path`
 > (`EditChoices{types, indexMethods}`; empty by default). PostgreSQL reads `pg_type` and `pg_am`;
 > MySQL and SQLite return built-in lists.
+>
+> **`coreApiVersion` 15 (M3, decision 221):** `ICatalog::search(text, limit)` finds tables, views
+> and materialized views whose name has the typed characters in order (case ignored, spaces
+> dropped), outside system schemas / databases, for the command palette. Results
+> (`FoundObject{path, icon}`) carry the same paths `children()` hands out, OIDs included, so they
+> open like tree nodes; best first: names starting with the text, then containing it, then
+> shorter. The filter is a LIKE pattern on the lowercased name (`catalog::searchPatterns()`,
+> `ESCAPE '!'`); `catalog::rankFound()` orders results gathered from several queries. PostgreSQL
+> searches the connection's database; MySQL every database; SQLite every attached database. None
+> by default.
 
 ---
 

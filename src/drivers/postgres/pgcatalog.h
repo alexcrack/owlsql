@@ -33,6 +33,7 @@ public:
     Result<QString> ddl(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
+    Result<QList<FoundObject>> search(const QString &typed, int limit) override;
 
     // Forgets per-connection facts (the current database); called when the connection reopens.
     void reset()

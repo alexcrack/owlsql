@@ -211,6 +211,15 @@ struct EditChoices
     bool operator==(const EditChoices &) const = default;
 };
 
+// An object found by name (ICatalog::search(), decision 221).
+struct FoundObject
+{
+    ObjectPath path; // as children() hands it out: the object opens like its tree node
+    QString icon; // Tabler icon name, as its tree node has
+
+    bool operator==(const FoundObject &) const = default;
+};
+
 // Introspection of one connection. Blocking, used on that connection's worker thread only,
 // like IConnection (CatalogCache runs it there). Paths come from children() — callers do not
 // build them by hand, except the root.
@@ -240,7 +249,18 @@ public:
         (void)path;
         return EditChoices{};
     }
-    // View, routine and search APIs join with the editors (M4) and the command palette (M3).
+    // Tables, views and materialized views whose name has `text`'s characters in order, case
+    // ignored (spaces in `text` don't count), outside system schemas / databases: at most
+    // `limit`, names starting with `text` first, then names containing it, then shorter ones
+    // (decision 221; catalog::searchPatterns() and rankFound() help). For the command palette;
+    // PostgreSQL searches the connection's own database. None by default.
+    virtual Result<QList<FoundObject>> search(const QString &text, int limit)
+    {
+        (void)text;
+        (void)limit;
+        return QList<FoundObject>{};
+    }
+    // View and routine APIs join with the editors (M4).
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

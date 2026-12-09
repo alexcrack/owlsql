@@ -17,6 +17,7 @@ qt_add_qml_module(owlsql_app
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
         fuzzymatch.h fuzzymatch.cpp
+        objectsearch.h objectsearch.cpp
         palettemodel.h palettemodel.cpp
         editorcontroller.h editorcontroller.cpp
         editorhighlighter.h editorhighlighter.cpp

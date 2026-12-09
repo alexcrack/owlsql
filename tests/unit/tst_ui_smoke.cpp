@@ -629,6 +629,40 @@ private slots:
             QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
         }
 
+        // Objects (decision 221): "@custo" finds the session's customer table; Enter opens its
+        // data, Shift+Enter its structure.
+        {
+            const int tabs = window->property("tabCount").toInt();
+            const int dataTab = window->property("currentTab").toInt();
+            const auto palettePick = [&](const QString &typed) {
+                QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+                QTRY_VERIFY(findItem(window->contentItem(), u"paletteField"_s));
+                QQuickItem *paletteField = findItem(window->contentItem(), u"paletteField"_s);
+                QQuickItem *paletteList = findItem(window->contentItem(), u"paletteList"_s);
+                QTRY_VERIFY(paletteField->hasActiveFocus());
+                for (const QChar c : typed)
+                    QTest::keyClick(window, c.toLatin1());
+                QTRY_VERIFY(paletteList->property("count").toInt() >= 1);
+            };
+            palettePick(u"@custo"_s);
+            QTest::qWait(150);
+            saveShot(window, u"command-palette-objects-"_s + theme);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+            palettePick(u"@custo"_s);
+            QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+            QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 2);
+            QTRY_VERIFY(findItem(window->contentItem(), u"structureTab"_s));
+            auto *commands = owl::app::CommandRegistry::instance();
+            commands->trigger(u"workspace.closeTab"_s);
+            QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+            window->setProperty("currentTab", tabs);
+            commands->trigger(u"workspace.closeTab"_s);
+            QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+            window->setProperty("currentTab", dataTab);
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        }
+
         // The product's structure in its own tab (decision 212): F4 on the data tab.
         QTest::keyClick(window, Qt::Key_F4);
         QTRY_COMPARE(window->property("tabCount").toInt(), 3);
