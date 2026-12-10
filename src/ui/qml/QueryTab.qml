@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 pragma ComponentBehavior: Bound
 
+import QtQml
 import QtQuick
 import QtQuick.Layouts
 import OwlSql.App
@@ -198,6 +199,20 @@ Rectangle {
         saveTimer.stop();
         save();
         runner.release();
+    }
+
+    // Snippets (decision 224): insert at the cursor; the SQL to save as one (the selection, else
+    // the statement under the cursor).
+    function insertSnippet(body: string) {
+        editor.insertText(body);
+    }
+
+    function snippetSource(): string {
+        if (editor.hasSelection)
+            return editor.selectedText;
+        const current = editor.statements("current");
+        // Statements come without their ";": a snippet keeps it, so it can go into a script.
+        return current.length > 0 ? current[0].sql + ";" : editor.text;
     }
 
     function focusEditor() {
@@ -476,6 +491,62 @@ Rectangle {
                     enabled: runner.running || root.pendingRun !== null
                     ToolTip.text: qsTr("Cancel (Esc)")
                     onClicked: root.cancel()
+                }
+
+                // Snippets for this engine; save the selection or statement as one, manage them.
+                ToolButton {
+                    id: snippetsButton
+
+                    // This engine's snippets and those for any engine.
+                    readonly property var snippets: Snippets.all.filter(s => s.driverId === ""
+                                                                             || s.driverId === (
+                                                                                 root.session.driverId
+                                                                                 ?? ""))
+
+                    objectName: "snippetsButton"
+                    icon.name: "code"
+                    text: qsTr("Snippets")
+                    display: AbstractButton.TextBesideIcon
+                    font: Theme.font.uiSmall
+                    ToolTip.text: qsTr("Insert a snippet, or save SQL as one")
+                    onClicked: snippetMenu.open()
+
+                    Menu {
+                        id: snippetMenu
+
+                        objectName: "snippetMenu"
+                        y: snippetsButton.height
+
+                        Instantiator {
+                            model: snippetsButton.snippets
+                            onObjectAdded: (index, object) => snippetMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => snippetMenu.removeItem(object)
+
+                            delegate: MenuItem {
+                                required property var modelData
+
+                                text: modelData.name
+                                onTriggered: root.insertSnippet(modelData.body)
+                            }
+                        }
+                        MenuItem {
+                            enabled: false
+                            visible: snippetsButton.snippets.length === 0
+                            height: visible ? implicitHeight : 0
+                            text: qsTr("No snippets yet")
+                        }
+                        MenuSeparator {}
+                        MenuItem {
+                            objectName: "saveSnippet"
+                            text: Commands.titles["snippet.save"] ?? ""
+                            enabled: editor.text.trim() !== ""
+                            onTriggered: Commands.trigger("snippet.save")
+                        }
+                        MenuItem {
+                            text: Commands.titles["snippet.manage"] ?? ""
+                            onTriggered: Commands.trigger("snippet.manage")
+                        }
+                    }
                 }
 
                 Item {

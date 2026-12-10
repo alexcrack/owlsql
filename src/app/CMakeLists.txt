@@ -44,6 +44,7 @@ qt_add_qml_module(owlsql_app
         sessionmanager.h sessionmanager.cpp
         sessionstore.h sessionstore.cpp
         settings.h settings.cpp
+        snippetstore.h snippetstore.cpp
         singleinstance.h singleinstance.cpp
         tablebrowser.h tablebrowser.cpp
         tablestructure.h tablestructure.cpp

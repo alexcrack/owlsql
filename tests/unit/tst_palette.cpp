@@ -5,6 +5,7 @@
 #include "historystore.h"
 #include "objectsearch.h"
 #include "palettemodel.h"
+#include "snippetstore.h"
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -17,6 +18,7 @@ using owl::app::fuzzyMatch;
 using owl::app::HistoryStore;
 using owl::app::ObjectSearch;
 using owl::app::PaletteModel;
+using owl::app::SnippetStore;
 namespace kind = owl::kind;
 namespace group = owl::group;
 
@@ -204,6 +206,7 @@ private slots:
 
     void objects();
     void history();
+    void snippets();
 };
 
 // Tables and views of the connected sessions (decision 221).
@@ -327,6 +330,59 @@ void TestPalette::history()
     QCOMPARE(model.count(), PaletteModel::RecentHistory);
     QCOMPARE(sections(model), QStringList{u"History"_s});
     QCOMPARE(titles(model).first(), u"UPDATE t SET n = 5"_s);
+}
+
+// Saved SQL: "!" lists the snippets for the tab's engine, by name; plain text finds them too
+// (decision 224).
+void TestPalette::snippets()
+{
+    SnippetStore store(QSqlDatabase{}); // in memory
+    store.save({{u"name"_s, u"Locks"_s},
+                {u"body"_s, u"SELECT * FROM pg_locks"_s},
+                {u"driverId"_s, u"postgres"_s}});
+    store.save({{u"name"_s, u"Row count"_s}, {u"body"_s, u"SELECT count(*)\nFROM t"_s}});
+    store.save({{u"name"_s, u"Process list"_s},
+                {u"body"_s, u"SHOW FULL PROCESSLIST"_s},
+                {u"driverId"_s, u"mysql"_s}});
+
+    CommandRegistry registry(commands(), nullptr);
+    PaletteModel model;
+    model.setRegistry(&registry);
+    model.setSnippets(&store);
+    QSignalSpy chosen(&model, &PaletteModel::snippetChosen);
+
+    model.setQuery(u"!"_s);
+    QCOMPARE(model.mode(), u"snippets"_s);
+    QCOMPARE(titles(model), (QStringList{u"Locks"_s, u"Process list"_s, u"Row count"_s}));
+    model.setDriverId(u"postgres"_s);
+    QCOMPARE(titles(model), (QStringList{u"Locks"_s, u"Row count"_s}));
+    QCOMPARE(model.index(1).data(PaletteModel::KindRole).toString(), u"snippet"_s);
+    QCOMPARE(model.index(1).data(PaletteModel::DetailRole).toString(), u"SELECT count(*) FROM t"_s);
+    QCOMPARE(sections(model), QStringList{u"Snippets"_s});
+
+    // By name, else by the SQL.
+    model.setQuery(u"!rc"_s);
+    QCOMPARE(titles(model), QStringList{u"Row count"_s});
+    model.setQuery(u"!pg_locks"_s);
+    QCOMPARE(titles(model), QStringList{u"Locks"_s});
+    model.activate(0);
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(chosen.at(0).at(0).toString(), u"SELECT * FROM pg_locks"_s);
+    QVERIFY(model.recent().isEmpty());
+
+    model.setQuery(u"!nothing like this"_s);
+    QCOMPARE(model.emptyText(), u"No matching snippets"_s);
+
+    // Plain text: a section of its own, by its best match.
+    model.setQuery(u"locks"_s);
+    QCOMPARE(sections(model), QStringList{u"Snippets"_s});
+    model.setQuery(u"row"_s);
+    QCOMPARE(sections(model), (QStringList{u"Snippets"_s, u"Actions"_s}));
+
+    // A new snippet shows up at once.
+    store.save({{u"name"_s, u"Rows of t"_s}, {u"body"_s, u"SELECT * FROM t"_s}});
+    model.setQuery(u"!"_s);
+    QCOMPARE(model.count(), 3);
 }
 
 QTEST_MAIN(TestPalette)

@@ -370,9 +370,10 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
 > title (and the category), commands that can't run now hidden, `>` lists every action. Objects
 > (`@`): tables and views of every connected session, Enter opens the data, Shift+Enter the
 > structure. History (`#`): full-text search of the statements run, Enter opens one in a new query
-> tab. Plain text searches actions and objects, the better-matching section first. With nothing
-> typed: the recent picks (actions and objects), then the last five statements. Snippets (`!`)
-> come with snippets.
+> tab. Plain text searches actions, objects and snippets, the better-matching section first. With
+> nothing typed: the recent picks (actions and objects), then the last five statements. Snippets
+> (`!`, decision 224): the current query tab's engine and any-engine ones, by name or SQL; Enter
+> inserts at the cursor.
 
 ---
 

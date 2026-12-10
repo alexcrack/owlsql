@@ -77,11 +77,17 @@ Popup {
     signal openObject(string sessionId, var path, string name, string icon, bool structure)
     // A statement from the history chosen: a new query tab with it.
     signal openQuery(string sessionId, string sql)
+    // A snippet chosen: into the current query tab.
+    signal insertSnippet(string body)
+
+    // The current query tab's engine: snippets for others are left out.
+    property alias driverId: palette.driverId
 
     // Opens over `window`, giving the focus back to its current item when closed.
-    function show(window: var) {
+    // `text` starts the search ("!" lists the snippets).
+    function show(window: var, text: string) {
         root.returnFocus = window?.activeFocusItem ?? null;
-        field.text = "";
+        field.text = text ?? "";
         root.open();
     }
 
@@ -139,6 +145,7 @@ Popup {
         onObjectChosen: (sessionId, path, name, icon, structure) => root.openObject(sessionId, path, name,
                                                                                     icon, structure)
         onHistoryChosen: (sessionId, sql) => root.openQuery(sessionId, sql)
+        onSnippetChosen: body => root.insertSnippet(body)
     }
 
     contentItem: ColumnLayout {
@@ -150,7 +157,7 @@ Popup {
             objectName: "paletteField"
             Layout.fillWidth: true
             Layout.margins: Theme.space.s
-            placeholderText: qsTr("Find an action, a table, a past query…")
+            placeholderText: qsTr("Find an action, a table, a past query, a snippet…")
             Accessible.name: qsTr("Command palette")
             onAccepted: root.run(list.currentIndex, false)
             Keys.onDownPressed: list.currentIndex = Math.min(list.currentIndex + 1, palette.count
@@ -242,7 +249,9 @@ Popup {
                                               "↑↓ choose · Enter open · Shift+Enter structure · Esc close") :
                                           kind === "history" ? qsTr(
                                                                    "↑↓ choose · Enter open in a new query · Esc close") :
-                                                               qsTr("↑↓ choose · Enter run · Esc close")
+                                                               kind === "snippet" ? qsTr(
+                                                                                        "↑↓ choose · Enter insert · Esc close") :
+                                                                                    qsTr("↑↓ choose · Enter run · Esc close")
             }
 
             Item {
@@ -252,7 +261,7 @@ Popup {
             Label {
                 font: Theme.font.uiSmall
                 color: Theme.color.textMuted
-                text: qsTr("> actions   @ objects   # history")
+                text: qsTr("> actions   @ objects   # history   ! snippets")
             }
         }
     }

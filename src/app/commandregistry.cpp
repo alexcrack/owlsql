@@ -37,6 +37,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
     const QString changes = tr("Changes");
     const QString grid = tr("Grid");
     const QString transaction = tr("Transaction");
+    const QString snippets = tr("Snippets");
 
     return {
         command("app.quit", tr("Quit OwlSql"), app, QKeySequence(QKeySequence::Quit)),
@@ -80,6 +81,9 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("transaction.commit", tr("Commit"), transaction),
         command("transaction.rollback", tr("Rollback"), transaction),
         command("transaction.toggleAutocommit", tr("Toggle Auto-commit"), transaction),
+        command("snippet.insert", tr("Insert Snippet…"), snippets),
+        command("snippet.save", tr("Save as Snippet…"), snippets),
+        command("snippet.manage", tr("Manage Snippets…"), snippets),
         command("help.about", tr("About OwlSql"), help),
     };
 }

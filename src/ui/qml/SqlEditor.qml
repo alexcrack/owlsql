@@ -20,6 +20,7 @@ Item {
     property string driverId
     readonly property EditorController controller: editorController
     readonly property bool hasSelection: area.selectionEnd > area.selectionStart
+    readonly property string selectedText: area.selectedText
 
     // "current", "all" or "selection" (F9 / Shift+F9 / Ctrl+Enter inside the editor).
     signal runRequested(string scope)
@@ -31,6 +32,17 @@ Item {
     }
 
     function focusEditor() {
+        area.forceActiveFocus();
+    }
+
+    // Replaces the selection (or inserts at the cursor) with `text`, as typing would: one undo
+    // step, the cursor after it (a snippet, decision 224).
+    function insertText(text: string) {
+        const start = area.selectionStart;
+        if (area.selectionEnd > start)
+            area.remove(start, area.selectionEnd);
+        area.insert(start, text);
+        area.cursorPosition = start + text.length;
         area.forceActiveFocus();
     }
 
