@@ -206,9 +206,11 @@ private slots:
         QCOMPARE(done.value(u"folderName"_s).toString(), u".pgpass"_s);
         QCOMPARE(m_store->sessions().size(), 3);
         const QString id = done.value(u"ids"_s).toStringList().value(0);
-        const std::optional<FolderInfo> folder = m_store->folder(m_store->session(id)->folderId);
-        QVERIFY(folder);
-        QCOMPARE(folder->name, u".pgpass"_s);
+        const std::optional<SessionInfo> session = m_store->session(id);
+        QVERIFY(session.has_value());
+        const std::optional<FolderInfo> folder
+            = session ? m_store->folder(session->folderId) : std::nullopt;
+        QCOMPARE(folder ? folder->name : QString(), u".pgpass"_s);
 
         // Again: the second row exists now (Skip by default, no id); the folder is reused.
         const QVariantMap again = m_manager->inspectImport(QUrl::fromLocalFile(pgpass.fileName()));
