@@ -243,16 +243,24 @@ private slots:
         QTRY_VERIFY(importDialog->property("opened").toBool());
         QTest::qWait(150);
         saveShot(window, u"import-"_s + theme);
-        // Choose a file…: the import dialog makes way for the file dialog, and comes back.
+        // Choose a file…: the file dialog opens over the import dialog, which stays open.
         auto *chooseFile = window->findChild<QObject *>(u"chooseImportFile"_s);
         auto *fileDialog = window->findChild<QObject *>(u"importFileDialog"_s);
         QVERIFY(chooseFile && fileDialog);
         QVERIFY(QMetaObject::invokeMethod(chooseFile, "click"));
-        QTRY_VERIFY(!importDialog->property("visible").toBool());
         QTRY_VERIFY(fileDialog->property("visible").toBool());
+        QTest::qWait(200);
+        QVERIFY(importDialog->property("visible").toBool());
+        saveShot(window, u"import-file-dialog-"_s + theme);
+        // Qt Quick's own file dialog (no native one offscreen) is a window of its own, on top.
+        for (QWindow *w : QGuiApplication::allWindows()) {
+            if (w != window && w->isVisible())
+                if (auto *popup = qobject_cast<QQuickWindow *>(w))
+                    saveShot(popup, u"import-file-dialog-window-"_s + theme);
+        }
         QVERIFY(QMetaObject::invokeMethod(fileDialog, "reject"));
         QTRY_VERIFY(!fileDialog->property("visible").toBool());
-        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QVERIFY(importDialog->property("opened").toBool());
 
         // Step 2: DBeaver's connections, one row each; an unsupported one listed, not imported.
         const QString dbeaver

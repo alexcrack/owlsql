@@ -123,7 +123,6 @@ Item {
 
     function chooseFile(source: var) {
         fileDialog.nameFilters = source ? source.filters : Sessions.importFilters();
-        dialog.close();
         fileDialog.open();
     }
 
@@ -160,7 +159,6 @@ Item {
         title: qsTr("Choose a connections file")
         nameFilters: Sessions.importFilters()
         onAccepted: root.inspect(Sessions.localPath(selectedFile))
-        onRejected: dialog.open()
     }
 
     Dialog {
