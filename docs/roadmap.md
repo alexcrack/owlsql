@@ -155,12 +155,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] Snippets — decision 224 (#59).
 - [ ] Find text across database.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
-- [ ] Import dialog redesign (design-system.md §8.7): choose the source — found tools with their
-  counts, the others with how to get their file, drag and drop — then review the connections
-  with checkboxes, a status and choice per existing one, warnings on their rows and a target
-  folder; select what was imported afterwards.
-
-## M4 — Object editors → 1.0
+- [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
 - [ ] Views / matviews, functions / procedures / triggers, users / roles / grants,
   sequences / types / extensions.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;

@@ -7,7 +7,9 @@
 
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QObject>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace owl::app {
 
@@ -43,11 +45,12 @@ ImportedSession fromParams(ConnectionParams params, const QString &source)
     return s;
 }
 
-void warnMissingFiles(const SessionInfo &s, QStringList &warnings)
+void warnMissingFiles(ImportedSession &s)
 {
-    for (const QString &file : {s.params.ssl.caFile, s.params.ssl.certFile, s.params.ssl.keyFile}) {
+    const SslOptions &ssl = s.info.params.ssl;
+    for (const QString &file : {ssl.caFile, ssl.certFile, ssl.keyFile}) {
         if (!file.isEmpty() && !QFileInfo::exists(file))
-            warnings << QStringLiteral("%1: file not found: %2").arg(s.name, file);
+            s.warnings << QObject::tr("File not found: %1").arg(file);
     }
 }
 
@@ -154,7 +157,7 @@ Result<ImportBundle> importSessionsJson(const QByteArray &json)
         s.info.notes = o.value(u"notes").toString();
         s.info.importedFrom = QStringLiteral("json");
         s.info.secretModes.insert(secret::Password, SecretMode::Ask);
-        warnMissingFiles(s.info, bundle.warnings);
+        warnMissingFiles(s);
         bundle.sessions.append(s);
     }
     return bundle;
@@ -299,14 +302,41 @@ QString existingSessionFor(const SessionStore &store, const SessionInfo &importe
 Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets,
                                        const ImportBundle &bundle, ConflictPolicy policy)
 {
+    ImportSelection all;
+    all.policy = policy;
+    for (qsizetype i = 0; i < bundle.sessions.size(); ++i)
+        all.sessions.append(i);
+    return applyImport(store, secrets, bundle, all);
+}
+
+Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets,
+                                       const ImportBundle &bundle, const ImportSelection &selection)
+{
+    // The folders the selected sessions are in, with their parents.
+    QSet<QString> needed;
+    for (const qsizetype i : selection.sessions) {
+        if (i < 0 || i >= bundle.sessions.size())
+            continue;
+        for (QString id = bundle.sessions.at(i).info.folderId;
+             !id.isEmpty() && !needed.contains(id);) {
+            needed.insert(id);
+            const auto it = std::ranges::find_if(bundle.folders,
+                                                 [&id](const FolderInfo &f) { return f.id == id; });
+            id = it == bundle.folders.cend() ? QString() : it->parentId;
+        }
+    }
+
     QHash<QString, QString> folderIds; // imported id → stored id
     const QList<FolderInfo> existing = store.folders();
     for (const FolderInfo &f : bundle.folders) {
+        if (!needed.contains(f.id))
+            continue;
         if (!f.id.isEmpty() && store.folder(f.id)) {
             folderIds.insert(f.id, f.id); // already there: reuse
             continue;
         }
-        const QString parent = folderIds.value(f.parentId);
+        const QString parent
+            = f.parentId.isEmpty() ? selection.parentFolderId : folderIds.value(f.parentId);
         // Importing the same file again: its folders are there by name.
         const auto same = std::ranges::find_if(existing, [&](const FolderInfo &e) {
             return e.name == f.name && e.parentId == parent;
@@ -323,10 +353,14 @@ Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets
 
     const bool keychain = secrets && secrets->isAvailable();
     QList<SessionInfo> written;
-    for (const ImportedSession &imported : bundle.sessions) {
+    for (const qsizetype i : selection.sessions) {
+        if (i < 0 || i >= bundle.sessions.size())
+            continue;
+        const ImportedSession &imported = bundle.sessions.at(i);
         SessionInfo s = imported.info;
-        s.folderId = folderIds.value(s.folderId);
+        s.folderId = s.folderId.isEmpty() ? selection.parentFolderId : folderIds.value(s.folderId);
         if (const QString same = existingSessionFor(store, s); !same.isEmpty()) {
+            const ConflictPolicy policy = selection.policies.value(i, selection.policy);
             if (policy == ConflictPolicy::Skip)
                 continue;
             s.id = policy == ConflictPolicy::Replace ? same : QString();
