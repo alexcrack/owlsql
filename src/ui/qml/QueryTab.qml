@@ -18,6 +18,10 @@ Rectangle {
 
     required property string sessionId
     required property string bufferId
+    // { resultsHeight, scrollY }: the view when the app quit (decision 228).
+    property var initialView: ({})
+    // Whether the tab has been on screen (its view is worth remembering).
+    property bool shown: false
 
     property var session: Sessions.info(sessionId)
     property string sessionState: Sessions.state(sessionId)
@@ -219,6 +223,21 @@ Rectangle {
         editor.focusEditor();
     }
 
+    // The view to restore with the tab, and saving what's pending (Main, before quitting).
+    function viewState(): var {
+        if (!root.shown) // never laid out: its sizes mean nothing
+            return root.initialView;
+        return {
+            resultsHeight: Math.round(resultsPane.height),
+            scrollY: Math.round(editor.contentY)
+        };
+    }
+
+    function flush() {
+        saveTimer.stop();
+        save();
+    }
+
     function save() {
         Buffers.save(bufferId, {
                          content: editor.text,
@@ -286,11 +305,16 @@ Rectangle {
     }
 
     color: Theme.color.bgCanvas
+    onVisibleChanged: if (visible)
+                          shown = true
 
     Component.onCompleted: {
+        shown = visible;
         const buffer = Buffers.load(bufferId);
         editor.text = buffer.content ?? "";
         editor.cursorPosition = Math.min(buffer.cursorPos ?? 0, editor.text.length);
+        if (root.initialView.scrollY > 0)
+            editor.scrollTo(root.initialView.scrollY);
         runner.database = buffer.database ?? "";
         runner.autocommit = !root.isProd;
         if (root.connected)
@@ -627,7 +651,11 @@ Rectangle {
             }
 
             ColumnLayout {
-                SplitView.preferredHeight: Math.round(root.height * 0.4)
+                id: resultsPane
+
+                SplitView.preferredHeight: root.initialView.resultsHeight > 0
+                                           ? root.initialView.resultsHeight : Math.round(
+                                                 root.height * 0.4)
                 SplitView.minimumHeight: Theme.size.toolbar * 2
                 spacing: 0
 

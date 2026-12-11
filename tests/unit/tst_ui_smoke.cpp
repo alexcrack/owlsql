@@ -70,6 +70,15 @@ QQuickItem *findItem(QQuickItem *item, const QString &objectName)
     return nullptr;
 }
 
+// Every item named `objectName` under `item` (the visual tree).
+void findItems(QQuickItem *item, const QString &objectName, QList<QQuickItem *> &out)
+{
+    if (item->objectName() == objectName)
+        out << item;
+    for (QQuickItem *child : item->childItems())
+        findItems(child, objectName, out);
+}
+
 } // namespace
 
 class TestUiSmoke : public QObject
@@ -1415,6 +1424,145 @@ private slots:
         QCOMPARE(window->property("bottomPanelVisible").toBool(), true);
         QCOMPARE(window->property("sidebarVisible").toBool(), false);
         QCOMPARE(window->property("tabCount").toInt(), 0);
+    }
+
+    // The workspace survives a restart (decisions 090, 228): query text typed just before
+    // quitting, each tab's view (editor scroll, WHERE filter), the bottom panel's tab; a session
+    // connected at quit reconnects when its tab is shown, a production one doesn't.
+    void workspaceIsRestoredAfterRestart()
+    {
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString file = m_dataDir.filePath(u"restore.db"_s);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"restore"_s);
+            db.setDatabaseName(file);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(u"CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)"_s));
+            for (int i = 1; i <= 200; ++i)
+                QVERIFY(q.exec(u"INSERT INTO item VALUES (%1, 'item %1')"_s.arg(i)));
+        }
+        QSqlDatabase::removeDatabase(u"restore"_s);
+        const auto add = [&](const QString &name, const QString &database, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, database);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        const QString liteId = add(u"restore-lite"_s, file, u"dev"_s);
+        const QString prodId = add(u"restore-prod"_s, u":memory:"_s, u"prod"_s);
+        QVERIFY(!liteId.isEmpty() && !prodId.isEmpty());
+
+        QString typed;
+        for (int i = 1; i <= 200; ++i)
+            typed += u"SELECT %1;\n"_s.arg(i);
+        {
+            QQmlApplicationEngine engine;
+            owl::theme::IconProvider::install(engine);
+            engine.loadFromModule("OwlSql.Ui", "Main");
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            const int before = window->property("tabCount").toInt();
+            sessions->open(liteId);
+            sessions->open(prodId);
+            QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+            QTRY_COMPARE(sessions->state(prodId), u"connected"_s);
+
+            const QVariantList path{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}},
+                                    QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, u"item"_s}}};
+            QVERIFY(QMetaObject::invokeMethod(window, "openObject", Q_ARG(QString, liteId),
+                                              Q_ARG(QVariant, QVariant(path)),
+                                              Q_ARG(QString, u"item"_s), Q_ARG(QString, u"table"_s),
+                                              Q_ARG(QString, u"id > 100"_s)));
+            QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, prodId)));
+            QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
+            QTRY_COMPARE(window->property("tabCount").toInt(), before + 3);
+            const int liteQuery = window->property("currentTab").toInt();
+
+            QQuickItem *queryTab = nullptr;
+            QList<QQuickItem *> queryTabs;
+            findItems(window->contentItem(), u"queryTab"_s, queryTabs);
+            for (QQuickItem *item : std::as_const(queryTabs)) {
+                if (item->property("sessionId").toString() == liteId)
+                    queryTab = item;
+            }
+            QVERIFY(queryTab);
+            QQuickItem *editor = findItem(queryTab, u"sqlEditor"_s);
+            QVERIFY(editor);
+            // Typed and quit at once: inside the autosave's second.
+            findItem(queryTab, u"sqlEditorArea"_s)->setProperty("text", typed);
+            // The cursor on line 35, in the part scrolled to.
+            editor->setProperty("cursorPosition", static_cast<int>(typed.indexOf(u"SELECT 35;"_s)));
+            QTest::qWait(100);
+            editor->setProperty("contentY", 400);
+            QTest::qWait(50);
+            QCOMPARE(editor->property("contentY").toInt(), 400);
+            auto *bottomPanel = window->findChild<QObject *>(u"bottomPanel"_s);
+            QVERIFY(bottomPanel);
+            bottomPanel->setProperty("currentIndex", 1);
+            QCOMPARE(window->property("currentTab").toInt(), liteQuery);
+            window->close();
+        }
+        m_context->uiState()->flush();
+        sessions->close(liteId);
+        sessions->close(prodId);
+        QTRY_VERIFY(sessions->state(liteId).isEmpty());
+        QTRY_VERIFY(sessions->state(prodId).isEmpty());
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        // The current tab's session reconnects.
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+
+        QQuickItem *queryTab = nullptr;
+        QQuickItem *prodTab = nullptr;
+        QList<QQuickItem *> queryTabs;
+        findItems(window->contentItem(), u"queryTab"_s, queryTabs);
+        for (QQuickItem *item : std::as_const(queryTabs)) {
+            if (item->property("sessionId").toString() == liteId)
+                queryTab = item;
+            else if (item->property("sessionId").toString() == prodId)
+                prodTab = item;
+        }
+        QVERIFY(queryTab && prodTab);
+        QCOMPARE(findItem(queryTab, u"sqlEditorArea"_s)->property("text").toString(), typed);
+        QTRY_COMPARE(findItem(queryTab, u"sqlEditor"_s)->property("contentY").toInt(), 400);
+        QQuickItem *objectTab = findItem(window->contentItem(), u"objectTab"_s);
+        QVERIFY(objectTab);
+        QCOMPARE(findItem(objectTab, u"whereField"_s)->property("text").toString(), u"id > 100"_s);
+        QCOMPARE(window->findChild<QObject *>(u"bottomPanel"_s)->property("currentIndex").toInt(),
+                 1);
+
+        // Production: shown, not reconnected.
+        const int tabs = window->property("tabCount").toInt();
+        for (int i = 0; i < tabs; ++i) {
+            window->setProperty("currentTab", i);
+            QTest::qWait(50);
+        }
+        QTest::qWait(300);
+        QVERIFY(sessions->state(prodId).isEmpty());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        for (int i = tabs - 1; i >= 0; --i)
+            QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, i),
+                                              Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        QTRY_VERIFY(sessions->state(liteId).isEmpty());
+        sessions->remove(liteId);
+        sessions->remove(prodId);
     }
 
     // Theme commands go through settings.json, so the choice is remembered.

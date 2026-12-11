@@ -277,11 +277,15 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
 ## 7. Workspace restore
 
 - On every tab change / debounced UI change, `workspace_tab` and `ui_state` are updated.
-- On startup: tabs, tree expansion and layout are restored **immediately**; nothing connects.
-  A session connects lazily the first time a tab or tree node needs it.
-  Prod sessions never connect without a user action, even lazily from restore — their tabs show
-  a "Connect to prod-pg" placeholder.
-- Scratch buffers are autosaved (1 s debounce) → content is never lost, even on crash.
+- On startup: tabs and layout are restored **immediately**; nothing connects. A session that was
+  connected when the app quit reconnects the first time one of its tabs is shown (decision 228);
+  other tabs wait for Connect. Prod sessions never connect without a user action, even from
+  restore — their tabs show the "Not connected" bar.
+- Each tab's view comes back with it (`workspace.tabs[].viewState`): a query tab's editor scroll
+  and editor/results split, an object tab's WHERE filter. The bottom panel's tab too
+  (`layout.bottomPanelTab`). Object tree expansion is not restored yet.
+- Scratch buffers are autosaved (1 s debounce) and flushed when the app quits → content is never
+  lost, even on crash (at most the last second).
 - File-backed buffers: normal save semantics (dirty dot, Ctrl+S); external modification →
   banner "File changed on disk — Reload / Keep mine".
 
