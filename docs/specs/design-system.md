@@ -45,9 +45,9 @@ resources/themes/owl-dark.json   owl-light.json      (built-in, token format v1)
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg.canvas` | `#161514` | `#FAF9F7` | Content: editor, grid, structure lists, Welcome page |
-| `bg.surface` | `#1C1B19` | `#F2F0EC` | Chrome: menu bar, sidebar, tab bar, toolbars, bottom panel, gutters |
-| `bg.raised` | `#242320` | `#FFFFFF` | Inputs, popups, menus, cards |
+| `bg.canvas` | `#161514` | `#FAF9F7` | Content: editor, grid, structure lists, Welcome page; content panes in dialogs, read-only text |
+| `bg.surface` | `#1C1B19` | `#F2F0EC` | Chrome: menu bar, sidebar, tab bar, toolbars, bottom panel, gutters; dialogs, popups, menus |
+| `bg.raised` | `#242320` | `#FFFFFF` | Inputs, cards |
 | `bg.sunken` | `#131211` | `#EAE6E1` | Status bar, list headers, chips, disabled inputs |
 | `bg.hover` | `#2B2926` | `#E8E4DE` | Row / control hover |
 | `bg.selected` | `#3A2E1B` | `#F6E6CC` | Selected row (accent-tinted) |
@@ -181,7 +181,7 @@ Default Zoom `Ctrl+0`, decision 202): font pixel sizes, sizes, spacing and radii
 
 **Radius**: `radius.control` 4, `radius.popup` 8, `radius.pill` 999.
 
-**Elevation**: popups/menus/dialogs = `bg.raised` + `border.default` + soft shadow
+**Elevation**: popups/menus/dialogs = `bg.surface` (the window's chrome) + `border.default` + soft shadow; what they show as content — a page of settings, a list, an editor, an SQL preview, the palette's results — sits on `bg.canvas`, as in the window (decision 225)
 (dark: black 40 %, 16px blur; light: black 12 %, 12px blur). Panes have no shadow.
 
 **Motion**: `motion.fast` 100 ms, `motion.normal` 150 ms, easing `OutCubic`.

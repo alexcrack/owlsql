@@ -185,47 +185,62 @@ Popup {
             color: Theme.color.borderSubtle
         }
 
-        ListView {
-            id: list
-
-            objectName: "paletteList"
+        // The results, on the content background (as the main window's lists and grids).
+        Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, 420)
-            Layout.topMargin: Theme.space.xxs
-            Layout.bottomMargin: Theme.space.xxs
-            visible: palette.count > 0
-            clip: true
-            model: palette
-            currentIndex: 0
-            boundsBehavior: Flickable.StopAtBounds
-            highlightMoveDuration: 0
-            ScrollBar.vertical: ScrollBar {}
+            implicitHeight: results.implicitHeight
+            color: Theme.color.bgCanvas
 
-            section.property: "section"
-            section.delegate: Label {
-                required property string section
+            ColumnLayout {
+                id: results
 
-                width: ListView.view.width
-                leftPadding: Theme.space.m
-                topPadding: Theme.space.xs
-                bottomPadding: Theme.space.xxs
-                text: section.toUpperCase()
-                font: Theme.font.uiTiny
-                color: Theme.color.textMuted
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 0
+
+                ListView {
+                    id: list
+
+                    objectName: "paletteList"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight, 420)
+                    Layout.topMargin: Theme.space.xxs
+                    Layout.bottomMargin: Theme.space.xxs
+                    visible: palette.count > 0
+                    clip: true
+                    model: palette
+                    currentIndex: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                    highlightMoveDuration: 0
+                    ScrollBar.vertical: ScrollBar {}
+
+                    section.property: "section"
+                    section.delegate: Label {
+                        required property string section
+
+                        width: ListView.view.width
+                        leftPadding: Theme.space.m
+                        topPadding: Theme.space.xs
+                        bottomPadding: Theme.space.xxs
+                        text: section.toUpperCase()
+                        font: Theme.font.uiTiny
+                        color: Theme.color.textMuted
+                    }
+
+                    delegate: PaletteRow {}
+                }
+
+                Label {
+                    objectName: "paletteEmpty"
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.space.m
+                    visible: palette.count === 0
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    color: Theme.color.textMuted
+                    text: palette.emptyText
+                }
             }
-
-            delegate: PaletteRow {}
-        }
-
-        Label {
-            objectName: "paletteEmpty"
-            Layout.fillWidth: true
-            Layout.margins: Theme.space.m
-            visible: palette.count === 0
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            color: Theme.color.textMuted
-            text: palette.emptyText
         }
 
         Rectangle {

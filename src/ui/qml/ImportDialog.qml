@@ -65,39 +65,57 @@ Item {
                 wrapMode: Text.Wrap
             }
 
-            Repeater {
-                model: root.choosing ? root.candidates : []
+            // The files found, on the content background (a list, as in the main window).
+            Rectangle {
+                Layout.fillWidth: true
+                visible: root.choosing && root.candidates.length > 0
+                implicitHeight: candidateList.implicitHeight + 2 * Theme.space.s
+                radius: Theme.radius.control
+                color: Theme.color.bgCanvas
+                border.color: Theme.color.borderSubtle
 
-                delegate: RowLayout {
-                    id: candidate
+                ColumnLayout {
+                    id: candidateList
 
-                    required property var modelData
-
-                    objectName: "importCandidate"
-                    Layout.fillWidth: true
+                    anchors.fill: parent
+                    anchors.margins: Theme.space.s
                     spacing: Theme.space.s
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
+                    Repeater {
+                        model: root.choosing ? root.candidates : []
 
-                        Label {
-                            text: candidate.modelData.name
-                            font.bold: true
-                        }
+                        delegate: RowLayout {
+                            id: candidate
 
-                        Label {
+                            required property var modelData
+
+                            objectName: "importCandidate"
                             Layout.fillWidth: true
-                            text: candidate.modelData.path
-                            font: Theme.font.uiSmall
-                            color: Theme.color.textMuted
-                            elide: Text.ElideMiddle
-                        }
-                    }
+                            spacing: Theme.space.s
 
-                    Button {
-                        text: qsTr("Import…")
-                        onClicked: root.inspect(candidate.modelData.path)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+
+                                Label {
+                                    text: candidate.modelData.name
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: candidate.modelData.path
+                                    font: Theme.font.uiSmall
+                                    color: Theme.color.textMuted
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+
+                            Button {
+                                text: qsTr("Import…")
+                                onClicked: root.inspect(candidate.modelData.path)
+                            }
+                        }
                     }
                 }
             }

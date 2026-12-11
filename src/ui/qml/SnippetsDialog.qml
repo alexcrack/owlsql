@@ -265,8 +265,8 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: Theme.radius.control
-                color: "transparent"
-                border.color: Theme.color.borderDefault
+                color: Theme.color.bgCanvas
+                border.color: Theme.color.borderSubtle
 
                 SqlEditor {
                     id: editor
