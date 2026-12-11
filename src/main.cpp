@@ -23,6 +23,14 @@ Q_IMPORT_QML_PLUGIN(OwlSql_UiPlugin)
 
 int main(int argc, char *argv[])
 {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // Native file dialogs (decision 227): the desktop's own through the XDG desktop portal (KDE's
+    // or GNOME's, whichever runs). Qt otherwise looks for the desktop's platform theme ("kde",
+    // "gtk3"), which comes with the system's Qt, not ours, and falls back to Qt Quick's own
+    // dialog. Someone who sets QT_QPA_PLATFORMTHEME keeps theirs.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME"))
+        qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+#endif
     QGuiApplication app(argc, argv);
     QGuiApplication::setOrganizationName(QStringLiteral("OwlSql"));
     QGuiApplication::setOrganizationDomain(QStringLiteral("owlsql.org"));
