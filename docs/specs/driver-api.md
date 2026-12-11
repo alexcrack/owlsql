@@ -172,7 +172,7 @@ struct ConnectionParams {
 };
 ```
 
-SSH tunnels are **not** a driver concern: the app layer starts the tunnel (libssh2), then hands the
+SSH tunnels are **not** a driver concern (ssh-tunnels.md): the app layer starts the tunnel (libssh, decision 229), then hands the
 driver `host=127.0.0.1, port=<local>`.
 
 ### 3.2 Connection (blocking, single thread)
