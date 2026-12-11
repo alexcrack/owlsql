@@ -96,20 +96,27 @@ public:
     Q_INVOKABLE static QString localPath(const QUrl &url);
 
     // --- Import / export -------------------------------------------------------------------------
+    // Where connections can be imported from (the import dialog's first step, design-system.md
+    // §8.7): every format, one row per file found on this computer, found ones first.
+    // [{ id, name, hint, filters, path, count, error }]; path is "" for a format not found here,
+    // count how many connections a found file holds (-1 if it can't be read: see error).
+    Q_INVOKABLE QVariantList importSources() const;
     // Reads a connections file in any format a ConnectionImporter recognizes (decision 222) and
-    // keeps it for applyImport(): { ok, error, source, sourceName, sessions, conflicts,
-    // warnings: [...] }. Conflicts: sessions with the same id, or the same name and connection.
+    // keeps it for applyImport(): { ok, error, source, sourceName, keychain, rows, skipped,
+    // warnings }. rows: [{ index, name, driverId, driverName, endpoint, folder, hasPassword,
+    // status ("new" | "exists"), existingName, policy (the default: "replace" | "skip"),
+    // warnings }]; skipped: [{ name, reason }].
     Q_INVOKABLE QVariantMap inspectImport(const QUrl &file);
-    // The same for a native path (a candidate from importCandidates()).
+    // The same for a native path (a source from importSources()).
     Q_INVOKABLE QVariantMap inspectImportPath(const QString &path);
-    // Other tools' connection files found on this computer: [{ id, name, path, hint }].
-    Q_INVOKABLE QVariantList importCandidates() const;
-    // Every format that can be imported, for people: [{ id, name, hint }].
-    Q_INVOKABLE QVariantList importFormats() const;
-    // File dialog filters for the formats that can be imported.
+    // File dialog filters for every format that can be imported.
     Q_INVOKABLE QStringList importFilters() const;
-    // policy: "keepBoth" | "replace" | "skip". { ok, error, imported }.
-    Q_INVOKABLE QVariantMap applyImport(const QString &policy);
+    // Imports the rows (indexes) of the inspected file. policies: { index: "replace" | "keepBoth"
+    // | "skip" } for rows that exist. Into folderId, or a top-level folder newFolderName (reused
+    // if there is one), or the top level when both are "". { ok, error, imported, skipped, ids,
+    // folderName }.
+    Q_INVOKABLE QVariantMap applyImport(const QVariantList &rows, const QVariantMap &policies,
+                                        const QString &folderId, const QString &newFolderName);
     // Writes the given sessions (all when empty) and their folders. { ok, error, exported }.
     Q_INVOKABLE QVariantMap exportTo(const QUrl &file, const QStringList &sessionIds = {});
 

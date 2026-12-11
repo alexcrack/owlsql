@@ -167,7 +167,7 @@ private slots:
         QCOMPARE(in.options, saved.options);
         QCOMPARE(in.safetyLevel, SafetyLevel::Prod);
         QCOMPARE(in.secretMode(secret::Password), SecretMode::Ask); // the secret stayed behind
-        QCOMPARE(bundle->warnings.size(), 1); // the CA file does not exist here
+        QCOMPARE(bundle->sessions.first().warnings.size(), 1); // the CA file is not here
 
         QVERIFY(!importSessionsJson("{\"format\": \"something\"}"));
         QVERIFY(!importSessionsJson("{\"format\": \"owlsql-sessions\", \"version\": 99}"));
@@ -190,6 +190,47 @@ private slots:
         QCOMPARE(stored(existing.id).name, u"one (theirs)"_s);
         QVERIFY(applyImport(*m_store, &m_secrets, bundle, ConflictPolicy::KeepBoth));
         QCOMPARE(m_store->sessions().size(), 2);
+    }
+
+    // The import dialog's choice (design-system.md §8.7): checked sessions only, only their
+    // folders, a policy per existing session, beneath a target folder.
+    void selectiveImport()
+    {
+        const SessionInfo existing = *m_store->saveSession(sample(u"one"_s));
+        const FolderInfo target = *m_store->addFolder(u"Imported"_s, {});
+        ImportBundle bundle;
+        bundle.folders = {FolderInfo{.id = u"x:a"_s, .parentId = {}, .name = u"A"_s},
+                          FolderInfo{.id = u"x:b"_s, .parentId = {}, .name = u"B"_s}};
+        ImportedSession same;
+        same.info = existing;
+        same.info.name = u"one (theirs)"_s;
+        ImportedSession inA;
+        inA.info = sample(u"in a"_s);
+        inA.info.id.clear();
+        inA.info.folderId = u"x:a"_s;
+        ImportedSession inB = inA;
+        inB.info.name = u"in b"_s;
+        inB.info.folderId = u"x:b"_s;
+        bundle.sessions = {same, inA, inB};
+
+        ImportSelection selection;
+        selection.sessions = {0, 1};
+        selection.policies.insert(0, ConflictPolicy::Replace);
+        selection.policy = ConflictPolicy::KeepBoth;
+        selection.parentFolderId = target.id;
+        const Result<QList<SessionInfo>> written
+            = applyImport(*m_store, &m_secrets, bundle, selection);
+        QVERIFY(written);
+        QCOMPARE(written->size(), 2);
+        QCOMPARE(m_store->sessions().size(), 2); // one replaced, "in a" added
+        QCOMPARE(stored(existing.id).name, u"one (theirs)"_s);
+        QCOMPARE(stored(existing.id).folderId, target.id); // top-level → the target
+        const QList<FolderInfo> folders = m_store->folders();
+        QCOMPARE(folders.size(), 2); // "Imported" and "A"; not "B"
+        const auto a
+            = std::ranges::find_if(folders, [](const FolderInfo &f) { return f.name == u"A"; });
+        QVERIFY(a != folders.cend());
+        QCOMPARE(a->parentId, target.id);
     }
 
     // Another tool's file imported again (decision 222): its sessions have no ids, so they are

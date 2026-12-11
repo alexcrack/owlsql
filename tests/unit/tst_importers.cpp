@@ -67,10 +67,19 @@ QString folderPath(const ImportBundle &bundle, const QString &folderId)
     return names.join(u'/');
 }
 
+// Whether anything the bundle reports says `part`: its warnings, a session's ("name: warning")
+// or a skipped entry ("name: reason").
 bool warned(const ImportBundle &bundle, const QString &part)
 {
-    return std::ranges::any_of(bundle.warnings,
-                               [&part](const QString &w) { return w.contains(part); });
+    QStringList all = bundle.warnings;
+    for (const ImportedSession &s : bundle.sessions) {
+        for (const QString &w : s.warnings)
+            all << s.info.name + u": "_s + w;
+    }
+    for (const SkippedEntry &e : bundle.skipped)
+        all << e.name + u": "_s + e.reason;
+    return std::ranges::any_of(
+        all, [&part](const QString &w) { return w.contains(part, Qt::CaseInsensitive); });
 }
 
 } // namespace

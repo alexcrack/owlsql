@@ -149,7 +149,8 @@ Result<ImportBundle> WorkbenchImporter::read(const QString &path, const QByteArr
         const QString driver = c->value(u"driver");
         const Node *values = c->child(u"parameterValues");
         if (!values) {
-            bundle.warnings << QObject::tr("%1: no connection parameters, skipped").arg(name);
+            bundle.skipped.append(
+                {.name = name, .reason = QObject::tr("No connection parameters")});
             continue;
         }
         ConnectionParams p;
@@ -164,17 +165,14 @@ Result<ImportBundle> WorkbenchImporter::read(const QString &path, const QByteArr
             p.host = values->value(u"hostName");
             p.port = static_cast<quint16>(values->value(u"port").toUInt());
         }
-        if (driver.endsWith(u"native_sshtun")) {
-            bundle.warnings << QObject::tr("%1: uses an SSH tunnel, which OwlSql doesn't have "
-                                           "yet; imported without it")
-                                   .arg(name);
-        }
         if (const QString useSsl = values->value(u"useSSL"); !useSsl.isEmpty())
             p.ssl.mode = sslMode(useSsl.toInt());
         p.ssl.caFile = values->value(u"sslCA");
         p.ssl.certFile = values->value(u"sslCert");
         p.ssl.keyFile = values->value(u"sslKey");
         ImportedSession s = importing::session(std::move(p), name, id());
+        if (driver.endsWith(u"native_sshtun"))
+            s.warnings << importing::tunnelWarning();
         s.info.folderId = importing::folderFor(bundle, u"workbench:"_s, names);
         bundle.sessions.append(std::move(s));
     }

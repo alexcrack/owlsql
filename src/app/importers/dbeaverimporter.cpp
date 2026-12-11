@@ -179,8 +179,10 @@ Result<ImportBundle> DBeaverImporter::read(const QString &path, const QByteArray
         ConnectionParams p;
         p.driverId = driverOf(c.value(u"provider"_s).toString(), c.value(u"driver"_s).toString());
         if (p.driverId.isEmpty()) {
-            bundle.warnings << QObject::tr("%1: %2 isn't supported, skipped")
-                                   .arg(name, c.value(u"provider"_s).toString());
+            bundle.skipped.append(
+                {.name = name,
+                 .reason
+                 = QObject::tr("%1 isn't supported").arg(c.value(u"provider"_s).toString())});
             continue;
         }
         p.host = config.value(u"host"_s).toString();
@@ -197,18 +199,16 @@ Result<ImportBundle> DBeaverImporter::read(const QString &path, const QByteArray
         if (c.value(u"save-password"_s).toBool())
             p.password = stored.password.isEmpty() ? config.value(u"password"_s).toString()
                                                    : stored.password;
-        if (config.value(u"handlers"_s)
-                .toObject()
-                .value(u"ssh_tunnel"_s)
-                .toObject()
-                .value(u"enabled"_s)
-                .toBool()) {
-            bundle.warnings << QObject::tr("%1: uses an SSH tunnel, which OwlSql doesn't have "
-                                           "yet; imported without it")
-                                   .arg(name);
-        }
+        const bool tunnel = config.value(u"handlers"_s)
+                                .toObject()
+                                .value(u"ssh_tunnel"_s)
+                                .toObject()
+                                .value(u"enabled"_s)
+                                .toBool();
 
         ImportedSession s = importing::session(std::move(p), name, id());
+        if (tunnel)
+            s.warnings << importing::tunnelWarning();
         s.info.safetyLevel = levelOf(config.value(u"type"_s).toString());
         s.info.notes = c.value(u"description"_s).toString();
         s.info.options.readOnly = c.value(u"read-only"_s).toBool();

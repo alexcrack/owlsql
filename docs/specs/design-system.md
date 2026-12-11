@@ -375,7 +375,7 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
 > (`!`, decision 224): the current query tab's engine and any-engine ones, by name or SQL; Enter
 > inserts at the cursor.
 
-### 8.7 Import connections (planned, replaces the M3 dialog of decision 222)
+### 8.7 Import connections (decision 226)
 
 Two steps in one dialog: where the connections come from, then which of them to import.
 
@@ -434,8 +434,9 @@ reused if it exists) by default, any existing folder, or none. A line says where
 how many reach the keychain and how many will be asked on first connect. **Import N** counts the
 checked rows; Back returns to step 1 keeping nothing.
 
-**After.** The dialog closes, the Welcome list selects the imported sessions and scrolls to the
-first, and a notice says "Imported 12 connections into DBeaver · 2 skipped".
+**After.** The dialog closes, the Welcome list selects the first imported session (its folders
+opened), and a notice above the list says "Imported 12 connection(s) into DBeaver · 2 skipped"
+for ten seconds. **Import N** doesn't count checked rows set to Skip.
 
 **Backend.** `inspectImportPath()` returns the rows (`{key, name, driverId, endpoint, folder,
 status, existingId, warnings, skipped}`) and per-source password counts instead of totals;

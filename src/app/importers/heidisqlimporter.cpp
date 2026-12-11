@@ -142,15 +142,12 @@ Result<ImportBundle> HeidiSqlImporter::read(const QString &path, const QByteArra
             p.driverId = u"sqlite"_s;
             break;
         default:
-            bundle.warnings << QObject::tr("%1: %2 isn't supported, skipped")
-                                   .arg(sessionName, netTypeName(netType));
+            bundle.skipped.append(
+                {.name = sessionName,
+                 .reason = QObject::tr("%1 isn't supported").arg(netTypeName(netType))});
             continue;
         }
-        if (netType == MySqlSsh || netType == PgSqlSsh) {
-            bundle.warnings << QObject::tr("%1: uses an SSH tunnel, which OwlSql doesn't have "
-                                           "yet; imported without it")
-                                   .arg(sessionName);
-        }
+        const bool tunnel = netType == MySqlSsh || netType == PgSqlSsh;
 
         const QStringList databases = v.value(u"Databases"_s).split(u';', Qt::SkipEmptyParts);
         if (p.driverId == u"sqlite") {
@@ -176,6 +173,8 @@ Result<ImportBundle> HeidiSqlImporter::read(const QString &path, const QByteArra
             }
         }
         ImportedSession s = importing::session(std::move(p), sessionName, id());
+        if (tunnel)
+            s.warnings << importing::tunnelWarning();
         if (databases.size() > 1)
             s.info.options.visibleDatabases = databases;
         s.info.notes = v.value(u"Comment"_s);
@@ -184,8 +183,7 @@ Result<ImportBundle> HeidiSqlImporter::read(const QString &path, const QByteArra
             if (f.open(QIODevice::ReadOnly))
                 s.info.options.startupScript = QString::fromUtf8(f.readAll());
             else
-                bundle.warnings
-                    << QObject::tr("%1: startup script not found: %2").arg(sessionName, script);
+                s.warnings << QObject::tr("Startup script not found: %1").arg(script);
         }
         s.info.folderId = importing::folderFor(bundle, u"heidisql:"_s, segments);
         bundle.sessions.append(std::move(s));

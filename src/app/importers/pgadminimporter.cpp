@@ -92,8 +92,8 @@ Result<ImportBundle> PgAdminImporter::read(const QString &path, const QByteArray
         if (host.isEmpty())
             host = setting(server, u"HostAddr", u"hostaddr");
         if (host.isEmpty()) {
-            bundle.warnings
-                << QObject::tr("%1: no host (a pg_service.conf service?), skipped").arg(name);
+            bundle.skipped.append(
+                {.name = name, .reason = QObject::tr("No host (a pg_service.conf service?)")});
             continue;
         }
         ConnectionParams p;
@@ -124,12 +124,9 @@ Result<ImportBundle> PgAdminImporter::read(const QString &path, const QByteArray
             passFile = importing::sibling(path, QFileInfo(passFile).fileName());
         p.password = passwordFrom(passFile, p);
 
-        if (server.value(u"UseSSHTunnel"_s).toInt() != 0) {
-            bundle.warnings << QObject::tr("%1: uses an SSH tunnel, which OwlSql doesn't have "
-                                           "yet; imported without it")
-                                   .arg(name);
-        }
         ImportedSession s = importing::session(std::move(p), name, id());
+        if (server.value(u"UseSSHTunnel"_s).toInt() != 0)
+            s.warnings << importing::tunnelWarning();
         s.info.notes = server.value(u"Comment"_s).toString();
         // "db1 db2" (pgAdmin 4 also took commas).
         static const QRegularExpression separators(u"[\\s,]+"_s);
