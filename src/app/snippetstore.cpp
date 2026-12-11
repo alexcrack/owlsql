@@ -70,7 +70,11 @@ void SnippetStore::load()
 
 void SnippetStore::sort()
 {
+    // Case ignored first: the locale's order alone is byte order under the C locale ("Locks"
+    // before "active").
     std::ranges::stable_sort(m_snippets, [](const Snippet &a, const Snippet &b) {
+        if (const int c = a.name.compare(b.name, Qt::CaseInsensitive); c != 0)
+            return c < 0;
         return a.name.localeAwareCompare(b.name) < 0;
     });
 }
