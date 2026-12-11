@@ -13,7 +13,9 @@
 #include "objecttree.h"
 #include "objecttreemodel.h"
 #include "resultmodel.h"
+#include "sessionlistmodel.h"
 #include "sessionmanager.h"
+#include "sessionstore.h"
 #include "settings.h"
 #include "snippetstore.h"
 #include "tablebrowser.h"
@@ -233,14 +235,15 @@ private slots:
         QTest::qWait(150);
         saveShot(window, u"welcome-new-"_s + theme);
 
-        // Import (decision 222): files found on this computer and the supported formats first.
+        // Import (decision 222, design-system.md §8.7). Step 1: where the connections are.
         QVERIFY(QMetaObject::invokeMethod(welcome, "startImport"));
         auto *importDialog = window->findChild<QObject *>(u"importDialog"_s);
-        QVERIFY(importDialog);
+        auto *importer = window->findChild<QObject *>(u"importDialogHost"_s);
+        QVERIFY(importDialog && importer);
         QTRY_VERIFY(importDialog->property("opened").toBool());
         QTest::qWait(150);
         saveShot(window, u"import-"_s + theme);
-        // Choose a file…: the import dialog makes way for the file dialog.
+        // Choose a file…: the import dialog makes way for the file dialog, and comes back.
         auto *chooseFile = window->findChild<QObject *>(u"chooseImportFile"_s);
         auto *fileDialog = window->findChild<QObject *>(u"importFileDialog"_s);
         QVERIFY(chooseFile && fileDialog);
@@ -249,6 +252,51 @@ private slots:
         QTRY_VERIFY(fileDialog->property("visible").toBool());
         QVERIFY(QMetaObject::invokeMethod(fileDialog, "reject"));
         QTRY_VERIFY(!fileDialog->property("visible").toBool());
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+
+        // Step 2: DBeaver's connections, one row each; an unsupported one listed, not imported.
+        const QString dbeaver
+            = QStringLiteral(OWL_IMPORTER_FIXTURES) + u"/dbeaver/data-sources.json"_s;
+        QVERIFY(QMetaObject::invokeMethod(importer, "inspect", Q_ARG(QString, dbeaver)));
+        QTRY_VERIFY(importer->property("choosing").toBool());
+        const int count = importer->property("checkedCount").toInt();
+        QVERIFY(count > 0);
+        QTest::qWait(150);
+        saveShot(window, u"import-choose-"_s + theme);
+
+        QSet<QString> idsBefore;
+        for (const owl::app::SessionInfo &si : m_context->sessions()->sessions())
+            idsBefore.insert(si.id);
+        const qsizetype before = sessions->model()->rowCount();
+        auto *apply = window->findChild<QObject *>(u"importApply"_s);
+        QVERIFY(apply);
+        QVERIFY(QMetaObject::invokeMethod(apply, "click"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QVERIFY(!welcome->property("importNotice").toString().isEmpty());
+        QVERIFY(sessions->model()->rowCount() > before);
+        QTest::qWait(150);
+        saveShot(window, u"import-done-"_s + theme);
+
+        // Again: every row exists now.
+        QVERIFY(QMetaObject::invokeMethod(importer, "inspect", Q_ARG(QString, dbeaver)));
+        QTRY_VERIFY(importDialog->property("opened").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"import-exists-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(importDialog, "reject"));
+        QTRY_VERIFY(!importDialog->property("visible").toBool());
+
+        // Leave the sessions as they were for the other tests.
+        for (const QVariant &v : sessions->folders()) {
+            const QVariantMap f = v.toMap();
+            if (f.value(u"name"_s) == u"DBeaver"_s && f.value(u"depth"_s).toInt() == 0)
+                sessions->removeFolder(f.value(u"id"_s).toString());
+        }
+        QVERIFY(!idsBefore.contains(welcome->property("selectedId").toString())); // an imported one
+        for (const owl::app::SessionInfo &si : m_context->sessions()->sessions()) {
+            if (!idsBefore.contains(si.id))
+                sessions->remove(si.id);
+        }
+        welcome->setProperty("importNotice", QString());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }

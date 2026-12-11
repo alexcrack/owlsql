@@ -176,24 +176,76 @@ private slots:
         const QVariantMap preview = m_manager->inspectImport(QUrl::fromLocalFile(file));
         QVERIFY(preview.value(u"ok"_s).toBool());
         QCOMPARE(preview.value(u"source"_s).toString(), u"json"_s);
-        QCOMPARE(preview.value(u"sessions"_s).toInt(), 1);
-        QCOMPARE(preview.value(u"conflicts"_s).toInt(), 1);
-        QCOMPARE(m_manager->applyImport(u"keepBoth"_s).value(u"imported"_s).toInt(), 1);
+        const QVariantList rows = preview.value(u"rows"_s).toList();
+        QCOMPARE(rows.size(), 1);
+        const QVariantMap row = rows.first().toMap();
+        QCOMPARE(row.value(u"name"_s).toString(), u"one"_s);
+        QCOMPARE(row.value(u"status"_s).toString(), u"exists"_s);
+        QCOMPARE(row.value(u"existingName"_s).toString(), u"one"_s);
+        QCOMPARE(row.value(u"policy"_s).toString(), u"replace"_s); // the same id: an update
+        const QVariantMap keepBoth{{u"0"_s, u"keepBoth"_s}};
+        QCOMPARE(m_manager->applyImport({0}, keepBoth, {}, {}).value(u"imported"_s).toInt(), 1);
         QCOMPARE(m_store->sessions().size(), 2);
-        QVERIFY(!m_manager->applyImport(u"keepBoth"_s).value(u"ok"_s).toBool()); // consumed
+        QVERIFY(!m_manager->applyImport({0}, keepBoth, {}, {}).value(u"ok"_s).toBool()); // consumed
 
+        // Two rows; only the second is checked, into a new top-level folder.
         QFile pgpass(m_dir.filePath(u"pgpass"_s));
         QVERIFY(pgpass.open(QIODevice::WriteOnly));
-        pgpass.write("db:5432:app:me:pw\n");
+        pgpass.write("db:5432:app:me:pw\nother:5432:crm:me:pw\n");
         pgpass.close();
         const QVariantMap p = m_manager->inspectImport(QUrl::fromLocalFile(pgpass.fileName()));
         QCOMPARE(p.value(u"source"_s).toString(), u"pgpass"_s);
-        QVERIFY(m_manager->applyImport(u"skip"_s).value(u"ok"_s).toBool());
+        const QVariantList pgRows = p.value(u"rows"_s).toList();
+        QCOMPARE(pgRows.size(), 2);
+        QCOMPARE(pgRows.at(1).toMap().value(u"endpoint"_s).toString(), u"other:5432/crm"_s);
+        QCOMPARE(pgRows.at(1).toMap().value(u"status"_s).toString(), u"new"_s);
+        QVERIFY(pgRows.at(1).toMap().value(u"hasPassword"_s).toBool());
+        const QVariantMap done = m_manager->applyImport({1}, {}, {}, u".pgpass"_s);
+        QVERIFY(done.value(u"ok"_s).toBool());
+        QCOMPARE(done.value(u"imported"_s).toInt(), 1);
+        QCOMPARE(done.value(u"folderName"_s).toString(), u".pgpass"_s);
         QCOMPARE(m_store->sessions().size(), 3);
+        const QString id = done.value(u"ids"_s).toStringList().value(0);
+        const std::optional<FolderInfo> folder = m_store->folder(m_store->session(id)->folderId);
+        QVERIFY(folder);
+        QCOMPARE(folder->name, u".pgpass"_s);
+
+        // Again: the second row exists now (Skip by default, no id); the folder is reused.
+        const QVariantMap again = m_manager->inspectImport(QUrl::fromLocalFile(pgpass.fileName()));
+        const QVariantMap second = again.value(u"rows"_s).toList().at(1).toMap();
+        QCOMPARE(second.value(u"status"_s).toString(), u"exists"_s);
+        QCOMPARE(second.value(u"policy"_s).toString(), u"skip"_s);
+        const QVariantMap skip{{u"1"_s, u"skip"_s}};
+        const QVariantMap none = m_manager->applyImport({0, 1}, skip, {}, u".pgpass"_s);
+        QCOMPARE(none.value(u"imported"_s).toInt(), 1);
+        QCOMPARE(none.value(u"skipped"_s).toInt(), 1);
+        QCOMPARE(m_store->folders().size(), 1);
+        QCOMPARE(m_store->sessions().size(), 4);
 
         QVERIFY(!m_manager->inspectImport(QUrl::fromLocalFile(m_dir.filePath(u"missing"_s)))
                      .value(u"ok"_s)
                      .toBool());
+    }
+
+    void importSources()
+    {
+        const QVariantList sources = m_manager->importSources();
+        QVERIFY(sources.size() >= 7); // every format at least once
+        QStringList ids;
+        bool notFound = false;
+        for (const QVariant &v : sources) {
+            const QVariantMap s = v.toMap();
+            ids << s.value(u"id"_s).toString();
+            QVERIFY(!s.value(u"name"_s).toString().isEmpty());
+            QCOMPARE(s.value(u"filters"_s).toStringList().size(), 2);
+            if (s.value(u"path"_s).toString().isEmpty())
+                notFound = true;
+            else
+                QVERIFY(!notFound); // found files come first
+        }
+        for (const QString &id : {u"json"_s, u"heidisql"_s, u"pgadmin"_s, u"dbeaver"_s,
+                                  u"workbench"_s, u"pgpass"_s, u"mycnf"_s})
+            QVERIFY2(ids.contains(id), qPrintable(id));
     }
 
     void testConnection()

@@ -462,6 +462,91 @@ QVariantMap SessionManager::inspectImport(const QUrl &file)
     return inspectImportPath(file.isLocalFile() ? file.toLocalFile() : file.toString());
 }
 
+namespace {
+
+// "db.internal:5432/app", the socket or the file: where a session connects, for people.
+QString endpointOf(const SessionInfo &s)
+{
+    const ConnectionParams &p = s.params;
+    if (p.transport == ConnectionParams::Transport::Socket)
+        return p.database.isEmpty() ? p.socketPath : p.socketPath + u'/' + p.database;
+    if (p.host.isEmpty())
+        return p.database;
+    QString out = p.host;
+    if (p.port != 0)
+        out += u':' + QString::number(p.port);
+    if (!p.database.isEmpty())
+        out += u'/' + p.database;
+    return out;
+}
+
+// "Prod/EU": the bundle folder path of a session.
+QString folderPathOf(const ImportBundle &bundle, QString id)
+{
+    QStringList names;
+    while (!id.isEmpty() && names.size() < 64) {
+        const auto it = std::ranges::find_if(bundle.folders,
+                                             [&id](const FolderInfo &f) { return f.id == id; });
+        if (it == bundle.folders.cend())
+            break;
+        names.prepend(it->name);
+        id = it->parentId;
+    }
+    return names.join(u'/');
+}
+
+ConflictPolicy policyFromName(const QString &name)
+{
+    if (name == u"replace")
+        return ConflictPolicy::Replace;
+    if (name == u"skip")
+        return ConflictPolicy::Skip;
+    return ConflictPolicy::KeepBoth;
+}
+
+} // namespace
+
+QVariantList SessionManager::importSources() const
+{
+    QVariantList found;
+    QVariantList others;
+    const QList<ImportCandidate> candidates = owl::app::importCandidates();
+    for (const ConnectionImporter *importer : connectionImporters()) {
+        const QStringList patterns = importer->filePatterns();
+        const QVariantMap base{
+            {QStringLiteral("id"), importer->id()},
+            {QStringLiteral("name"), importer->name()},
+            {QStringLiteral("hint"), importer->fileHint()},
+            {QStringLiteral("filters"),
+             QStringList{QStringLiteral("%1 (%2)").arg(importer->name(), patterns.join(u' ')),
+                         tr("All files (*)")}},
+            {QStringLiteral("path"), QString()},
+            {QStringLiteral("count"), 0}};
+        bool any = false;
+        for (const ImportCandidate &c : candidates) {
+            if (c.importer != importer)
+                continue;
+            any = true;
+            QVariantMap row = base;
+            row.insert(QStringLiteral("path"), c.path);
+            QFile f(c.path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                row.insert(QStringLiteral("count"), -1);
+                row.insert(QStringLiteral("error"), f.errorString());
+            } else if (const Result<ImportBundle> read = importer->read(c.path, f.readAll())) {
+                row.insert(QStringLiteral("count"), static_cast<int>(read->sessions.size()));
+            } else {
+                row.insert(QStringLiteral("count"), -1);
+                row.insert(QStringLiteral("error"), read.error().message);
+            }
+            found.append(row);
+        }
+        if (!any)
+            others.append(base);
+    }
+    return found + others;
+}
+
 QVariantMap SessionManager::inspectImportPath(const QString &path)
 {
     m_pendingImport.reset();
@@ -478,43 +563,43 @@ QVariantMap SessionManager::inspectImportPath(const QString &path)
     if (!read)
         return result(false, read.error().message);
     ImportBundle bundle = std::move(*read);
-    const QString source = importer->id();
 
-    int conflicts = 0;
-    for (const ImportedSession &s : std::as_const(bundle.sessions)) {
-        if (m_store && !existingSessionFor(*m_store, s.info).isEmpty())
-            ++conflicts;
+    QVariantList rows;
+    for (qsizetype i = 0; i < bundle.sessions.size(); ++i) {
+        const ImportedSession &s = bundle.sessions.at(i);
+        const IDriver *driver = m_drivers ? m_drivers->driver(s.info.driverId) : nullptr;
+        const QString existing = m_store ? existingSessionFor(*m_store, s.info) : QString();
+        const std::optional<SessionInfo> match
+            = existing.isEmpty() ? std::nullopt : m_store->session(existing);
+        rows.append(QVariantMap{
+            {QStringLiteral("index"), static_cast<int>(i)},
+            {QStringLiteral("name"), s.info.name},
+            {QStringLiteral("driverId"), s.info.driverId},
+            {QStringLiteral("driverName"), driver ? driver->displayName() : s.info.driverId},
+            {QStringLiteral("endpoint"), endpointOf(s.info)},
+            {QStringLiteral("folder"), folderPathOf(bundle, s.info.folderId)},
+            {QStringLiteral("hasPassword"), !s.password.isEmpty()},
+            {QStringLiteral("status"),
+             existing.isEmpty() ? QStringLiteral("new") : QStringLiteral("exists")},
+            {QStringLiteral("existingName"), match ? match->name : QString()},
+            // The same id: OwlSql's own export imported again, which updates it.
+            {QStringLiteral("policy"),
+             s.info.id.isEmpty() ? QStringLiteral("skip") : QStringLiteral("replace")},
+            {QStringLiteral("warnings"), s.warnings}});
     }
+    QVariantList skipped;
+    for (const SkippedEntry &e : std::as_const(bundle.skipped))
+        skipped.append(
+            QVariantMap{{QStringLiteral("name"), e.name}, {QStringLiteral("reason"), e.reason}});
+
     QVariantMap out = result(true);
-    out.insert(QStringLiteral("source"), source);
+    out.insert(QStringLiteral("source"), importer->id());
     out.insert(QStringLiteral("sourceName"), importer->name());
-    out.insert(QStringLiteral("sessions"), static_cast<int>(bundle.sessions.size()));
-    out.insert(QStringLiteral("conflicts"), conflicts);
+    out.insert(QStringLiteral("keychain"), keychainAvailable());
+    out.insert(QStringLiteral("rows"), rows);
+    out.insert(QStringLiteral("skipped"), skipped);
     out.insert(QStringLiteral("warnings"), bundle.warnings);
     m_pendingImport = std::move(bundle);
-    return out;
-}
-
-QVariantList SessionManager::importCandidates() const
-{
-    QVariantList out;
-    for (const ImportCandidate &c : owl::app::importCandidates()) {
-        out.append(QVariantMap{{QStringLiteral("id"), c.importer->id()},
-                               {QStringLiteral("name"), c.importer->name()},
-                               {QStringLiteral("path"), c.path},
-                               {QStringLiteral("hint"), c.importer->fileHint()}});
-    }
-    return out;
-}
-
-QVariantList SessionManager::importFormats() const
-{
-    QVariantList out;
-    for (const ConnectionImporter *importer : connectionImporters()) {
-        out.append(QVariantMap{{QStringLiteral("id"), importer->id()},
-                               {QStringLiteral("name"), importer->name()},
-                               {QStringLiteral("hint"), importer->fileHint()}});
-    }
     return out;
 }
 
@@ -535,20 +620,62 @@ QStringList SessionManager::importFilters() const
     return filters;
 }
 
-QVariantMap SessionManager::applyImport(const QString &policy)
+QVariantMap SessionManager::applyImport(const QVariantList &rows, const QVariantMap &policies,
+                                        const QString &folderId, const QString &newFolderName)
 {
     if (!m_store || !m_pendingImport)
         return result(false, tr("Nothing to import"));
-    const ConflictPolicy p = policy == u"replace" ? ConflictPolicy::Replace
-        : policy == u"skip"                       ? ConflictPolicy::Skip
-                                                  : ConflictPolicy::KeepBoth;
+    ImportSelection selection;
+    for (const QVariant &row : rows)
+        selection.sessions.append(row.toInt());
+    for (auto it = policies.cbegin(); it != policies.cend(); ++it)
+        selection.policies.insert(it.key().toInt(), policyFromName(it.value().toString()));
+
+    QString folderName;
+    if (!folderId.isEmpty()) {
+        const std::optional<FolderInfo> f = m_store->folder(folderId);
+        if (!f)
+            return result(false, tr("The folder was removed"));
+        selection.parentFolderId = f->id;
+        folderName = f->name;
+    } else if (const QString name = newFolderName.trimmed(); !name.isEmpty()) {
+        const QList<FolderInfo> folders = m_store->folders();
+        const auto same = std::ranges::find_if(folders, [&name](const FolderInfo &f) {
+            return f.parentId.isEmpty() && f.name == name;
+        });
+        if (same != folders.cend()) {
+            selection.parentFolderId = same->id;
+        } else {
+            const Result<FolderInfo> added = m_store->addFolder(name, {});
+            if (!added)
+                return result(false, added.error().message);
+            selection.parentFolderId = added->id;
+        }
+        folderName = name;
+    }
+
     const Result<QList<SessionInfo>> written
-        = owl::app::applyImport(*m_store, m_secrets, *m_pendingImport, p);
+        = owl::app::applyImport(*m_store, m_secrets, *m_pendingImport, selection);
     m_pendingImport.reset();
     if (!written)
         return result(false, written.error().message);
+
+    QStringList ids;
+    for (const SessionInfo &s : *written)
+        ids << s.id;
+    // Show the first one: its folders open.
+    if (!written->isEmpty()) {
+        for (QString id = written->first().folderId; !id.isEmpty();) {
+            setFolderExpanded(id, true);
+            const std::optional<FolderInfo> f = m_store->folder(id);
+            id = f ? f->parentId : QString();
+        }
+    }
     QVariantMap out = result(true);
     out.insert(QStringLiteral("imported"), static_cast<int>(written->size()));
+    out.insert(QStringLiteral("skipped"), static_cast<int>(rows.size() - written->size()));
+    out.insert(QStringLiteral("ids"), ids);
+    out.insert(QStringLiteral("folderName"), folderName);
     return out;
 }
 

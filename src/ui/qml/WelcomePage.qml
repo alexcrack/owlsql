@@ -15,6 +15,7 @@ Rectangle {
 
     property string selectedId
     property bool editing: false // the editor shows a session or a new draft
+    property string importNotice
 
     function select(sessionId: string) {
         if (sessionId === "")
@@ -78,6 +79,49 @@ Rectangle {
             text: qsTr("Sessions cannot be saved: OwlSql's own database could not be opened.")
             color: Theme.color.danger
             wrapMode: Text.Wrap
+        }
+
+        // What an import did (design-system.md §8.7).
+        Rectangle {
+            objectName: "importNotice"
+            Layout.fillWidth: true
+            visible: root.importNotice !== ""
+            implicitHeight: noticeRow.implicitHeight + 2 * Theme.space.s
+            radius: Theme.radius.control
+            color: Theme.color.successSubtle
+
+            RowLayout {
+                id: noticeRow
+
+                anchors.fill: parent
+                anchors.leftMargin: Theme.space.m
+                anchors.rightMargin: Theme.space.xs
+                spacing: Theme.space.s
+
+                OwlIcon {
+                    name: "circle-check"
+                    size: Theme.size.iconSmall
+                    color: Theme.color.success
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: root.importNotice
+                    wrapMode: Text.Wrap
+                }
+
+                ToolButton {
+                    icon.name: "x"
+                    Accessible.name: qsTr("Dismiss")
+                    onClicked: root.importNotice = ""
+                }
+            }
+
+            Timer {
+                running: root.importNotice !== ""
+                interval: 10000
+                onTriggered: root.importNotice = ""
+            }
         }
 
         RowLayout {
@@ -219,6 +263,18 @@ Rectangle {
 
     ImportDialog {
         id: importDialog
+
+        objectName: "importDialogHost"
+        onImported: r => {
+            let text = r.folderName !== "" ? qsTr("Imported %n connection(s) into %1", "",
+                                                  r.imported).arg(r.folderName) : qsTr(
+                                                 "Imported %n connection(s)", "", r.imported);
+            if (r.skipped > 0)
+                text += " · " + qsTr("%n skipped", "", r.skipped);
+            root.importNotice = text;
+            if (r.ids.length > 0)
+                root.select(r.ids[0]);
+        }
     }
 
     FileDialog {
