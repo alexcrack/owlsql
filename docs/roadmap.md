@@ -147,8 +147,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] a. Actions: Ctrl+K / Ctrl+Shift+P, fuzzy matching, only commands that can run now,
     recent picks; new commands for changes, grid edits and transactions; F4 bound (#55).
   - [x] b. Objects (`@`, `ICatalog::search()`) and history (`#`) (#56).
-- [ ] Session / workspace restore — layout and open tabs are restored since #6; still to do:
-  query tabs, unsaved buffers, per-tab state.
+- [x] Session / workspace restore — query tabs since decision 187; unsaved text flushed on quit,
+  per-tab view state, reconnect on show — decision 228 (#63).
+- [ ] Restore the object tree's expanded nodes.
 - [x] Settings dialog (moved from M0) — decision 223 (#58).
 - [ ] SSH tunnels.
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).

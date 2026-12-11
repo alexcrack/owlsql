@@ -17,6 +17,9 @@ Item {
 
     property alias text: area.text
     property alias cursorPosition: area.cursorPosition
+    property alias contentY: flick.contentY
+    // A scroll to restore once the text is laid out (the tab reopened, decision 228); -1: none.
+    property real pendingScroll: -1
     property string driverId
     readonly property EditorController controller: editorController
     readonly property bool hasSelection: area.selectionEnd > area.selectionStart
@@ -29,6 +32,29 @@ Item {
     // [{ sql, start }] for a run.
     function statements(scope: string): var {
         return editorController.statementsFor(scope, area.selectionStart, area.selectionEnd);
+    }
+
+    function scrollTo(y: real) {
+        pendingScroll = y;
+        applyPendingScroll();
+    }
+
+    function applyPendingScroll() {
+        // The text area sizes the flickable's content (TextArea.flickable).
+        const scrollable = area.contentHeight + area.topPadding + area.bottomPadding - flick.height;
+        if (pendingScroll < 0 || flick.height <= 0 || scrollable < pendingScroll)
+            return;
+        flick.contentY = pendingScroll;
+        // Kept while the layout settles (sizes change a few times as the tab is laid out, and
+        // the text area scrolls to the cursor in between); done once it's quiet.
+        scrollSettle.restart();
+    }
+
+    Timer {
+        id: scrollSettle
+
+        interval: 300
+        onTriggered: root.pendingScroll = -1
     }
 
     function focusEditor() {
@@ -162,8 +188,11 @@ Item {
         anchors.bottom: parent.bottom
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        contentWidth: Math.max(width, area.implicitWidth)
-        contentHeight: Math.max(height, area.implicitHeight)
+        // contentWidth / contentHeight: set by the text area (TextArea.flickable). A binding here
+        // would shrink them to the view on every resize and scroll back to the top.
+        onContentHeightChanged: root.applyPendingScroll()
+        onHeightChanged: root.applyPendingScroll()
+        onMovementStarted: root.pendingScroll = -1
         ScrollBar.vertical: ScrollBar {}
         ScrollBar.horizontal: ScrollBar {}
 
@@ -236,7 +265,11 @@ Item {
             id: area
 
             objectName: "sqlEditorArea"
+            // The template leaves these to a style; the flickable's content size follows them.
+            implicitWidth: contentWidth + leftPadding + rightPadding
+            implicitHeight: contentHeight + topPadding + bottomPadding
             padding: Theme.space.s
+            onContentHeightChanged: root.applyPendingScroll()
             leftPadding: Theme.space.m
             font: Theme.font.code
             color: Theme.color.textPrimary

@@ -20,6 +20,8 @@ ApplicationWindow {
     readonly property int tabCount: tabsModel.count
     property bool quitConfirmed: false // open transactions: the user agreed to roll them back
     property int currentTab: 0
+    // Sessions that were connected when the app quit, not reconnected yet (decision 090).
+    property var reconnectSessions: []
     // The current tab's content (object, query or structure tab; null for Welcome). Window
     // commands act on it through requestApply(), discardChanges(), previewChanges(), activeGrid,
     // changeCount (decision 220).
@@ -407,6 +409,32 @@ ApplicationWindow {
         }
     }
 
+    // Before quitting: unsaved query text, each tab's view, the sessions to reconnect and the
+    // bottom panel's tab (decision 228).
+    function saveWorkspace() {
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const item = (tabRepeater.itemAt(i) as Loader)?.item ?? null;
+            if (typeof item?.flush === "function")
+                item.flush();
+        }
+        saveTabs();
+        UiState.setValue("workspace.openSessions", Sessions.openSessions.filter(id => Sessions.state(
+                                                                                          id) === "connected"));
+        UiState.setValue("layout.bottomPanelTab", bottomPanel.currentIndex);
+    }
+
+    // The current tab's session reconnects if it was connected at quit, once; never a
+    // production one (decision 090).
+    function reconnectCurrent() {
+        const id = currentTab >= 0 && currentTab < tabsModel.count ? tabsModel.get(
+                                                                         currentTab).sessionId : "";
+        if (id === "" || !reconnectSessions.includes(id))
+            return;
+        reconnectSessions = reconnectSessions.filter(s => s !== id);
+        if (Sessions.info(id).level !== "prod" && Sessions.state(id) === "")
+            Sessions.open(id);
+    }
+
     // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
     // session and path. They reopen disconnected.
     function saveTabs() {
@@ -421,17 +449,23 @@ ApplicationWindow {
                     current = 0;
                 continue;
             }
-            if (tab.kind === "welcome")
+            if (tab.kind === "welcome") {
                 tabs.push("welcome");
-            else
-                tabs.push({
-                              kind: tab.kind,
-                              title: tab.title,
-                              icon: tab.icon,
-                              sessionId: tab.sessionId,
-                              path: tab.path,
-                              bufferId: tab.bufferId
-                          });
+                continue;
+            }
+            const item = (tabRepeater.itemAt(i) as Loader)?.item ?? null;
+            tabs.push({
+                          kind: tab.kind,
+                          title: tab.title,
+                          icon: tab.icon,
+                          sessionId: tab.sessionId,
+                          path: tab.path,
+                          bufferId: tab.bufferId,
+                          viewState: typeof item?.viewState === "function" ? item.viewState() :
+                                                                             JSON.parse(
+                                                                                 tab.viewState
+                                                                                 || "{}")
+                      });
         }
         UiState.setValue("workspace.tabs", tabs);
         UiState.setValue("workspace.currentTab", current);
@@ -489,7 +523,10 @@ ApplicationWindow {
         saveTabs();
     }
 
-    onCurrentTabChanged: UiState.setValue("workspace.currentTab", currentTab)
+    onCurrentTabChanged: {
+        UiState.setValue("workspace.currentTab", currentTab);
+        reconnectCurrent();
+    }
     onSidebarVisibleChanged: UiState.setValue("layout.sidebarVisible", sidebarVisible)
     onBottomPanelVisibleChanged: UiState.setValue("layout.bottomPanelVisible", bottomPanelVisible)
     onWidthChanged: if (visibility === Window.Windowed)
@@ -517,7 +554,8 @@ ApplicationWindow {
                                                                                 "list-details"),
                                      sessionId: tab.sessionId,
                                      path: tab.path ?? "[]",
-                                     bufferId: ""
+                                     bufferId: "",
+                                     viewState: JSON.stringify(tab.viewState ?? {})
                                  });
             else if (tab.kind === "query" && tab.bufferId && Buffers.load(tab.bufferId).id
                      !== undefined)
@@ -527,13 +565,18 @@ ApplicationWindow {
                                      icon: tab.icon ?? "terminal-2",
                                      sessionId: tab.sessionId,
                                      path: "",
-                                     bufferId: tab.bufferId
+                                     bufferId: tab.bufferId,
+                                     viewState: JSON.stringify(tab.viewState ?? {})
                                  });
         }
+        // Sessions open at quit reconnect when one of their tabs is shown (decision 090).
+        window.reconnectSessions = UiState.value("workspace.openSessions", []);
+        bottomPanel.currentIndex = UiState.value("layout.bottomPanelTab", 0);
         currentTab = Math.max(0, Math.min(UiState.value("workspace.currentTab", 0), tabsModel.count
                                           - 1));
         if (UiState.value("window.maximized", false))
             showMaximized();
+        Qt.callLater(window.reconnectCurrent);
     }
 
     Connections {
@@ -554,6 +597,7 @@ ApplicationWindow {
             sessionId: ""
             path: ""
             bufferId: ""
+            viewState: "" // JSON: the tab's view (scroll, split, filter), restored with it
         }
     }
 
@@ -1007,6 +1051,8 @@ ApplicationWindow {
                             required property string bufferId
 
                             anchors.fill: parent
+                            required property string viewState
+
                             active: kind === "object" || kind === "query" || kind === "structure"
                             visible: index === window.currentTab
                             sourceComponent: kind === "query" ? queryTab : kind === "structure"
@@ -1019,6 +1065,7 @@ ApplicationWindow {
                                     objectName: "objectTab"
                                     sessionId: tabLoader.sessionId
                                     path: JSON.parse(tabLoader.path)
+                                    initialView: JSON.parse(tabLoader.viewState || "{}")
                                     onOpenReference: (path, title, filter) => window.openObject(
                                                                                   sessionId, path,
                                                                                   title, "table",
@@ -1059,6 +1106,7 @@ ApplicationWindow {
                                     objectName: "queryTab"
                                     sessionId: tabLoader.sessionId
                                     bufferId: tabLoader.bufferId
+                                    initialView: JSON.parse(tabLoader.viewState || "{}")
                                 }
                             }
                         }
@@ -1182,8 +1230,10 @@ ApplicationWindow {
     // Quitting with open transactions asks first; they are rolled back.
     onClosing: close => {
         const open = Sessions.openTransactions("");
-        if (open === 0 || quitConfirmed)
+        if (open === 0 || quitConfirmed) {
+            saveWorkspace();
             return;
+        }
         close.accepted = false;
         quitDialog.text = qsTr("%n transaction(s) are open. Quitting rolls them back.", "", open);
         quitDialog.open();

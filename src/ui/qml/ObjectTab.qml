@@ -16,6 +16,8 @@ Rectangle {
 
     required property string sessionId
     required property var path
+    // { where }: the view when the app quit (decision 228).
+    property var initialView: ({})
 
     readonly property string stateKey: "grid.object:" + sessionId + "|" + JSON.stringify(path)
     // { sort, columns: { order, hidden }, widths: { name: px }, history: [where…] }
@@ -71,6 +73,20 @@ Rectangle {
         tableBrowser.reload();
     }
 
+    // The view to restore with the tab, and saving what's pending (Main, before quitting).
+    function viewState(): var {
+        return {
+            where: tableBrowser.where
+        };
+    }
+
+    function flush() {
+        if (saveTimer.running) {
+            saveTimer.stop();
+            root.saveState();
+        }
+    }
+
     function saveState() {
         UiState.setValue(stateKey, {
                              sort: tableBrowser.sort,
@@ -83,6 +99,8 @@ Rectangle {
     color: Theme.color.bgCanvas
 
     Component.onCompleted: {
+        if (initialView.where)
+            tableBrowser.where = initialView.where;
         if (savedState.columns)
             tableBrowser.model.columnState = savedState.columns;
     }
