@@ -375,6 +375,74 @@ Copy and Open in Query Tab. Views show Columns and DDL only.
 > (`!`, decision 224): the current query tab's engine and any-engine ones, by name or SQL; Enter
 > inserts at the cursor.
 
+### 8.7 Import connections (planned, replaces the M3 dialog of decision 222)
+
+Two steps in one dialog: where the connections come from, then which of them to import.
+
+```
+┌ Import Connections ──────────────────────────────────────────┐
+│ Where are your connections?                                  │
+│                                                              │
+│  FOUND ON THIS COMPUTER                                      │
+│  ▣ MySQL Workbench   46 connections · ~/.mysql/workbench/…  ›│
+│  ▣ DBeaver            3 connections · ~/.local/share/DBe…   ›│
+│  ▣ .pgpass            1 connection  · ~/.pgpass             ›│
+│                                                              │
+│  FROM A FILE                                                 │
+│  ▢ HeidiSQL      File → Export settings, then choose it…    ›│
+│  ▢ pgAdmin 4     Tools → Import/Export Servers → servers.json›│
+│  ▢ OwlSql        A file from Export Sessions                ›│
+│  ▢ .my.cnf       MySQL option file                          ›│
+│                                                              │
+│  Or drop a file here — OwlSql recognizes the format.         │
+│                                                  [Cancel]    │
+└──────────────────────────────────────────────────────────────┘
+
+┌ Import from DBeaver ─────────────────────────────── ‹ Back ──┐
+│ [☑ All]  Filter…                                             │
+│ ☑ prod-db   PostgreSQL  db.internal:5432/app  ⚠ exists ▾ Replace │
+│ ☑ shop      MySQL       127.0.0.1:3306/shop   new                │
+│ ☐ legacy    PostgreSQL  old.host/legacy       ⚠ SSH tunnel dropped│
+│                                                              │
+│ Put them in folder: [ DBeaver            ▾ ]  (or none)      │
+│ Passwords: 2 go to the keychain · 1 will be asked            │
+│                                    [Cancel]  [Import 2]      │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Step 1 — source.** Every importer is a row (`ConnectionImporter`: name, file hint, default
+files). Found ones come first, with how many connections they hold — the found files are read
+when the dialog opens (small local files; a file that fails to read shows why instead of a
+count). Clicking a found row goes to step 2; a row that wasn't found opens the file picker
+filtered to that format, its hint saying how to get the file out of the tool. A file dropped
+anywhere on the dialog, or chosen, is recognized by its content as today; an unknown file says
+which formats OwlSql reads and stays on step 1.
+
+**Step 2 — choose.** Every connection the source holds, one row each: checkbox, name, engine,
+host:port/database (socket or file for local ones), and a status:
+- *new* — nothing like it here;
+- *exists* — matches a session (`existingSessionFor()`: id, or name and connection); its own
+  choice **Replace / Keep both / Skip**, Replace by default when the match is by id (a re-import of
+  OwlSql's own export), Skip otherwise;
+- warnings on the row they concern (SSH tunnel not imported, unsupported option, missing
+  certificate file), the full text on hover; skipped engines (SQL Server…) are listed greyed out,
+  without a checkbox, so the count adds up.
+
+All / none and a filter for long lists (Workbench files hold dozens). **Folder**: the source's
+own folders are kept beneath it; the target is "DBeaver" (the source's name, created if missing,
+reused if it exists) by default, any existing folder, or none. A line says where passwords go:
+how many reach the keychain and how many will be asked on first connect. **Import N** counts the
+checked rows; Back returns to step 1 keeping nothing.
+
+**After.** The dialog closes, the Welcome list selects the imported sessions and scrolls to the
+first, and a notice says "Imported 12 connections into DBeaver · 2 skipped".
+
+**Backend.** `inspectImportPath()` returns the rows (`{key, name, driverId, endpoint, folder,
+status, existingId, warnings, skipped}`) and per-source password counts instead of totals;
+`importCandidates()` adds each found file's count or read error; `applyImport()` takes the checked
+keys, a choice per conflicting key and the target folder (id, a new folder's name, or none). The
+importers don't change.
+
 ---
 
 ## 9. Behavior notes
