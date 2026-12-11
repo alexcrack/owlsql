@@ -106,7 +106,6 @@ Dialog {
 
     ColorDialog {
         id: colorDialog
-
         property string key
         property string family
 
@@ -222,51 +221,56 @@ Dialog {
                 }
             }
 
+            // The page, on the content background (as the main window's editor and grids).
             Rectangle {
-                Layout.fillHeight: true
-                implicitWidth: 1
-                color: Theme.color.borderSubtle
-            }
-
-            // Settings of the page, or every match while searching.
-            ListView {
-                id: settingsList
-
-                objectName: "settingsList"
+                objectName: "settingsContent"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: root.page !== "shortcuts"
-                clip: true
-                spacing: Theme.space.l
-                model: root.shownKeys
-                boundsBehavior: Flickable.StopAtBounds
-                section.property: root.searching ? "section" : ""
-                section.delegate: Label {
-                    required property string section
+                radius: Theme.radius.control
+                color: Theme.color.bgCanvas
+                border.color: Theme.color.borderSubtle
 
-                    topPadding: Theme.space.s
-                    bottomPadding: Theme.space.xs
-                    text: root.pageTitle(section)
-                    font: Theme.font.uiSmall
-                    color: Theme.color.textMuted
+                // Settings of the page, or every match while searching.
+                ListView {
+                    id: settingsList
+
+                    objectName: "settingsList"
+                    anchors.fill: parent
+                    anchors.margins: Theme.space.m
+                    visible: root.page !== "shortcuts"
+                    clip: true
+                    spacing: Theme.space.l
+                    model: root.shownKeys
+                    boundsBehavior: Flickable.StopAtBounds
+                    section.property: root.searching ? "section" : ""
+                    section.delegate: Label {
+                        required property string section
+
+                        topPadding: Theme.space.s
+                        bottomPadding: Theme.space.xs
+                        text: root.pageTitle(section)
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textMuted
+                    }
+
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: SettingRow {}
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: settingsList.count === 0
+                        text: qsTr("No settings match.")
+                        color: Theme.color.textMuted
+                    }
                 }
 
-                ScrollBar.vertical: ScrollBar {}
-
-                delegate: SettingRow {}
-
-                Label {
-                    anchors.centerIn: parent
-                    visible: settingsList.count === 0
-                    text: qsTr("No settings match.")
-                    color: Theme.color.textMuted
+                ShortcutList {
+                    anchors.fill: parent
+                    anchors.margins: Theme.space.m
+                    anchors.topMargin: 0
+                    visible: !settingsList.visible
                 }
-            }
-
-            ShortcutList {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: !settingsList.visible
             }
         }
     }

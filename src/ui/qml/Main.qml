@@ -134,7 +134,21 @@ ApplicationWindow {
             currentQueryTab()?.cancel();
             break;
         case "palette.open":
-            palette.show(window);
+            palette.driverId = currentQueryTab()?.session.driverId ?? "";
+            palette.show(window, "");
+            break;
+        case "snippet.insert":
+            palette.driverId = currentQueryTab()?.session.driverId ?? "";
+            palette.show(window, "!");
+            break;
+        case "snippet.save":
+        {
+            const tab = currentQueryTab();
+            snippetsDialog.saveNew(tab ? tab.snippetSource() : "", tab?.session.driverId ?? "");
+            break;
+        }
+        case "snippet.manage":
+            snippetsDialog.manage();
             break;
         case "changes.apply":
             if (tabsModel.get(currentTab)?.kind === "structure")
@@ -185,6 +199,15 @@ ApplicationWindow {
     }
 
     // A query tab on a session (decisions 043, 087): its buffer is created now and autosaved.
+    // A snippet (decision 224): into the current query tab, else a new one on the active session.
+    function insertSnippet(body: string) {
+        const tab = currentQueryTab();
+        if (tab)
+            tab.insertSnippet(body);
+        else
+            newQueryWith(Sessions.activeSession, body);
+    }
+
     function newQuery(sessionId: string) {
         newQueryWith(sessionId, "");
     }
@@ -710,6 +733,22 @@ ApplicationWindow {
         command: "app.openKeybindingsFile"
     }
     CommandAction {
+        id: insertSnippetAction
+
+        command: "snippet.insert"
+    }
+    CommandAction {
+        id: saveSnippetAction
+
+        command: "snippet.save"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
+    CommandAction {
+        id: manageSnippetsAction
+
+        command: "snippet.manage"
+    }
+    CommandAction {
         id: paletteAction
 
         command: "palette.open"
@@ -869,6 +908,16 @@ ApplicationWindow {
             }
             MenuItem {
                 action: cancelQueryAction
+            }
+            MenuSeparator {}
+            MenuItem {
+                action: insertSnippetAction
+            }
+            MenuItem {
+                action: saveSnippetAction
+            }
+            MenuItem {
+                action: manageSnippetsAction
             }
         }
 
@@ -1072,6 +1121,15 @@ ApplicationWindow {
                 window.openObject(sessionId, path, name, icon, "");
         }
         onOpenQuery: (sessionId, sql) => window.newQueryWith(sessionId, sql)
+        onInsertSnippet: body => window.insertSnippet(body)
+    }
+
+    SnippetsDialog {
+        id: snippetsDialog
+
+        objectName: "snippetsDialog"
+        anchors.centerIn: parent
+        onInsertRequested: body => window.insertSnippet(body)
     }
 
     AboutDialog {

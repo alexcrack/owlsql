@@ -86,6 +86,7 @@ CREATE TABLE session (
   imported_from  TEXT                         -- 'heidisql' | 'pgadmin' | 'dbeaver' | 'workbench' | 'json'
 );
 
+-- Implemented in v4 (decision 224); `tags` is not used yet.
 CREATE TABLE snippet (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,

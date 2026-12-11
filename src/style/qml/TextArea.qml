@@ -41,7 +41,9 @@ T.TextArea {
         implicitWidth: 200
         implicitHeight: 64
         radius: Theme.radius.control
-        color: control.enabled ? Theme.color.bgRaised : Theme.color.bgSunken
+        // Read-only text (SQL previews) is content: the content background, not an input's.
+        color: !control.enabled ? Theme.color.bgSunken : control.readOnly ? Theme.color.bgCanvas :
+                                                                            Theme.color.bgRaised
         border.color: control.activeFocus ? Theme.color.accentLine : control.hovered ? Theme.color.borderStrong :
                                                                                        Theme.color.borderDefault
     }

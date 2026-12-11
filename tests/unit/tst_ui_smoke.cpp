@@ -15,6 +15,7 @@
 #include "resultmodel.h"
 #include "sessionmanager.h"
 #include "settings.h"
+#include "snippetstore.h"
 #include "tablebrowser.h"
 #include "tablestructure.h"
 #include "thememanager.h"
@@ -1224,6 +1225,107 @@ private slots:
 
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    void snippets_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Snippets (decision 224): save the statement under the cursor as one, rename it, insert it
+    // with "!" in the palette; the query tab's Snippets menu and the Snippets dialog.
+    void snippets()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        owl::app::SnippetStore *store = m_context->snippets();
+        auto *commands = owl::app::CommandRegistry::instance();
+        static QString liteId;
+        if (liteId.isEmpty()) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s, QString());
+            d.insert(u"name"_s, u"snippet-lite"_s);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, u":memory:"_s);
+            d.insert(u"values"_s, v);
+            liteId = sessions->save(d).value(u"id"_s).toString();
+            QVERIFY(!liteId.isEmpty());
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
+        QTRY_VERIFY(findItem(window->contentItem(), u"queryTab"_s));
+        QQuickItem *queryTab = findItem(window->contentItem(), u"queryTab"_s);
+        QQuickItem *area = findItem(queryTab, u"sqlEditorArea"_s);
+        QVERIFY(area);
+        area->setProperty("text", u"SELECT 1;\n\nSELECT 42 AS answer;\n"_s);
+        area->setProperty("cursorPosition", 14);
+        QTest::qWait(300); // the statement index follows edits after 150 ms
+
+        // Save as Snippet: the statement under the cursor, named after its first words.
+        auto *dialog = window->findChild<QObject *>(u"snippetsDialog"_s);
+        QVERIFY(dialog);
+        commands->trigger(u"snippet.save"_s);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_COMPARE(store->snippets().size(), 1);
+        QCOMPARE(store->snippets().first().name, u"SELECT 42 AS answer"_s);
+        QCOMPARE(store->snippets().first().body.trimmed(), u"SELECT 42 AS answer;"_s);
+        QCOMPARE(store->snippets().first().driverId, u"sqlite"_s);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "setDraft", Q_ARG(QString, u"name"_s),
+                                          Q_ARG(QVariant, u"The answer"_s)));
+        QTRY_COMPARE(store->snippets().first().name, u"The answer"_s); // saved as you type
+        QTest::qWait(150);
+        saveShot(window, u"snippets-dialog-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // "!" in the palette: Enter inserts it at the cursor.
+        area->setProperty("text", u"-- here: "_s);
+        area->setProperty("cursorPosition", 9);
+        commands->trigger(u"snippet.insert"_s);
+        QQuickItem *paletteList = findItem(window->contentItem(), u"paletteList"_s);
+        QVERIFY(paletteList);
+        QTRY_COMPARE(paletteList->property("count").toInt(), 1);
+        QTest::qWait(150);
+        saveShot(window, u"snippets-palette-"_s + theme);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(area->property("text").toString(), u"-- here: SELECT 42 AS answer;"_s);
+
+        // The toolbar's menu lists it too.
+        QQuickItem *button = findItem(queryTab, u"snippetsButton"_s);
+        QVERIFY(button);
+        QTest::mouseClick(
+            window, Qt::LeftButton, {},
+            button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        auto *menu = queryTab->findChild<QObject *>(u"snippetMenu"_s);
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"snippets-menu-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+
+        for (const owl::app::SnippetStore::Snippet &s : store->snippets())
+            store->remove(s.id);
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                          Q_ARG(int, window->property("currentTab").toInt()),
+                                          Q_ARG(QVariant, true)));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

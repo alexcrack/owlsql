@@ -6,6 +6,7 @@
 #include "fuzzymatch.h"
 #include "historystore.h"
 #include "sessionmanager.h"
+#include "snippetstore.h"
 
 #include <QDate>
 #include <QJsonArray>
@@ -127,6 +128,7 @@ void PaletteModel::classBegin()
     setSessions(context->sessionManager());
     setObjectSearch(new ObjectSearch(context->sessionManager(), this));
     setHistory(context->historyStore());
+    setSnippets(context->snippets());
 }
 
 void PaletteModel::setRegistry(CommandRegistry *registry)
@@ -169,6 +171,25 @@ void PaletteModel::setHistory(HistoryStore *history)
     rebuild();
 }
 
+void PaletteModel::setSnippets(SnippetStore *snippets)
+{
+    if (m_snippets)
+        disconnect(m_snippets, nullptr, this, nullptr);
+    m_snippets = snippets;
+    if (m_snippets)
+        connect(m_snippets, &SnippetStore::changed, this, &PaletteModel::rebuild);
+    rebuild();
+}
+
+void PaletteModel::setDriverId(const QString &driverId)
+{
+    if (driverId == m_driverId)
+        return;
+    m_driverId = driverId;
+    emit driverIdChanged();
+    rebuild();
+}
+
 void PaletteModel::setSessions(SessionManager *sessions)
 {
     m_sessions = sessions;
@@ -206,6 +227,8 @@ QString PaletteModel::mode() const
         return u"objects"_s;
     if (text.startsWith(u'#'))
         return u"history"_s;
+    if (text.startsWith(u'!'))
+        return u"snippets"_s;
     return u"all"_s;
 }
 
@@ -238,13 +261,18 @@ QString PaletteModel::emptyText() const
         return text.isEmpty() ? tr("Type a table or view name.")
                               : tr("No matching tables or views");
     }
+    if (m == u"snippets") {
+        if (!m_snippets || m_snippets->snippetsFor(m_driverId).isEmpty())
+            return tr("No snippets yet. Save one from a query tab: Snippets → Save as Snippet.");
+        return tr("No matching snippets");
+    }
     if (m == u"history") {
         if (!m_history || !m_history->isOpen())
             return tr("History is not available.");
         return text.isEmpty() ? tr("No statements yet.") : tr("No matching statements");
     }
     return text.isEmpty() ? tr("Type to find an action or a table. > actions, @ objects, "
-                               "# history.")
+                               "# history, ! snippets.")
                           : tr("Nothing matches");
 }
 
@@ -419,6 +447,46 @@ QList<PaletteModel::Row> PaletteModel::historyRows(const QString &text, int limi
     return rows;
 }
 
+QList<PaletteModel::Row> PaletteModel::snippetRows(const QString &text) const
+{
+    QList<Row> rows;
+    if (!m_snippets)
+        return rows;
+    for (const SnippetStore::Snippet &s : m_snippets->snippetsFor(m_driverId)) {
+        // The name, fuzzily; else the words of the body (a lower score).
+        FuzzyMatch match{.score = 0, .positions = {}};
+        if (!text.isEmpty()) {
+            if (const auto byName = fuzzyMatch(text, s.name); byName && goodEnough(*byName, text)) {
+                match = *byName;
+            } else {
+                const QStringList words = text.split(u' ', Qt::SkipEmptyParts);
+                const bool inBody = std::ranges::all_of(words, [&s](const QString &w) {
+                    return s.body.contains(w, Qt::CaseInsensitive);
+                });
+                if (!inBody)
+                    continue;
+                match.score = MinScorePerCharacter * typedLength(text);
+            }
+        }
+        rows.append({.kind = u"snippet"_s,
+                     .key = u"snippet:"_s + s.id,
+                     .title = s.name,
+                     .detail = sqlLine(s.body),
+                     .shortcut = {},
+                     .icon = u"code"_s,
+                     .matches = match.positions,
+                     .section = tr("Snippets"),
+                     .score = match.score,
+                     .sessionId = {},
+                     .sessionName = {},
+                     .path = {},
+                     .sql = s.body});
+    }
+    // Best match first, then by name (the store's order).
+    std::ranges::stable_sort(rows, [](const Row &a, const Row &b) { return a.score > b.score; });
+    return rows;
+}
+
 QList<PaletteModel::Row> PaletteModel::recentRows(bool actions, bool objects) const
 {
     QList<Row> rows;
@@ -462,15 +530,20 @@ void PaletteModel::rebuild()
         rows = text.isEmpty() ? recentRows(false, true) : objectRows(text);
     } else if (m == u"history") {
         rows = historyRows(text, MaxHistory);
+    } else if (m == u"snippets") {
+        rows = snippetRows(text);
     } else if (text.isEmpty()) {
         rows = recentRows(true, true) + historyRows({}, RecentHistory);
     } else {
-        // Both sections, the one with the better match first (actions on a tie).
-        const QList<Row> actions = actionRows(text);
-        const QList<Row> objects = objectRows(text);
-        const bool objectsFirst = !objects.isEmpty()
-            && (actions.isEmpty() || objects.first().score > actions.first().score);
-        rows = objectsFirst ? objects + actions : actions + objects;
+        // The sections by their best match (actions, objects, snippets on a tie).
+        QList<QList<Row>> sections{actionRows(text), objectRows(text), snippetRows(text)};
+        std::ranges::stable_sort(sections, [](const QList<Row> &a, const QList<Row> &b) {
+            const int sa = a.isEmpty() ? -1 : a.first().score;
+            const int sb = b.isEmpty() ? -1 : b.first().score;
+            return sa > sb;
+        });
+        for (QList<Row> &section : sections)
+            rows += std::move(section);
     }
 
     const bool countChanges = rows.size() != m_rows.size();
@@ -510,6 +583,8 @@ void PaletteModel::activate(int row, bool alternate)
                           alternate);
     } else if (picked.kind == u"history") {
         emit historyChosen(picked.sessionId, picked.sql);
+    } else if (picked.kind == u"snippet") {
+        emit snippetChosen(picked.sql);
     }
 }
 

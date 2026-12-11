@@ -14,6 +14,7 @@
 #include "sessionmanager.h"
 #include "sessionstore.h"
 #include "settings.h"
+#include "snippetstore.h"
 #include "thememanager.h"
 #include "uistate.h"
 
@@ -60,6 +61,8 @@ AppContext::~AppContext()
     m_sessions = nullptr;
     delete m_buffers;
     m_buffers = nullptr;
+    delete m_snippets;
+    m_snippets = nullptr;
     m_database.reset();
     if (s_current == this)
         s_current = nullptr;
@@ -95,6 +98,8 @@ bool AppContext::initialize(QString *error)
         qCWarning(lcApp) << "Sessions are unavailable without owlsql.db";
     m_buffers
         = new BufferStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
+    m_snippets
+        = new SnippetStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
     loadDrivers();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);

@@ -40,7 +40,7 @@ Item {
 
         anchors.fill: parent
         radius: Theme.radius.popup
-        color: Theme.color.bgRaised
+        color: Theme.color.bgSurface
         border.color: Theme.color.borderDefault
     }
 }
