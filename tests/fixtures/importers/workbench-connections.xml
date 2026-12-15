@@ -24,7 +24,9 @@
       <value _ptr_="0x55d0c3a1b0d0" type="dict" key="parameterValues">
         <value type="string" key="hostName">10.0.0.5</value>
         <value type="int" key="port">3306</value>
-        <value type="string" key="sshHost">bastion:22</value>
+        <value type="string" key="sshHost">bastion:2022</value>
+        <value type="string" key="sshUserName">ops</value>
+        <value type="string" key="sshKeyFile"></value>
         <value type="string" key="userName">app</value>
       </value>
       <value type="string" key="name">Production/Orders DB</value>

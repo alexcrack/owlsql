@@ -25,6 +25,8 @@ struct ImportedSession
 {
     SessionInfo info;
     QString password; // from the source (URL, .pgpass, .my.cnf); never from JSON exports
+    // The SSH password or key passphrase, when the source has it (DBeaver, HeidiSQL).
+    QString sshSecret;
     QStringList warnings; // about this session: an SSH tunnel left out, a missing file…
 };
 

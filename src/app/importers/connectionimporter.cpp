@@ -98,9 +98,27 @@ ImportedSession session(ConnectionParams params, const QString &name, const QStr
     return s;
 }
 
-QString tunnelWarning()
+void setTunnel(ImportedSession &s, SshOptions ssh, const QString &secret)
 {
-    return QObject::tr("Uses an SSH tunnel, which isn't imported yet: set it up on the SSH tab");
+    ssh.host = ssh.host.trimmed();
+    if (ssh.host.isEmpty()) {
+        s.warnings << QObject::tr("Uses an SSH tunnel, but its server isn't in the file: set it "
+                                  "up on the SSH tab");
+        return;
+    }
+    if (ssh.port == 0)
+        ssh.port = 22;
+    if (ssh.auth == SshOptions::Auth::Key) {
+        if (ssh.keyFile.endsWith(u".ppk"_s, Qt::CaseInsensitive))
+            s.warnings << QObject::tr("The SSH key %1 is in PuTTY's format: convert it with "
+                                      "PuTTYgen (Export OpenSSH key)")
+                              .arg(ssh.keyFile);
+        else if (const QString key = expandHome(ssh.keyFile);
+                 !key.isEmpty() && !QFileInfo::exists(key))
+            s.warnings << QObject::tr("SSH key file not found: %1").arg(ssh.keyFile);
+    }
+    s.info.ssh = std::move(ssh);
+    s.sshSecret = secret;
 }
 
 QString sibling(const QString &path, const QString &fileName)

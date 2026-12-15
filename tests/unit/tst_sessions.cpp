@@ -232,6 +232,36 @@ private slots:
         QCOMPARE(m_store->sessions().size(), 2);
     }
 
+    // Secrets that come with another tool's file (ssh-tunnels.md §6): the SSH one too, under the
+    // name its login method uses.
+    void importedSshSecrets()
+    {
+        ImportBundle bundle;
+        ImportedSession tunneled;
+        tunneled.info = sample(u"tunneled"_s);
+        tunneled.info.secretModes.clear();
+        tunneled.info.ssh = SshOptions{.host = u"bastion"_s,
+                                       .port = 22,
+                                       .user = u"deploy"_s,
+                                       .auth = SshOptions::Auth::Password,
+                                       .keyFile = {},
+                                       .useSshConfig = false};
+        tunneled.password = u"db-pw"_s;
+        tunneled.sshSecret = u"ssh-pw"_s;
+        bundle.sessions = {tunneled};
+        const Result<QList<SessionInfo>> written
+            = applyImport(*m_store, &m_secrets, bundle, ConflictPolicy::KeepBoth);
+        QVERIFY(written && written->size() == 1);
+        const SessionInfo in = written->value(0);
+        QCOMPARE(in.secretMode(secret::SshPassword), SecretMode::Keychain);
+        QCOMPARE(in.secretMode(secret::Password), SecretMode::Keychain);
+        QString value;
+        m_secrets.read(in.id, secret::SshPassword,
+                       [&](const SecretStore::Outcome &o) { value = o.value; });
+        QTRY_COMPARE(value, u"ssh-pw"_s);
+        QVERIFY(!in.secretModes.contains(secret::SshKeyPassphrase));
+    }
+
     // The import dialog's choice (design-system.md §8.7): checked sessions only, only their
     // folders, a policy per existing session, beneath a target folder.
     void selectiveImport()

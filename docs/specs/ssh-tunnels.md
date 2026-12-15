@@ -1,6 +1,6 @@
-# SSH tunnels (decisions 229, 230, 231)
+# SSH tunnels (decisions 229, 230, 231, 232)
 
-Status: slices a and b are built (§8); c and d are planned. Where this spec says *(slice b)* and so on, that
+Status: slices a–c are built (§8); d is planned. Where this spec says *(slice b)* and so on, that
 part is not built yet.
 
 Reach a database through an SSH server: OwlSql logs in to the SSH server, listens on a local
@@ -140,17 +140,22 @@ session tooltip says "Through the SSH server bastion".
 
 ## 6. Importers
 
-They map the tools' tunnel settings instead of the "SSH tunnel not imported" warning:
+The importers bring the tools' tunnel settings over (`importing::setTunnel()`); the database
+host stays as the SSH server sees it, as it is in those tools:
 
-| Tool | Where | Notes |
-|---|---|---|
-| DBeaver | `handlers.ssh_tunnel.properties` (host, port, user, authType, keyPath) | password in credentials-config.json when saved |
-| HeidiSQL | `SSHtunnelHost`, `SSHtunnelHostPort`, `SSHtunnelUser`, `SSHtunnelPrivateKey` | no password exported |
-| MySQL Workbench | `sshHost` (`host:port`), `sshUserName`, `sshKeyFile` | password in the system keychain: asked |
-| pgAdmin 4 | `TunnelHost`, `TunnelPort`, `TunnelUsername`, `TunnelIdentityFile`, `TunnelAuthentication` | no password exported |
+| Tool | Where | Login | Secret |
+|---|---|---|---|
+| DBeaver | `configuration.handlers.ssh_tunnel`: `properties` host, port, `authType` (`PASSWORD`, `PUBLIC_KEY`, `AGENT`), `keyPath`; the user in credentials-config.json (`network/ssh_tunnel`), or in the handler in older files | as `authType` | the password or passphrase from credentials-config.json, when `save-password` |
+| HeidiSQL | `SSHtunnelHost`, `SSHtunnelHostPort`, `SSHtunnelUser`, `SSHtunnelPrivateKey`, `SSHtunnelPassword` | a key file, else the password, else the agent (Pageant) | `SSHtunnelPassword`, decoded like the database password |
+| MySQL Workbench | `sshHost` (`host:port`), `sshUserName`, `sshKeyFile` | a key file, else password | none: Workbench keeps it in the system keychain |
+| pgAdmin 4 | `TunnelHost`, `TunnelPort`, `TunnelUsername`, `TunnelAuthentication` (0 password, 1 identity file), `TunnelIdentityFile` | as `TunnelAuthentication` | none: pgAdmin doesn't export it |
 
-Passwords that don't come with the file become `ask`. Until then the importers keep the
-connection without its tunnel and say so ("set it up on the SSH tab").
+A secret that comes with the file goes to the keychain like the database password (`ask` without
+a keychain); one that doesn't is asked on connect (§2). Warnings on the imported row: a key file
+not on this computer, a PuTTY `.ppk` key (HeidiSQL's plink uses them; libssh reads OpenSSH keys:
+"convert it with PuTTYgen"), and a tunnel whose SSH host isn't in the file (imported without
+it). The import dialog shows tunneled rows as "host:port/db via bastion". Jump hosts aren't
+imported (slice d).
 
 ## 7. Testing
 
@@ -163,8 +168,8 @@ connection without its tunnel and say so ("set it up on the SSH tab").
   `dbhost` is the database host as the SSH container sees it (the Docker host,
   `--add-host=host.docker.internal:host-gateway`).
 - Unit: options JSON and store round trips, export / import, drafts and validation, "via", Test
-  through an unreachable SSH server; the SSH tab in the UI smoke test. *(Slice c)*: importer
-  mappings.
+  through an unreachable SSH server; the SSH tab in the UI smoke test. Importer mappings, from
+  each tool's fixture (`tests/fixtures/importers/`), and SSH secrets stored by `applyImport()`.
 - Integration (`tst_ssh_tunnel`): PostgreSQL and MySQL through the tunnel, several connections
   over one tunnel (channels closing with them), password, agent (an `ssh-agent` the test
   starts), wrong / missing / non-private key, unknown and changed host key (in OwlSql's file and
@@ -185,5 +190,5 @@ connection without its tunnel and say so ("set it up on the SSH tab").
 |---|---|
 | a ✓ | libssh via vcpkg; `SshOptions` in the session; `SshTunnel`, one per session; agent and key-file (no passphrase) login; PostgreSQL and MySQL through it, TLS name checks; SSH tab; the test container and integration tests |
 | b ✓ | Password and key passphrase (keychain / ask); host key dialog and OwlSql's known_hosts |
-| c | Importers map tunnel settings (§6) |
+| c ✓ | Importers map tunnel settings (§6) |
 | d | `~/.ssh/config` host aliases and ProxyJump (jump hosts) |

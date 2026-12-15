@@ -65,8 +65,10 @@ QString folderFor(ImportBundle &bundle, const QString &prefix, const QStringList
 ImportedSession session(ConnectionParams params, const QString &name, const QString &source);
 // `path`'s sibling `fileName` ("" when there is none).
 QString sibling(const QString &path, const QString &fileName);
-// The warning for a session that uses an SSH tunnel (imported without it).
-QString tunnelWarning();
+// The source's SSH tunnel for `s` (ssh-tunnels.md §6), with the SSH password or the key's
+// passphrase when the source has it. Warns about a key file that isn't on this computer or is
+// PuTTY's format; without a host, the tunnel is left out with a warning.
+void setTunnel(ImportedSession &s, SshOptions ssh, const QString &secret = {});
 } // namespace importing
 
 } // namespace owl::app

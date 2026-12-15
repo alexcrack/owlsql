@@ -29,7 +29,38 @@ struct Credentials
 {
     QString user;
     QString password;
+    // The SSH tunnel's ("network/ssh_tunnel"): its password, or the key's passphrase.
+    QString sshUser;
+    QString sshPassword;
 };
+
+// handlers.ssh_tunnel: "properties" has host, port, authType (PASSWORD, PUBLIC_KEY, AGENT) and
+// keyPath; the user and password are in credentials-config.json, or in the handler in older
+// files.
+void readTunnel(ImportedSession &s, const QJsonObject &handler, const Credentials &stored)
+{
+    const QJsonObject props = handler.value(u"properties"_s).toObject();
+    SshOptions ssh;
+    ssh.host = props.value(u"host"_s).toString();
+    ssh.port = static_cast<quint16>(props.value(u"port"_s).toVariant().toUInt());
+    ssh.user = !stored.sshUser.isEmpty()
+        ? stored.sshUser
+        : handler.value(u"user"_s).toString(props.value(u"user"_s).toString());
+    const QString auth = props.value(u"authType"_s).toString();
+    if (auth == u"PUBLIC_KEY") {
+        ssh.auth = SshOptions::Auth::Key;
+        ssh.keyFile = props.value(u"keyPath"_s).toString();
+    } else if (auth == u"AGENT") {
+        ssh.auth = SshOptions::Auth::Agent;
+    } else {
+        ssh.auth = SshOptions::Auth::Password;
+    }
+    QString secret;
+    if (handler.value(u"save-password"_s).toBool() && ssh.auth != SshOptions::Auth::Agent)
+        secret = !stored.sshPassword.isEmpty() ? stored.sshPassword
+                                               : handler.value(u"password"_s).toString();
+    importing::setTunnel(s, std::move(ssh), secret);
+}
 
 // The driver OwlSql opens a DBeaver connection with, "" if none.
 QString driverOf(const QString &provider, const QString &driver)
@@ -160,10 +191,14 @@ Result<ImportBundle> DBeaverImporter::read(const QString &path, const QByteArray
         if (plain) {
             const QJsonObject all = QJsonDocument::fromJson(*plain).object();
             for (auto it = all.begin(); it != all.end(); ++it) {
-                const QJsonObject c = it.value().toObject().value(u"#connection"_s).toObject();
+                const QJsonObject entry = it.value().toObject();
+                const QJsonObject c = entry.value(u"#connection"_s).toObject();
+                const QJsonObject ssh = entry.value(u"network/ssh_tunnel"_s).toObject();
                 credentials.insert(it.key(),
                                    {.user = c.value(u"user"_s).toString(),
-                                    .password = c.value(u"password"_s).toString()});
+                                    .password = c.value(u"password"_s).toString(),
+                                    .sshUser = ssh.value(u"user"_s).toString(),
+                                    .sshPassword = ssh.value(u"password"_s).toString()});
             }
         } else {
             bundle.warnings << QObject::tr("credentials-config.json couldn't be read (a "
@@ -199,16 +234,13 @@ Result<ImportBundle> DBeaverImporter::read(const QString &path, const QByteArray
         if (c.value(u"save-password"_s).toBool())
             p.password = stored.password.isEmpty() ? config.value(u"password"_s).toString()
                                                    : stored.password;
-        const bool tunnel = config.value(u"handlers"_s)
-                                .toObject()
-                                .value(u"ssh_tunnel"_s)
-                                .toObject()
-                                .value(u"enabled"_s)
-                                .toBool();
+        const QJsonObject tunnel
+            = config.value(u"handlers"_s).toObject().value(u"ssh_tunnel"_s).toObject();
+        const bool sqlite = p.driverId == u"sqlite";
 
         ImportedSession s = importing::session(std::move(p), name, id());
-        if (tunnel)
-            s.warnings << importing::tunnelWarning();
+        if (tunnel.value(u"enabled"_s).toBool() && !sqlite)
+            readTunnel(s, tunnel, stored);
         s.info.safetyLevel = levelOf(config.value(u"type"_s).toString());
         s.info.notes = c.value(u"description"_s).toString();
         s.info.options.readOnly = c.value(u"read-only"_s).toBool();

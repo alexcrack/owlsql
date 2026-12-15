@@ -719,7 +719,10 @@ QVariantMap SessionManager::inspectImportPath(const QString &path)
             {QStringLiteral("name"), s.info.name},
             {QStringLiteral("driverId"), s.info.driverId},
             {QStringLiteral("driverName"), driver ? driver->displayName() : s.info.driverId},
-            {QStringLiteral("endpoint"), endpointOf(s.info)},
+            {QStringLiteral("endpoint"),
+             s.info.ssh && Session::usesTunnel(s.info)
+                 ? endpointOf(s.info) + tr(" via %1").arg(s.info.ssh->host)
+                 : endpointOf(s.info)},
             {QStringLiteral("folder"), folderPathOf(bundle, s.info.folderId)},
             {QStringLiteral("hasPassword"), !s.password.isEmpty()},
             {QStringLiteral("status"),

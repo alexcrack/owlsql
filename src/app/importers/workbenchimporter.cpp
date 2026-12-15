@@ -171,8 +171,19 @@ Result<ImportBundle> WorkbenchImporter::read(const QString &path, const QByteArr
         p.ssl.certFile = values->value(u"sslCert");
         p.ssl.keyFile = values->value(u"sslKey");
         ImportedSession s = importing::session(std::move(p), name, id());
-        if (driver.endsWith(u"native_sshtun"))
-            s.warnings << importing::tunnelWarning();
+        if (driver.endsWith(u"native_sshtun")) {
+            // sshHost is "host:port"; a key file, else the password (in Workbench's keychain:
+            // asked here).
+            SshOptions ssh;
+            const QString hostPort = values->value(u"sshHost");
+            const qsizetype colon = hostPort.lastIndexOf(u':');
+            ssh.host = colon < 0 ? hostPort : hostPort.left(colon);
+            ssh.port = colon < 0 ? 22 : static_cast<quint16>(hostPort.mid(colon + 1).toUInt());
+            ssh.user = values->value(u"sshUserName");
+            ssh.keyFile = values->value(u"sshKeyFile");
+            ssh.auth = ssh.keyFile.isEmpty() ? SshOptions::Auth::Password : SshOptions::Auth::Key;
+            importing::setTunnel(s, std::move(ssh), values->value(u"sshPassword"));
+        }
         s.info.folderId = importing::folderFor(bundle, u"workbench:"_s, names);
         bundle.sessions.append(std::move(s));
     }
