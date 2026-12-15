@@ -157,7 +157,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] b. Password and key passphrase (keychain / ask); host key dialog and known_hosts —
     decision 231 (#67).
   - [x] c. Importers map the tools' tunnel settings — decision 232 (#68).
-  - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233.
+  - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
 - [ ] Find text across database.
