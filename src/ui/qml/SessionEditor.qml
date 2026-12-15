@@ -64,7 +64,25 @@ Frame {
         list.push(sshField("user", "text", qsTr("User"), false, qsTr("Your login name")));
         list.push(sshField("auth", "choice", qsTr("Log in with"), false, ""));
         list.push(sshField("keyFile", "file", qsTr("Key file"), true, "~/.ssh/id_ed25519"));
+        // The login's secret, stored in draft.ssh.secret: one field per method that takes one.
+        const password = sshField("secret", "password", qsTr("SSH password"), false, "");
+        password.auth = "password";
+        list.push(password);
+        const passphrase = sshField("secret", "password", qsTr("Key passphrase"), false, qsTr(
+                                        "Asked on connect if the key has one"));
+        passphrase.auth = "key";
+        list.push(passphrase);
         return list;
+    }
+
+    // Whether an SSH tab field applies to the chosen login method.
+    function isSshShown(field: var): bool {
+        const auth = draft.ssh?.auth ?? "agent";
+        if (field.key === "keyFile")
+            return auth === "key";
+        if (field.key === "secret")
+            return auth === field.auth;
+        return true;
     }
 
     function sshField(key: string, type: string, label: string, required: bool, placeholder: string):
@@ -86,6 +104,10 @@ Frame {
                                           {
                                               value: "key",
                                               label: qsTr("Key file")
+                                          },
+                                          {
+                                              value: "password",
+                                              label: qsTr("Password")
                                           }
                                       ] : []
         };
@@ -564,12 +586,15 @@ Frame {
                                             required property var modelData
 
                                             field: modelData
-                                            visible: modelData.key !== "keyFile"
-                                                     || sshPane.ssh.auth === "key"
+                                            visible: root.isSshShown(modelData)
                                             Layout.fillWidth: true
-                                            Layout.columnSpan: modelData.type === "file" ? 2 : 1
+                                            Layout.columnSpan: ["file", "password"].includes(
+                                                modelData.type) ? 2 : 1
                                             value: sshPane.ssh[modelData.key]
                                             error: root.errors["ssh." + modelData.key] ?? ""
+                                            passwordNote: sshPane.ssh.hasStoredSecret ? qsTr(
+                                                                                            "Stored in the keychain") :
+                                                                                        ""
                                             onEdited: value => root.setSsh(modelData.key, value)
                                             onBrowseRequested: {
                                                 fileDialog.key = "ssh." + modelData.key;
@@ -577,6 +602,19 @@ Frame {
                                             }
                                         }
                                     }
+                                }
+
+                                CheckBox {
+                                    objectName: "sshSaveSecret"
+                                    visible: (sshPane.ssh.auth ?? "agent") !== "agent"
+                                    enabled: sshPane.on && Sessions.keychainAvailable
+                                    text: !Sessions.keychainAvailable ? qsTr(
+                                                                            "No keychain available — it is asked on connect") :
+                                                                        sshPane.ssh.auth === "key"
+                                                                        ? qsTr("Save the passphrase in the system keychain") :
+                                                                          qsTr("Save the SSH password in the system keychain")
+                                    checked: sshPane.ssh.saveSecret ?? false
+                                    onToggled: root.setSsh("saveSecret", checked)
                                 }
                             }
 

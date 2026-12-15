@@ -456,6 +456,45 @@ private slots:
         QTRY_COMPARE(stored, u"typed"_s);
     }
 
+    // Through an SSH server: its secret first, from the keychain or asked, then the database's.
+    void asksForEachSecretInTurn()
+    {
+        SessionInfo info = sample(u"ssh-ask"_s);
+        info.id = newId();
+        info.options.startupScript.clear();
+        info.ssh = SshOptions{.host = u"127.0.0.1"_s,
+                              .port = 1,
+                              .user = u"deploy"_s,
+                              .auth = SshOptions::Auth::Key,
+                              .keyFile = u"/nonexistent"_s,
+                              .useSshConfig = false};
+        info.secretModes.insert(secret::SshKeyPassphrase, SecretMode::Ask);
+        info.secretModes.insert(secret::Password, SecretMode::Ask);
+        Session session(info, &m_driver, &m_secrets);
+        QSignalSpy asked(&session, &Session::passwordRequired);
+        QSignalSpy failed(&session, &Session::failed);
+        session.connectToServer();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(session.askingFor(), secret::SshKeyPassphrase);
+        session.providePassword(u"phrase"_s);
+        QCOMPARE(asked.size(), 2);
+        QCOMPARE(session.askingFor(), secret::Password);
+        session.providePassword(u"db"_s);
+        QVERIFY(failed.wait(20'000)); // nothing listens on port 1
+        QCOMPARE(session.state(), Session::State::Failed);
+
+        // The SSH password stored, a database one asked: only the latter.
+        info.ssh->auth = SshOptions::Auth::Password;
+        info.secretModes.remove(secret::SshKeyPassphrase);
+        info.secretModes.insert(secret::SshPassword, SecretMode::Keychain);
+        m_secrets.write(info.id, secret::SshPassword, u"stored"_s);
+        Session stored(info, &m_driver, &m_secrets);
+        QSignalSpy askedOnce(&stored, &Session::passwordRequired);
+        stored.connectToServer();
+        QVERIFY(askedOnce.wait());
+        QCOMPARE(stored.askingFor(), secret::Password);
+    }
+
     void askModeAndNoneMode()
     {
         SessionInfo info = sample(u"modes"_s);

@@ -43,6 +43,7 @@ qt_add_qml_module(owlsql_ui
         qml/StagedBar.qml
         qml/ObjectTreeRow.qml
         qml/PasswordDialog.qml
+        qml/HostKeyDialog.qml
         qml/SafetyBadge.qml
         qml/SessionEditor.qml
         qml/SessionList.qml

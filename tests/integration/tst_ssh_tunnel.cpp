@@ -6,6 +6,8 @@
 #include "mysqldriver.h"
 #include "owl/core/connectionworker.h"
 #include "pgdriver.h"
+#include "secretstore.h"
+#include "session.h"
 #include "sshtestserver.h"
 
 #include <QFile>
@@ -287,6 +289,30 @@ private slots:
         QVERIFY(startError(c).contains(u"not a private key"_s));
     }
 
+    // An encrypted key: its passphrase, or a request for one (slice b).
+    void keyPassphrase()
+    {
+        const test::TestServer server = pgServer();
+        SshTunnelConfig c = configFor(server);
+        c.ssh.keyFile = fixtures + u"/id_ed25519_encrypted"_s;
+        {
+            SshTunnel tunnel(c);
+            const Result<ConnectionParams> routed = tunnel.route(server.params);
+            QVERIFY(!routed);
+            QVERIFY2(routed.error().message.contains(u"protected by a passphrase"_s),
+                     qPrintable(routed.error().message));
+            QVERIFY(tunnel.needsPassphrase());
+        }
+        c.keyPassphrase = u"wrong"_s;
+        QVERIFY(startError(c).contains(u"wrong passphrase"_s));
+        c.keyPassphrase = u"owlsql-passphrase"_s;
+        QCOMPARE(startError(c), QString());
+        // A plain key needs none.
+        SshTunnel plain(configFor(server));
+        QVERIFY(plain.route(server.params));
+        QVERIFY(!plain.needsPassphrase());
+    }
+
     void hostKeys()
     {
         SshTunnelConfig c = configFor(pgServer());
@@ -294,6 +320,15 @@ private slots:
         const QString unknown = startError(c);
         QVERIFY2(unknown.contains(u"is not known"_s) && unknown.contains(u"SHA256:"_s),
                  qPrintable(unknown));
+        {
+            // The key the dialog shows: the one the server presents.
+            SshTunnel tunnel(c);
+            QVERIFY(!tunnel.route(pgServer().params));
+            const SshHostKey key = tunnel.unknownHostKey().value_or(SshHostKey{});
+            QVERIFY(!key.fingerprint.isEmpty() && unknown.contains(key.fingerprint));
+            QCOMPARE(key.host, m_host);
+            QCOMPARE(key.port, m_port);
+        }
 
         // Another key for the same host: refused, no matter what.
         const QString changed = m_dir.filePath(u"changed_known_hosts"_s);
@@ -313,6 +348,53 @@ private slots:
         c.knownHostsFile = knownHosts();
         c.userKnownHostsFile = changed;
         QVERIFY(startError(c).contains(u"changed"_s));
+    }
+
+    // A session connecting through a server it doesn't know yet, with its SSH password asked:
+    // the password, the host key, then connected, without asking twice (ssh-tunnels.md §4).
+    void sessionAsksThenTrusts()
+    {
+        const test::TestServer server = pgServer();
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        const SshTunnelConfig config = configFor(server);
+        SessionInfo info;
+        info.id = u"tunneled"_s;
+        info.name = u"tunneled"_s;
+        info.driverId = u"postgres"_s;
+        info.params = server.params;
+        info.params.password.clear();
+        if (!m_dbHost.isEmpty()) // as the SSH server sees it
+            info.params.host = m_dbHost;
+        info.ssh = config.ssh;
+        info.ssh->auth = SshOptions::Auth::Password;
+        // The database password in the keychain; no mode for the SSH one.
+        MemorySecretStore secrets;
+        secrets.write(info.id, secret::Password, server.params.password);
+        info.secretModes.insert(secret::Password, SecretMode::Keychain);
+
+        const QString knownHostsFile = m_dir.filePath(u"session_known_hosts"_s);
+        Session session(info, &m_pg, &secrets);
+        session.setSshKnownHostsFile(knownHostsFile);
+        QSignalSpy asked(&session, &Session::passwordRequired);
+        QSignalSpy unknown(&session, &Session::hostKeyUnknown);
+        QSignalSpy connected(&session, &Session::connected);
+        QSignalSpy failed(&session, &Session::failed);
+
+        session.connectToServer();
+        QTRY_COMPARE(asked.size(), 1); // no mode saved for the SSH password: asked
+        QCOMPARE(session.askingFor(), secret::SshPassword);
+        session.providePassword(m_password);
+        QVERIFY(unknown.wait(20000));
+        QCOMPARE(session.state(), Session::State::NeedsHostKey);
+        const std::optional<SshHostKey> key = session.unknownHostKey();
+        QVERIFY(key.has_value());
+        session.trustHostKey();
+        QVERIFY2(connected.wait(20000),
+                 qPrintable(failed.isEmpty() ? QString()
+                                             : failed.first().first().value<DbError>().message));
+        QCOMPARE(asked.size(), 1);
+        QVERIFY(QFile(knownHostsFile).size() > 0);
     }
 
     // The SSH server can't reach the database: said in SSH's words, not "connection closed".

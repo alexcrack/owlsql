@@ -59,6 +59,12 @@ public:
     Result<quint16> start();
     // The number of forwarded connections now open (tests).
     int forwardCount() const;
+    // The SSH server's key when the last route() failed because the key is not known (§4): what
+    // the dialog asks the user to trust.
+    std::optional<SshHostKey> unknownHostKey() const;
+    // Whether the last route() failed because the key file is encrypted and no passphrase was
+    // given.
+    bool needsPassphrase() const;
 
     const SshTunnelConfig &config() const { return m_config; }
 
@@ -71,11 +77,17 @@ public:
 private:
     class Engine;
 
-    void setForwardError(const DbError &error); // from the engine
+    // From the engine.
+    void setForwardError(const DbError &error);
+    void setUnknownHostKey(const SshHostKey &key);
+    void setNeedsPassphrase();
 
     SshTunnelConfig m_config;
-    QMutex m_mutex;
-    std::optional<DbError> m_forwardError; // since the last route(); guarded by m_mutex
+    mutable QMutex m_mutex;
+    // Since the last route(); guarded by m_mutex.
+    std::optional<DbError> m_forwardError;
+    std::optional<SshHostKey> m_unknownHostKey;
+    bool m_needsPassphrase = false;
     QThread *m_thread;
     Engine *m_engine; // lives on m_thread
 };

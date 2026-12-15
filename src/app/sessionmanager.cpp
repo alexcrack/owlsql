@@ -15,6 +15,8 @@
 #include <QFile>
 #include <QFileInfo>
 
+#include <functional>
+
 namespace owl::app {
 
 namespace {
@@ -53,6 +55,8 @@ QString stateName(Session::State state)
         return QStringLiteral("connected");
     case Session::State::Failed:
         return QStringLiteral("failed");
+    case Session::State::NeedsHostKey:
+        return QStringLiteral("needsHostKey");
     case Session::State::Disconnected:
         break;
     }
@@ -189,16 +193,52 @@ QVariantList SessionManager::form(const QString &driverId) const
 
 namespace {
 
-// The draft's "ssh" map (the session editor's SSH tab): enabled, host, port, user, auth, keyFile.
-QVariantMap sshDraft(const std::optional<SshOptions> &ssh)
+// The draft's "ssh" map (the session editor's SSH tab): enabled, host, port, user, auth, keyFile,
+// and the login's secret (the password or the key's passphrase): `secret` as typed (never
+// filled in), `saveSecret` (keychain, else asked), `hasStoredSecret`.
+QVariantMap sshDraft(const SessionInfo &info, bool keychain)
 {
-    const SshOptions o = ssh.value_or(SshOptions{});
-    return {{QStringLiteral("enabled"), ssh.has_value()},
+    const SshOptions o = info.ssh.value_or(SshOptions{});
+    const QLatin1StringView name = Session::sshSecret(o);
+    const SecretMode mode = name.isEmpty() ? SecretMode::None : info.secretMode(name);
+    return {{QStringLiteral("enabled"), info.ssh.has_value()},
             {QStringLiteral("host"), o.host},
             {QStringLiteral("port"), o.port},
             {QStringLiteral("user"), o.user},
             {QStringLiteral("auth"), sshAuthName(o.auth)},
-            {QStringLiteral("keyFile"), o.keyFile}};
+            {QStringLiteral("keyFile"), o.keyFile},
+            {QStringLiteral("secret"), QString()},
+            {QStringLiteral("saveSecret"), mode != SecretMode::Ask && keychain},
+            {QStringLiteral("hasStoredSecret"), mode == SecretMode::Keychain}};
+}
+
+// How saving a draft changes one secret: its new mode, and what to write or remove.
+struct SecretChange
+{
+    QLatin1StringView name;
+    SecretMode mode = SecretMode::None;
+    QString typed;
+    bool wasStored = false;
+};
+
+// `used`: the session needs the secret (the form has the field, the login method takes it).
+// Saved in the keychain: a typed value is stored, a blank one keeps what is stored or means
+// none (trust / peer login, a key without a passphrase). Not saved: asked on connect — except a
+// key's passphrase, asked only when the key turns out to be encrypted (Session::openMeta).
+SecretChange secretChange(const SessionInfo &info, QLatin1StringView name, bool used,
+                          const QString &typed, bool save)
+{
+    SecretChange c{.name = name,
+                   .mode = SecretMode::None,
+                   .typed = typed,
+                   .wasStored = info.secretMode(name) == SecretMode::Keychain};
+    if (used) {
+        if (save)
+            c.mode = !typed.isEmpty() || c.wasStored ? SecretMode::Keychain : SecretMode::None;
+        else
+            c.mode = name == secret::SshKeyPassphrase ? SecretMode::None : SecretMode::Ask;
+    }
+    return c;
 }
 
 std::optional<SshOptions> sshFromDraft(const QVariantMap &draft)
@@ -213,6 +253,29 @@ std::optional<SshOptions> sshFromDraft(const QVariantMap &draft)
     o.auth = sshAuthFromName(draft.value(QStringLiteral("auth")).toString());
     o.keyFile = draft.value(QStringLiteral("keyFile")).toString().trimmed();
     return o;
+}
+
+} // namespace
+
+namespace {
+
+// Reads `names` from the keychain one after the other into `values`, then calls `done`.
+void readSecrets(SecretStore *secrets, const QString &sessionId, QList<QLatin1StringView> names,
+                 QHash<QString, QString> values,
+                 const std::function<void(const QHash<QString, QString> &)> &done)
+{
+    if (names.isEmpty() || !secrets) {
+        done(values);
+        return;
+    }
+    const QLatin1StringView name = names.takeFirst();
+    secrets->read(
+        sessionId, name,
+        [secrets, sessionId, names, values, done, name](const SecretStore::Outcome &o) mutable {
+            if (o.ok)
+                values.insert(name, o.value);
+            readSecrets(secrets, sessionId, names, values, done);
+        });
 }
 
 } // namespace
@@ -235,7 +298,7 @@ QVariantMap SessionManager::toDraft(const SessionInfo &info, const QString &pass
             {QStringLiteral("notes"), info.notes},
             {QStringLiteral("startupScript"), info.options.startupScript},
             {QStringLiteral("readOnly"), info.options.readOnly},
-            {QStringLiteral("ssh"), sshDraft(info.ssh)},
+            {QStringLiteral("ssh"), sshDraft(info, keychainAvailable())},
             {QStringLiteral("savePassword"), mode != SecretMode::Ask && keychainAvailable()},
             {QStringLiteral("hasStoredPassword"), mode == SecretMode::Keychain},
             {QStringLiteral("values"), values}};
@@ -346,24 +409,33 @@ QVariantMap SessionManager::save(const QVariantMap &draft)
         return result(false, info.error().message);
 
     const bool hasPasswordField = driverFor(info->driverId)->connectionForm().field(u"password");
-    const bool wasStored = info->secretMode(secret::Password) == SecretMode::Keychain;
-    SecretMode mode = SecretMode::None;
-    if (hasPasswordField) {
-        if (draft.value(QStringLiteral("savePassword")).toBool() && keychainAvailable()) {
-            // Typed: store it. Blank: keep what is stored, or none (trust / peer login).
-            mode = !password.isEmpty() || wasStored ? SecretMode::Keychain : SecretMode::None;
-        } else {
-            mode = SecretMode::Ask;
-        }
+    const QVariantMap ssh = draft.value(QStringLiteral("ssh")).toMap();
+    const QLatin1StringView sshSecret = Session::sshSecretOf(*info);
+    const QString sshTyped = ssh.value(QStringLiteral("secret")).toString();
+    const bool saveSsh = ssh.value(QStringLiteral("saveSecret")).toBool() && keychainAvailable();
+    const QList<SecretChange> changes{
+        secretChange(*info, secret::Password, hasPasswordField, password,
+                     draft.value(QStringLiteral("savePassword")).toBool() && keychainAvailable()),
+        secretChange(*info, secret::SshPassword, sshSecret == secret::SshPassword, sshTyped,
+                     saveSsh),
+        secretChange(*info, secret::SshKeyPassphrase, sshSecret == secret::SshKeyPassphrase,
+                     sshTyped, saveSsh),
+    };
+    for (const SecretChange &c : changes) {
+        if (c.name == secret::Password || c.mode != SecretMode::None)
+            info->secretModes.insert(c.name, c.mode);
+        else
+            info->secretModes.remove(c.name);
     }
-    info->secretModes.insert(secret::Password, mode);
     const Result<SessionInfo> saved = m_store->saveSession(*info);
     if (!saved)
         return result(false, saved.error().message);
-    if (mode == SecretMode::Keychain && !password.isEmpty())
-        m_secrets->write(saved->id, secret::Password, password);
-    else if (mode != SecretMode::Keychain && wasStored && m_secrets)
-        m_secrets->remove(saved->id, secret::Password);
+    for (const SecretChange &c : changes) {
+        if (c.mode == SecretMode::Keychain && !c.typed.isEmpty())
+            m_secrets->write(saved->id, c.name, c.typed);
+        else if (c.mode != SecretMode::Keychain && c.wasStored && m_secrets)
+            m_secrets->remove(saved->id, c.name);
+    }
     QVariantMap out = result(true);
     out.insert(QStringLiteral("id"), saved->id);
     return out;
@@ -445,19 +517,12 @@ void SessionManager::test(const QVariantMap &draft)
         emit testFinished(false, info.error().message);
         return;
     }
+    m_testDraft = draft;
+    m_testHostKey.reset();
     IDriver *driver = driverFor(info->driverId);
-    ConnectionParams params = info->params;
-    params.password = password;
     QStringList startup;
     for (const StatementSpan &s : driver->dialect().split(info->options.startupScript))
         startup << s.in(info->options.startupScript).toString();
-
-    // Through the SSH server, as the session would connect; its own tunnel, closed with the
-    // test's connection.
-    std::shared_ptr<SshTunnel> tunnel;
-    if (Session::usesTunnel(*info))
-        tunnel
-            = std::make_shared<SshTunnel>(Session::tunnelConfig(*info, *driver, m_knownHostsFile));
 
     m_testWorker = std::make_unique<ConnectionWorker>(driver);
     ConnectionWorker *worker = m_testWorker.get();
@@ -466,28 +531,54 @@ void SessionManager::test(const QVariantMap &draft)
         finishTest(true, tr("Connected to %1 %2").arg(server.product, server.version));
     });
     connect(worker, &ConnectionWorker::openFailed, this,
-            [this](const DbError &error) { finishTest(false, error.toString()); });
+            [this, name = info->name](const DbError &error) {
+                // An SSH server not known yet: the dialog offers to trust it and test again.
+                if (m_testTunnel)
+                    m_testHostKey = m_testTunnel->unknownHostKey();
+                finishTest(false, error.toString());
+                if (m_testHostKey)
+                    requestHostKey({}, name, *m_testHostKey);
+            });
     emit testingChanged();
 
-    // A blank password on a session that has one stored: test with the stored one.
-    const bool useStored = password.isEmpty() && !info->id.isEmpty() && m_secrets
-        && info->secretMode(secret::Password) == SecretMode::Keychain;
-    if (!useStored) {
-        worker->open(params, startup, tunnel);
-        return;
+    // The secrets typed in the form; blank ones that are stored come from the keychain.
+    QHash<QString, QString> typed{{secret::Password, password}};
+    QList<QLatin1StringView> stored;
+    const QLatin1StringView sshSecret = Session::sshSecretOf(*info);
+    if (!sshSecret.isEmpty())
+        typed.insert(
+            sshSecret,
+            draft.value(QStringLiteral("ssh")).toMap().value(QStringLiteral("secret")).toString());
+    for (auto it = typed.cbegin(); it != typed.cend(); ++it) {
+        const QLatin1StringView name = it.key() == secret::Password ? secret::Password : sshSecret;
+        if (it.value().isEmpty() && !info->id.isEmpty() && m_secrets
+            && info->secretMode(name) == SecretMode::Keychain)
+            stored << name;
     }
-    m_secrets->read(info->id, secret::Password,
-                    [this, worker = QPointer(worker), params, startup,
-                     tunnel](const SecretStore::Outcome &o) mutable {
-                        if (!worker || worker != m_testWorker.get())
-                            return;
-                        params.password = o.value;
-                        worker->open(params, startup, tunnel);
-                    });
+
+    const auto go = [this, worker = QPointer(worker), info = *info, startup,
+                     driver](const QHash<QString, QString> &values) {
+        if (!worker || worker != m_testWorker.get())
+            return;
+        ConnectionParams params = info.params;
+        params.password = values.value(secret::Password);
+        // Through the SSH server, as the session would connect; its own tunnel, closed with
+        // the test's connection.
+        m_testTunnel.reset();
+        if (Session::usesTunnel(info)) {
+            SshTunnelConfig config = Session::tunnelConfig(info, *driver, m_knownHostsFile);
+            config.password = values.value(secret::SshPassword);
+            config.keyPassphrase = values.value(secret::SshKeyPassphrase);
+            m_testTunnel = std::make_shared<SshTunnel>(config);
+        }
+        worker->open(params, startup, m_testTunnel);
+    };
+    readSecrets(m_secrets, info->id, stored, typed, go);
 }
 
 void SessionManager::finishTest(bool ok, const QString &message)
 {
+    m_testTunnel.reset(); // the worker still holds it until its connection closes
     if (m_testWorker)
         m_testWorker.release()->deleteLater(); // we are inside its signal
     emit testingChanged();
@@ -500,6 +591,7 @@ void SessionManager::cancelTest()
         return;
     // The connect may block for its timeout: let it end on its own and drop the answer.
     ConnectionWorker *worker = m_testWorker.release();
+    m_testTunnel.reset();
     disconnect(worker, nullptr, this, nullptr);
     connect(worker, &ConnectionWorker::opened, worker, &QObject::deleteLater);
     connect(worker, &ConnectionWorker::openFailed, worker, &QObject::deleteLater);
@@ -776,7 +868,10 @@ void SessionManager::open(const QString &sessionId)
         if (s->state() == Session::State::Failed || s->state() == Session::State::Disconnected)
             s->connectToServer();
         else if (s->state() == Session::State::NeedsPassword)
-            emit passwordRequested(sessionId, s->info().name);
+            requestSecret(s);
+        else if (const auto key = s->unknownHostKey();
+                 key && s->state() == Session::State::NeedsHostKey)
+            requestHostKey(sessionId, s->info().name, *key);
         return;
     }
     if (!m_store)
@@ -801,8 +896,11 @@ void SessionManager::open(const QString &sessionId)
         if (sessionId == m_active)
             emit activeSessionChanged();
     });
-    connect(s, &Session::passwordRequired, this,
-            [this, s, sessionId] { emit passwordRequested(sessionId, s->info().name); });
+    connect(s, &Session::passwordRequired, this, [this, s] { requestSecret(s); });
+    connect(s, &Session::hostKeyUnknown, this, [this, s, sessionId] {
+        if (const std::optional<SshHostKey> key = s->unknownHostKey())
+            requestHostKey(sessionId, s->info().name, *key);
+    });
     connect(s, &Session::connected, this, [this, sessionId] {
         if (m_store)
             (void)m_store->markUsed(sessionId);
@@ -826,6 +924,46 @@ void SessionManager::open(const QString &sessionId)
     setActiveSession(sessionId);
     m_model->refreshStates();
     s->connectToServer();
+}
+
+void SessionManager::requestSecret(const Session *session)
+{
+    const SessionInfo &info = session->info();
+    const QLatin1StringView asking = session->askingFor();
+    QString title = tr("Password for %1").arg(info.name);
+    if (info.ssh && asking == secret::SshPassword) {
+        title = tr("SSH password for %1")
+                    .arg(info.ssh->user.isEmpty() ? info.ssh->host
+                                                  : info.ssh->user + u'@' + info.ssh->host);
+    } else if (info.ssh && asking == secret::SshKeyPassphrase) {
+        title = tr("Passphrase for %1").arg(info.ssh->keyFile);
+    }
+    emit passwordRequested(info.id, info.name, title);
+}
+
+void SessionManager::requestHostKey(const QString &requestId, const QString &name,
+                                    const SshHostKey &key)
+{
+    const QString host
+        = key.port == 22 ? key.host : QStringLiteral("%1:%2").arg(key.host).arg(key.port);
+    emit hostKeyRequested(requestId, name, host, key.type, key.fingerprint);
+}
+
+void SessionManager::trustHostKey(const QString &requestId)
+{
+    if (!requestId.isEmpty()) {
+        if (Session *s = session(requestId))
+            s->trustHostKey();
+        return;
+    }
+    const std::optional<SshHostKey> key = std::exchange(m_testHostKey, std::nullopt);
+    if (!key)
+        return;
+    if (const Result<void> r = SshTunnel::trustHostKey(m_knownHostsFile, *key); !r) {
+        emit testFinished(false, r.error().message);
+        return;
+    }
+    test(m_testDraft);
 }
 
 void SessionManager::providePassword(const QString &sessionId, const QString &password,

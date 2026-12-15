@@ -115,6 +115,14 @@ Result<SshHostKey> hostKeyOf(ssh_session s, const QString &host, quint16 port)
     return out;
 }
 
+// libssh's passphrase callback when there is none: notes that the key is encrypted.
+int noPassphrase(const char * /*prompt*/, char * /*buffer*/, size_t /*length*/, int /*echo*/,
+                 int /*verify*/, void *encrypted)
+{
+    *static_cast<bool *>(encrypted) = true;
+    return -1;
+}
+
 QString hostLabel(const SshOptions &ssh)
 {
     return ssh.port == 22 ? ssh.host : u"%1:%2"_s.arg(ssh.host).arg(ssh.port);
@@ -253,11 +261,11 @@ private:
         case SSH_KNOWN_HOSTS_UNKNOWN:
         case SSH_KNOWN_HOSTS_NOT_FOUND: {
             const Result<SshHostKey> key = hostKeyOf(s, m_config.ssh.host, m_config.ssh.port);
+            if (key)
+                m_tunnel->setUnknownHostKey(*key); // for the dialog that asks to trust it
             return fail(sshError(
                 DbError::Category::Connection,
-                QObject::tr("SSH: the host key of %1 is not known (%2 %3). "
-                            "Connect once with ssh to add it to "
-                            "~/.ssh/known_hosts")
+                QObject::tr("SSH: the host key of %1 is not known (%2 %3)")
                     .arg(host, key ? key->type : QString(), key ? key->fingerprint : QString())));
         }
         case SSH_KNOWN_HOSTS_ERROR:
@@ -292,13 +300,19 @@ private:
             const QString path = expandHome(ssh.keyFile);
             const QByteArray passphrase = m_config.keyPassphrase.toUtf8();
             ssh_key raw = nullptr;
+            bool encrypted = false; // libssh asked for a passphrase we don't have
             if (ssh_pki_import_privkey_file(QFile::encodeName(path).constData(),
                                             passphrase.isEmpty() ? nullptr : passphrase.constData(),
-                                            nullptr, nullptr, &raw)
+                                            &noPassphrase, &encrypted, &raw)
                 != SSH_OK) {
-                const QString why = !QFileInfo::exists(path)
-                    ? QObject::tr("the file does not exist")
-                    : QObject::tr("not a private key, or protected by a passphrase");
+                QString why = QObject::tr("not a private key");
+                if (!QFileInfo::exists(path))
+                    why = QObject::tr("the file does not exist");
+                else if (encrypted) {
+                    why = QObject::tr("it is protected by a passphrase");
+                    m_tunnel->setNeedsPassphrase(); // the session asks for it and tries again
+                } else if (!passphrase.isEmpty())
+                    why = QObject::tr("wrong passphrase, or not a private key");
                 return fail(sshError(DbError::Category::Auth,
                                      QObject::tr("SSH: cannot read the key file %1: %2")
                                          .arg(QDir::toNativeSeparators(path), why)));
@@ -521,6 +535,8 @@ Result<ConnectionParams> SshTunnel::route(const ConnectionParams &params)
     {
         const QMutexLocker lock(&m_mutex);
         m_forwardError.reset();
+        m_unknownHostKey.reset();
+        m_needsPassphrase = false;
     }
     const Result<quint16> port = start();
     if (!port)
@@ -536,6 +552,30 @@ DbError SshTunnel::routeError(const DbError &driverError)
 {
     const QMutexLocker lock(&m_mutex);
     return m_forwardError.value_or(driverError);
+}
+
+void SshTunnel::setUnknownHostKey(const SshHostKey &key)
+{
+    const QMutexLocker lock(&m_mutex);
+    m_unknownHostKey = key;
+}
+
+std::optional<SshHostKey> SshTunnel::unknownHostKey() const
+{
+    const QMutexLocker lock(&m_mutex);
+    return m_unknownHostKey;
+}
+
+void SshTunnel::setNeedsPassphrase()
+{
+    const QMutexLocker lock(&m_mutex);
+    m_needsPassphrase = true;
+}
+
+bool SshTunnel::needsPassphrase() const
+{
+    const QMutexLocker lock(&m_mutex);
+    return m_needsPassphrase;
 }
 
 void SshTunnel::setForwardError(const DbError &error)
