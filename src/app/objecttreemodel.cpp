@@ -491,6 +491,9 @@ void ObjectTreeModel::sessionStateChanged(const QString &sessionId)
     } else if (state == u"needsPassword") {
         if (wanted)
             showMessage(node, tr("Waiting for the password…"), false, true);
+    } else if (state == u"needsHostKey") {
+        if (wanted)
+            showMessage(node, tr("Waiting for the SSH host key to be trusted…"), false, true);
     } else if (state == u"failed") {
         node->loaded = false;
         node->loading = false;

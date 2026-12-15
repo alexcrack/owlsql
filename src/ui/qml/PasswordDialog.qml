@@ -5,23 +5,25 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// Asked when a session has no stored password (secret mode "ask", nothing in the keychain, or no
-// keychain at all).
+// Asked when a session has no stored secret — the database password, the SSH password or the SSH
+// key's passphrase (secret mode "ask", nothing in the keychain, or no keychain at all).
 Dialog {
     id: root
 
     property string sessionId
     property string sessionName
+    property string prompt // "SSH password for deploy@bastion"
 
-    function ask(id: string, name: string) {
+    function ask(id: string, name: string, title: string) {
         sessionId = id;
         sessionName = name;
+        prompt = title;
         password.text = "";
         remember.checked = false;
         open();
     }
 
-    title: qsTr("Password for %1").arg(sessionName)
+    title: prompt !== "" ? prompt : qsTr("Password for %1").arg(sessionName)
     modal: true
     width: 400
     standardButtons: Dialog.Ok | Dialog.Cancel

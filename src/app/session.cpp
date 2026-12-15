@@ -34,62 +34,98 @@ void Session::setState(State state)
     emit stateChanged();
 }
 
+QList<QLatin1StringView> Session::secretsToResolve() const
+{
+    QList<QLatin1StringView> out;
+    // The SSH server first: it is where a connect starts.
+    if (const QLatin1StringView ssh = sshSecretOf(m_info); !ssh.isEmpty())
+        out << ssh;
+    out << secret::Password;
+    return out;
+}
+
 void Session::connectToServer()
 {
     if (m_state == State::Connecting || m_state == State::Connected)
         return;
-    const quint64 attempt = ++m_attempt;
+    ++m_attempt;
     m_lastError = {};
-    switch (m_info.secretMode(secret::Password)) {
-    case SecretMode::None:
-        m_password.clear();
-        openMeta();
+    m_secretValues.clear();
+    m_pending = secretsToResolve();
+    resolveNextSecret();
+}
+
+void Session::resolveNextSecret()
+{
+    while (!m_pending.isEmpty()) {
+        const QLatin1StringView name = m_pending.takeFirst();
+        SecretMode mode = m_info.secretMode(name);
+        // A password login always takes one; a key's passphrase is asked when it turns out to
+        // be encrypted (openMeta).
+        if (mode == SecretMode::None && name == secret::SshPassword)
+            mode = SecretMode::Ask;
+        if (mode == SecretMode::None)
+            continue;
+        if (mode == SecretMode::Ask || !m_secrets || !m_secrets->isAvailable()) {
+            m_asking = name; // no keychain on this system: ask instead
+            setState(State::NeedsPassword);
+            emit passwordRequired();
+            return;
+        }
+        setState(State::Connecting);
+        const quint64 attempt = m_attempt;
+        m_secrets->read(
+            m_info.id, name,
+            [this, self = QPointer(this), attempt, name](const SecretStore::Outcome &o) {
+                if (!self || attempt != m_attempt || m_state != State::Connecting)
+                    return;
+                if (!o.ok) { // not stored (any more) or the keychain refused: ask
+                    m_asking = name;
+                    setState(State::NeedsPassword);
+                    emit passwordRequired();
+                    return;
+                }
+                m_secretValues.insert(name, o.value);
+                resolveNextSecret();
+            });
         return;
-    case SecretMode::Ask:
-        setState(State::NeedsPassword);
-        emit passwordRequired();
-        return;
-    case SecretMode::Keychain:
-        break;
     }
-    if (!m_secrets || !m_secrets->isAvailable()) {
-        setState(State::NeedsPassword); // no keychain on this system: ask instead
-        emit passwordRequired();
-        return;
-    }
-    setState(State::Connecting);
-    m_secrets->read(m_info.id, secret::Password,
-                    [this, self = QPointer(this), attempt](const SecretStore::Outcome &o) {
-                        if (!self || attempt != m_attempt || m_state != State::Connecting)
-                            return;
-                        if (!o.ok) { // not stored (any more) or the keychain refused: ask
-                            setState(State::NeedsPassword);
-                            emit passwordRequired();
-                            return;
-                        }
-                        m_password = o.value;
-                        openMeta();
-                    });
+    openMeta();
 }
 
 void Session::providePassword(const QString &password, bool remember)
 {
     if (m_state != State::NeedsPassword)
         return;
-    m_password = password;
+    m_secretValues.insert(m_asking, password);
     if (remember && m_secrets && m_secrets->isAvailable()) {
-        m_secrets->write(m_info.id, secret::Password, password);
-        m_info.secretModes.insert(secret::Password, SecretMode::Keychain);
+        m_secrets->write(m_info.id, m_asking, password);
+        m_info.secretModes.insert(m_asking, SecretMode::Keychain);
         emit infoChanged();
     }
-    openMeta();
+    setState(State::Connecting);
+    resolveNextSecret();
+}
+
+void Session::trustHostKey()
+{
+    const std::optional<SshHostKey> key = std::exchange(m_unknownHostKey, std::nullopt);
+    if (m_state != State::NeedsHostKey || !key)
+        return;
+    if (Result<void> r = SshTunnel::trustHostKey(m_knownHostsFile, *key); !r) {
+        m_lastError = r.error();
+        setState(State::Failed);
+        emit failed(r.error());
+        return;
+    }
+    openMeta(); // with the secrets already given
 }
 
 ConnectionParams Session::paramsFor(const QString &database) const
 {
     ConnectionParams p = m_info.params;
     p.driverId = m_info.driverId;
-    p.password = m_password;
+    p.password = m_secretValues.value(secret::Password);
     if (!database.isEmpty())
         p.database = database;
     return p;
@@ -99,6 +135,25 @@ bool Session::usesTunnel(const SessionInfo &info)
 {
     return info.ssh.has_value() && info.params.transport == ConnectionParams::Transport::Tcp
         && info.driverId != u"sqlite";
+}
+
+QLatin1StringView Session::sshSecret(const SshOptions &ssh)
+{
+    switch (ssh.auth) {
+    case SshOptions::Auth::Password:
+        return secret::SshPassword;
+    case SshOptions::Auth::Key:
+        return secret::SshKeyPassphrase;
+    case SshOptions::Auth::Agent:
+        break;
+    }
+    return {};
+}
+
+QLatin1StringView Session::sshSecretOf(const SessionInfo &info)
+{
+    const std::optional<SshOptions> &ssh = info.ssh;
+    return ssh && usesTunnel(info) ? sshSecret(*ssh) : QLatin1StringView();
 }
 
 SshTunnelConfig Session::tunnelConfig(const SessionInfo &info, const IDriver &driver,
@@ -119,8 +174,12 @@ SshTunnelConfig Session::tunnelConfig(const SessionInfo &info, const IDriver &dr
 
 void Session::openWorker(ConnectionWorker *worker, const QString &database)
 {
-    if (usesTunnel(m_info) && !m_tunnel)
-        m_tunnel = std::make_shared<SshTunnel>(tunnelConfig(m_info, *m_driver, m_knownHostsFile));
+    if (usesTunnel(m_info) && !m_tunnel) {
+        SshTunnelConfig config = tunnelConfig(m_info, *m_driver, m_knownHostsFile);
+        config.password = m_secretValues.value(secret::SshPassword);
+        config.keyPassphrase = m_secretValues.value(secret::SshKeyPassphrase);
+        m_tunnel = std::make_shared<SshTunnel>(config);
+    }
     worker->open(paramsFor(database), startupStatements(), m_tunnel);
 }
 
@@ -139,8 +198,24 @@ void Session::openMeta()
         m_lastError = error;
         m_metaCatalog.reset();
         m_meta.reset();
+        // An SSH server not known yet: ask to trust its key, then connect again with the
+        // secrets already given (ssh-tunnels.md §4).
+        m_unknownHostKey = m_tunnel ? m_tunnel->unknownHostKey() : std::nullopt;
+        const bool needsPassphrase = m_tunnel && m_tunnel->needsPassphrase()
+            && !m_secretValues.contains(secret::SshKeyPassphrase);
         m_tunnel.reset(); // a new one, logging in again, on the next attempt
-        m_password.clear();
+        if (m_unknownHostKey) {
+            setState(State::NeedsHostKey);
+            emit hostKeyUnknown();
+            return;
+        }
+        if (needsPassphrase) { // an encrypted key with no passphrase saved: ask for it
+            m_asking = secret::SshKeyPassphrase;
+            setState(State::NeedsPassword);
+            emit passwordRequired();
+            return;
+        }
+        m_secretValues.clear();
         setState(State::Failed);
         emit failed(error);
     });
@@ -157,7 +232,8 @@ void Session::disconnectFromServer()
     m_metaCatalog.reset();
     m_meta.reset(); // closes the connection on its thread
     m_tunnel.reset();
-    m_password.clear();
+    m_unknownHostKey.reset();
+    m_secretValues.clear();
     if (m_state != State::Disconnected) {
         setState(State::Disconnected);
         emit disconnected();

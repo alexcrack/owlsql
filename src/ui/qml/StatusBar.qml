@@ -65,6 +65,8 @@ Rectangle {
                         return qsTr("%1 · connecting…").arg(name);
                     case "needsPassword":
                         return qsTr("%1 · waiting for the password").arg(name);
+                    case "needsHostKey":
+                        return qsTr("%1 · waiting for the SSH host key to be trusted").arg(name);
                     case "failed":
                         return qsTr("%1 · %2").arg(name).arg(i.error ?? "");
                     default:

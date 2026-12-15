@@ -38,7 +38,9 @@ SQLite driver — this is OwlSql's own local storage, not a user-database driver
   `settings.json` or exports.
 - Key format: service `OwlSql`, account `session/<session-uuid>/<secret>` where `<secret>` is
   `password`, `ssh-password`, `ssh-key-passphrase`, `ssl-key-passphrase`.
-- Session row stores only `secret_mode` per secret: `keychain` | `ask` | `none`.
+- Session row stores only `secret_mode` per secret: `keychain` | `ask` | `none`. The SSH ones
+  exist only while the SSH login method takes them (ssh-tunnels.md §2); connecting resolves the
+  SSH secret before `password`, one prompt each.
 - If the keychain is unavailable (headless Linux without Secret Service), the app falls back to
   `ask` and shows a one-time banner.
 

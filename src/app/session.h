@@ -4,6 +4,7 @@
 #include "owl/core/catalogcache.h"
 #include "owl/core/connectionworker.h"
 #include "sessioninfo.h"
+#include "sshtunnel.h"
 
 #include <QHash>
 #include <QObject>
@@ -15,23 +16,31 @@
 namespace owl::app {
 
 class SecretStore;
-class SshTunnel;
-struct SshTunnelConfig;
 
 // A saved session while it is open (driver-api.md §6.1, decision 043): the `meta` connection
 // with its catalog, plus — for engines that cannot switch databases in a session (PostgreSQL) —
 // one connection and catalog per further database the user browses. Every physical connection
 // runs the session's startup script. Main thread only.
 //
-//   Disconnected → (NeedsPassword →) Connecting → Connected
-//                                              ↘ Failed
+//   Disconnected → (NeedsPassword →)* Connecting → Connected
+//                                                ↘ Failed
+//                                                ↘ NeedsHostKey → (trusted) Connecting
+// NeedsPassword is entered once per secret asked for: the SSH password or key passphrase,
+// then the database password (secretsToResolve()).
 class Session : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged FINAL)
 
 public:
-    enum class State : quint8 { Disconnected, NeedsPassword, Connecting, Connected, Failed };
+    enum class State : quint8 {
+        Disconnected,
+        NeedsPassword,
+        Connecting,
+        Connected,
+        Failed,
+        NeedsHostKey, // the SSH server's key is not known: trustHostKey() or disconnect
+    };
     Q_ENUM(State)
 
     // `driver` and `secrets` must outlive the session.
@@ -44,12 +53,17 @@ public:
     DbError lastError() const { return m_lastError; }
     ServerInfo serverInfo() const;
 
-    // Gets the password as the session's secret mode says (keychain / ask / none) and opens
-    // the meta connection. In NeedsPassword, call providePassword().
+    // Gets the secrets as the session's secret modes say (keychain / ask / none) and opens the
+    // meta connection. In NeedsPassword, call providePassword() for askingFor().
     void connectToServer();
-    // `remember`: also store it in the keychain (password mode becomes "keychain"; the caller
-    // saves info() — infoChanged() tells it to).
+    // The secret asked for in NeedsPassword (secret::Password, SshPassword, SshKeyPassphrase).
+    QLatin1StringView askingFor() const { return m_asking; }
+    // `remember`: also store it in the keychain (its mode becomes "keychain"; the caller saves
+    // info() — infoChanged() tells it to).
     void providePassword(const QString &password, bool remember = false);
+    // In NeedsHostKey: the key to trust, and trusting it (OwlSql's known_hosts), which connects.
+    std::optional<SshHostKey> unknownHostKey() const { return m_unknownHostKey; }
+    void trustHostKey();
     void disconnectFromServer();
 
     ConnectionWorker *metaWorker() const { return m_meta.get(); }
@@ -82,13 +96,18 @@ public:
     void setSshKnownHostsFile(const QString &file) { m_knownHostsFile = file; }
     // True when the session connects through an SSH tunnel (ssh set, TCP transport).
     static bool usesTunnel(const SessionInfo &info);
+    // The secret the SSH login needs (SshPassword, SshKeyPassphrase), or none for the agent.
+    static QLatin1StringView sshSecret(const SshOptions &ssh);
+    // The same for a session, none when it doesn't use a tunnel.
+    static QLatin1StringView sshSecretOf(const SessionInfo &info);
     // The tunnel for `info` (usesTunnel() must be true); secrets are filled in by the caller.
     static SshTunnelConfig tunnelConfig(const SessionInfo &info, const IDriver &driver,
                                         const QString &knownHostsFile);
 
 signals:
     void stateChanged();
-    void passwordRequired(); // state NeedsPassword
+    void passwordRequired(); // state NeedsPassword, for askingFor()
+    void hostKeyUnknown(); // state NeedsHostKey
     void connected();
     void failed(const owl::DbError &error);
     void disconnected();
@@ -109,6 +128,8 @@ private:
     void openMeta();
     void watch(ConnectionWorker *worker, const QString &connection);
     ConnectionParams paramsFor(const QString &database) const;
+    QList<QLatin1StringView> secretsToResolve() const;
+    void resolveNextSecret();
     // Opens `worker` through the session's tunnel, if it has one.
     void openWorker(ConnectionWorker *worker, const QString &database);
 
@@ -117,7 +138,11 @@ private:
     QPointer<SecretStore> m_secrets;
     State m_state = State::Disconnected;
     DbError m_lastError;
-    QString m_password; // kept for further connections while open
+    // Secrets given or read for this connect, kept for further connections while open.
+    QHash<QString, QString> m_secretValues;
+    QList<QLatin1StringView> m_pending; // still to resolve
+    QLatin1StringView m_asking;
+    std::optional<SshHostKey> m_unknownHostKey;
     std::unique_ptr<ConnectionWorker> m_meta;
     std::unique_ptr<CatalogCache> m_metaCatalog;
     std::map<QString, Database> m_databases;

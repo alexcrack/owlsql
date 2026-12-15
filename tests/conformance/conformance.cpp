@@ -12,6 +12,8 @@
 #include <QTest>
 #include <QThread>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace owl::conformance {
@@ -92,7 +94,13 @@ class DriverConformance : public QObject
 public:
     explicit DriverConformance(Fixtures fixtures)
         : m_f(std::move(fixtures))
-    { }
+    {
+        // Each run its own walk table: the same suite may run on the same server at once (the
+        // _ssh runs).
+        const QString own = walkTable();
+        m_f.createWalkTable.replace(u"owl_conf_walk"_s, own);
+        m_f.dropWalkTable.replace(u"owl_conf_walk"_s, own);
+    }
 
 private slots:
     void initTestCase()
@@ -312,6 +320,19 @@ private slots:
         QCOMPARE(next->rowsFetched(), 2);
     }
 
+    static QString walkTable()
+    {
+        return u"owl_conf_walk_%1"_s.arg(QCoreApplication::applicationPid());
+    }
+
+    // Whether `ref` is no longer among `parent`'s children.
+    static bool isGone(ICatalog &catalog, const ObjectPath &parent, const ObjectRef &ref)
+    {
+        const Result<QList<ObjectNode>> again = catalog.children(parent);
+        return again
+            && std::ranges::none_of(*again, [&ref](const ObjectNode &n) { return n.ref == ref; });
+    }
+
     // Breadth-first through the catalog: every node is presentable, every table and view has a
     // definition and DDL, and the only acceptable refusal is Unsupported (PostgreSQL's other
     // databases). System objects are skipped, and at most a few nodes per level are followed.
@@ -336,14 +357,21 @@ private slots:
             for (const ObjectNode &n : *nodes) {
                 QVERIFY2(!n.displayName.isEmpty() && !n.icon.isEmpty(),
                          qPrintable(path.toString()));
-                if (n.isSystem || followed >= 4)
+                // Other tests' fixtures (owl_cat, owl_tree_db, other runs' walk tables) come and
+                // go while this walks.
+                if (n.isSystem || followed >= 4
+                    || (n.ref.name.startsWith(u"owl_"_s) && n.ref.name != walkTable()))
                     continue;
                 ++followed;
                 ++visited;
                 const ObjectPath child = path.child(n.ref);
                 if (n.ref.kind == kind::Table || n.ref.kind == kind::View) {
-                    ++tables;
                     const Result<TableDef> def = catalog.table(child);
+                    // Other tests share the server and drop their fixtures (tst_pg_catalog's
+                    // owl_cat): an object gone since the listing is skipped, not a failure.
+                    if (!def && isGone(catalog, path, n.ref))
+                        continue;
+                    ++tables;
                     QVERIFY2(def,
                              qPrintable(child.toString() + u": "_s
                                         + (def ? QString() : def.error().toString())));

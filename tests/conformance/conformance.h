@@ -43,7 +43,8 @@ struct Fixtures
     QString updateAllRows; // UPDATE owl_conf SET x = x + 10
     // A statement that writes, for the read-only guard (must not need owl_conf)
     QString writeStatement;
-    // A permanent table the catalog walk must find (owl_conf_walk), and how to drop it again
+    // A permanent table the catalog walk must find (owl_conf_walk, renamed per run), and how to
+    // drop it again
     QString createWalkTable;
     QString dropWalkTable;
 };

@@ -40,11 +40,11 @@ class TestSessionManager : public QObject
         return d;
     }
 
-    void readStored(const QString &id, QString &value)
+    void readStored(const QString &id, QString &value, QLatin1StringView name = secret::Password)
     {
         value = u"<none>"_s;
         bool done = false;
-        m_secrets.read(id, u"password"_s, [&](const SecretStore::Outcome &o) {
+        m_secrets.read(id, name, [&](const SecretStore::Outcome &o) {
             value = o.ok ? o.value : u"<none>"_s;
             done = true;
         });
@@ -164,6 +164,82 @@ private slots:
         QVERIFY(m_manager->save(off).value(u"ok"_s).toBool());
         QCOMPARE(stored(id).ssh, std::nullopt);
         QVERIFY(m_manager->info(id).value(u"via"_s).toString().isEmpty());
+    }
+
+    // The SSH login's secret follows the same rules as the database password: saved in the
+    // keychain or asked, and gone when the login method no longer takes it.
+    void sshSecrets()
+    {
+        QVariantMap d = draftFor(u"fake"_s, u"ssh-secrets"_s, {{u"host"_s, u"db.internal"_s}});
+        QVariantMap ssh{{u"enabled"_s, true},
+                        {u"host"_s, u"bastion"_s},
+                        {u"auth"_s, u"password"_s},
+                        {u"secret"_s, u"ssh-pw"_s},
+                        {u"saveSecret"_s, true}};
+        d.insert(u"ssh"_s, ssh);
+        const QString id = m_manager->save(d).value(u"id"_s).toString();
+        QVERIFY(!id.isEmpty());
+        QCOMPARE(stored(id).secretMode(secret::SshPassword), SecretMode::Keychain);
+        QString value;
+        readStored(id, value, secret::SshPassword);
+        QCOMPARE(value, u"ssh-pw"_s);
+        QVariantMap back = m_manager->draft(id).value(u"ssh"_s).toMap();
+        QVERIFY(back.value(u"hasStoredSecret"_s).toBool());
+        QVERIFY(back.value(u"secret"_s).toString().isEmpty()); // never filled in
+
+        // Saved again with the field blank: kept.
+        QVariantMap again = m_manager->draft(id);
+        QVERIFY(m_manager->save(again).value(u"ok"_s).toBool());
+        readStored(id, value, secret::SshPassword);
+        QCOMPARE(value, u"ssh-pw"_s);
+
+        // A key whose passphrase isn't saved (asked if the key needs one): the password goes.
+        QVariantMap key = m_manager->draft(id);
+        ssh = key.value(u"ssh"_s).toMap();
+        ssh.insert(u"auth"_s, u"key"_s);
+        ssh.insert(u"keyFile"_s, u"~/.ssh/id_ed25519"_s);
+        ssh.insert(u"saveSecret"_s, false);
+        key.insert(u"ssh"_s, ssh);
+        QVERIFY(m_manager->save(key).value(u"ok"_s).toBool());
+        QVERIFY(!stored(id).secretModes.contains(secret::SshKeyPassphrase));
+        QVERIFY(!stored(id).secretModes.contains(secret::SshPassword));
+        readStored(id, value, secret::SshPassword);
+        QCOMPARE(value, u"<none>"_s);
+
+        // The agent takes none.
+        QVariantMap agent = m_manager->draft(id);
+        ssh = agent.value(u"ssh"_s).toMap();
+        ssh.insert(u"auth"_s, u"agent"_s);
+        agent.insert(u"ssh"_s, ssh);
+        QVERIFY(m_manager->save(agent).value(u"ok"_s).toBool());
+        QVERIFY(!stored(id).secretModes.contains(secret::SshKeyPassphrase));
+    }
+
+    // The SSH password asked with a title naming the server (the fake driver has no password of
+    // its own: nothing else is asked).
+    void asksForTheSshPassword()
+    {
+        QVariantMap d = draftFor(u"fake"_s, u"ask-ssh"_s, {{u"host"_s, u"db.internal"_s}});
+        d.insert(u"savePassword"_s, false);
+        d.insert(u"ssh"_s,
+                 QVariantMap{{u"enabled"_s, true},
+                             {u"host"_s, u"127.0.0.1"_s},
+                             {u"port"_s, 1},
+                             {u"user"_s, u"deploy"_s},
+                             {u"auth"_s, u"password"_s},
+                             {u"saveSecret"_s, false}});
+        const QString id = m_manager->save(d).value(u"id"_s).toString();
+        QSignalSpy asked(m_manager.get(), &SessionManager::passwordRequested);
+        QSignalSpy failed(m_manager.get(), &SessionManager::sessionFailed);
+        m_manager->open(id);
+        QTRY_COMPARE(asked.size(), 1);
+        QCOMPARE(asked.at(0).at(2).toString(), u"SSH password for deploy@127.0.0.1"_s);
+        QCOMPARE(m_manager->state(id), u"needsPassword"_s);
+        m_manager->providePassword(id, u"ssh-pw"_s, false);
+        QVERIFY(failed.wait(20'000)); // nothing listens on port 1
+        QCOMPARE(asked.size(), 1);
+        QVERIFY(failed.first().at(1).toString().contains(u"SSH: cannot connect"_s));
+        m_manager->close(id);
     }
 
     // Test goes through the tunnel and names the SSH step that failed.

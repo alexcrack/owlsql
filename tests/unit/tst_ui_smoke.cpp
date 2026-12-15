@@ -254,6 +254,18 @@ private slots:
         QTest::qWait(150);
         saveShot(window, u"welcome-ssh-"_s + theme);
         editorTabs->setProperty("currentIndex", 0);
+
+        // An SSH server not known yet (ssh-tunnels.md §4): its fingerprint, Trust or Cancel.
+        auto *hostKeyDialog = window->findChild<QObject *>(u"hostKeyDialog"_s);
+        QVERIFY(hostKeyDialog);
+        emit sessions->hostKeyRequested(prodId, u"prod-pg"_s, u"bastion.example.com"_s,
+                                        u"ssh-ed25519"_s,
+                                        u"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"_s);
+        QTRY_VERIFY(hostKeyDialog->property("opened").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"ssh-host-key-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(hostKeyDialog, "reject"));
+        QTRY_VERIFY(!hostKeyDialog->property("visible").toBool());
         QVERIFY(QMetaObject::invokeMethod(welcome, "select", Q_ARG(QString, liteId)));
         QTest::qWait(100);
         QVERIFY(!tabTitles().contains(u"SSH"_s));

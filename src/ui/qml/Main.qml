@@ -1199,11 +1199,23 @@ ApplicationWindow {
         anchors.centerIn: parent
     }
 
+    HostKeyDialog {
+        id: hostKeyDialog
+
+        objectName: "hostKeyDialog"
+        anchors.centerIn: parent
+    }
+
     Connections {
         target: Sessions
 
-        function onPasswordRequested(sessionId: string, name: string) {
-            passwordDialog.ask(sessionId, name);
+        function onPasswordRequested(sessionId: string, name: string, title: string) {
+            passwordDialog.ask(sessionId, name, title);
+        }
+
+        function onHostKeyRequested(requestId: string, name: string, host: string, keyType: string, fingerprint:
+                                    string) {
+            hostKeyDialog.ask(requestId, name, host, keyType, fingerprint);
         }
 
         function onCloseConfirmationNeeded(sessionId: string, open: int) {

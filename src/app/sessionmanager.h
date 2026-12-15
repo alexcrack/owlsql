@@ -4,6 +4,7 @@
 #include "owl/core/connectionworker.h"
 #include "sessionimport.h"
 #include "sessioninfo.h"
+#include "sshtunnel.h"
 
 #include <QHash>
 #include <QObject>
@@ -124,15 +125,19 @@ public:
 
     // --- Open sessions ---------------------------------------------------------------------------
     Q_INVOKABLE void open(const QString &sessionId);
+    // Answers passwordRequested: the secret the session is asking for.
     Q_INVOKABLE void providePassword(const QString &sessionId, const QString &password,
                                      bool remember) const;
+    // Answers hostKeyRequested: trusts the SSH server's key (OwlSql's known_hosts) and connects
+    // again — the session, or the Test when `requestId` is "".
+    Q_INVOKABLE void trustHostKey(const QString &requestId);
     Q_INVOKABLE void close(const QString &sessionId);
     // Disconnect from the UI: straight away, or closeConfirmationNeeded when transactions are
     // open (disconnecting rolls them back); the dialog then calls close().
     Q_INVOKABLE void requestClose(const QString &sessionId);
     // Open transactions in a session, or in all open sessions ("": quitting).
     Q_INVOKABLE int openTransactions(const QString &sessionId = {}) const;
-    // "" (closed) | "connecting" | "needsPassword" | "connected" | "failed"
+    // "" (closed) | "connecting" | "needsPassword" | "needsHostKey" | "connected" | "failed"
     Q_INVOKABLE QString state(const QString &sessionId) const;
     // { id, name, level, tag, state, error, product, version, driverName } — empty when unknown.
     Q_INVOKABLE QVariantMap info(const QString &sessionId) const;
@@ -152,7 +157,13 @@ signals:
     void currentDatabaseChanged(const QString &sessionId, const QString &database);
     void closeConfirmationNeeded(const QString &sessionId, int transactions);
     void sessionStateChanged(const QString &sessionId);
-    void passwordRequested(const QString &sessionId, const QString &name);
+    // A secret is needed to connect: `title` says which ("Password for prod-pg", "SSH password
+    // for deploy@bastion", "Passphrase for ~/.ssh/id_ed25519").
+    void passwordRequested(const QString &sessionId, const QString &name, const QString &title);
+    // The SSH server's host key is not known (ssh-tunnels.md §4): trustHostKey(requestId) or
+    // let it be. `requestId` is the session, or "" for the Test.
+    void hostKeyRequested(const QString &requestId, const QString &name, const QString &host,
+                          const QString &keyType, const QString &fingerprint);
     void sessionFailed(const QString &sessionId, const QString &message);
     void testingChanged();
     void testFinished(bool ok, const QString &message);
@@ -167,6 +178,9 @@ private:
     QVariantMap toDraft(const SessionInfo &info, const QString &password = {}) const;
     IDriver *driverFor(const QString &driverId) const;
     void finishTest(bool ok, const QString &message);
+    // passwordRequested for what `session` asks.
+    void requestSecret(const Session *session);
+    void requestHostKey(const QString &requestId, const QString &name, const SshHostKey &key);
 
     SessionStore *m_store;
     DriverRegistry *m_drivers;
@@ -177,6 +191,9 @@ private:
     QString m_active;
     QHash<QString, QString> m_currentDatabases; // by open session
     std::unique_ptr<ConnectionWorker> m_testWorker;
+    std::shared_ptr<SshTunnel> m_testTunnel; // the Test's, while it runs
+    QVariantMap m_testDraft; // run again once its host key is trusted
+    std::optional<SshHostKey> m_testHostKey;
     std::optional<ImportBundle> m_pendingImport;
     QString m_knownHostsFile;
 };

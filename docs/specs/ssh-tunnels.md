@@ -1,6 +1,6 @@
-# SSH tunnels (decisions 229, 230)
+# SSH tunnels (decisions 229, 230, 231)
 
-Status: slice a is built (§8); b–d are planned. Where this spec says *(slice b)* and so on, that
+Status: slices a and b are built (§8); c and d are planned. Where this spec says *(slice b)* and so on, that
 part is not built yet.
 
 Reach a database through an SSH server: OwlSql logs in to the SSH server, listens on a local
@@ -38,8 +38,22 @@ JSON — not in `ConnectionParams`:
 `host` means no tunnel, missing keys take the defaults above, and `keyFile` may start with `~/`.
 Exports (app-store.md §6) include it as `"ssh"`, and a missing key file is flagged on import like
 a missing TLS file. Secrets use the names already reserved (app-store.md §2): `ssh-password` and
-`ssh-key-passphrase`, each with its `keychain` / `ask` / `none` mode; "ask" goes through the
-password dialog with the SSH host named *(slice b)*.
+`ssh-key-passphrase`, each with its `keychain` / `ask` / `none` mode, set by the SSH tab's
+"Save … in the system keychain" checkbox the way the database password's is:
+
+- Saved: a typed value goes to the keychain; saved blank, it keeps what is stored, else `none`.
+- Not saved: the SSH password is `ask`; the key's passphrase is `none`, asked only if the key
+  turns out to be encrypted (below). A password login with no mode (e.g. an imported session)
+  asks too.
+- Changing "Log in with" drops the other method's secret from the keychain.
+
+Connecting resolves the secrets in order, the SSH server's first, then the database password
+(`Session::secretsToResolve()`): each from the keychain or asked through the password dialog,
+whose title names it ("SSH password for deploy@bastion", "Passphrase for ~/.ssh/id_ed25519",
+"Password for prod-pg"), with its "Remember in the system keychain" box. A key file that is
+encrypted when no passphrase was given fails the login with `SshTunnel::needsPassphrase()` set;
+the session then asks for the passphrase and logs in again. The Test button uses what the form
+holds, or the stored secret when its field is blank; it asks for nothing.
 
 ## 3. The tunnel
 
@@ -91,11 +105,13 @@ and for a socket connection its checkbox is disabled with a note.
 
 - Known keys: `~/.ssh/known_hosts` (read only, checked first, with the system's file) and
   OwlSql's own `known_hosts` in the app data folder (app-store.md §1), which OwlSql writes.
-- Unknown host *(slice a)*: an error with the key type and SHA256 fingerprint, asking to connect
-  once with `ssh` (which adds the key to `~/.ssh/known_hosts`). *(Slice b)*: a dialog shows the
-  host, key type and fingerprint — **Trust and Connect** / Cancel; trusted keys go to OwlSql's
-  file. `SshTunnel::fetchHostKey()` and `trustHostKey()` are already there for it (the tests use
-  them).
+- Unknown host: the login fails with the key type and SHA256 fingerprint, and the tunnel keeps
+  the key it was shown (`SshTunnel::unknownHostKey()`). The session goes to `NeedsHostKey`
+  (state `needsHostKey`) and `Sessions.hostKeyRequested` opens the **Unknown SSH server** dialog
+  (`HostKeyDialog.qml`): host, key type and fingerprint (selectable, to compare) — **Trust and
+  Connect** / Cancel. Trusting (`Sessions.trustHostKey()`) appends the key to OwlSql's file and
+  connects again with the secrets already given; Cancel closes the session. The Test button
+  offers the same dialog (request id `""`), and trusting runs the test again.
 - Changed key: a hard error ("SSH: the host key of bastion changed — possible
   man-in-the-middle …"), no override; the message names the file to remove the old key from.
 
@@ -111,9 +127,13 @@ The session editor's **SSH** tab (design-system.md §8.2), its fields drawn like
  SSH host * [ bastion.example.com   ]  Port        [ 22         ]
  User       [ deploy                ]  Log in with [ Key file  ▾]
  Key file * [ ~/.ssh/id_ed25519                       ][Browse…]
+ Key passphrase [ Asked on connect if the key has one          ]
+ ☐ Save the passphrase in the system keychain
 ```
 
-*(Slice b)* adds Password to "Log in with", the key's passphrase, and their keychain choice.
+"Log in with" is SSH agent, Key file or Password; the secret field below it is the key's
+passphrase or the SSH password (draft `ssh.secret`, never filled in; "Stored in the keychain"
+as its placeholder when one is), with `ssh.saveSecret` and `ssh.hasStoredSecret` beside it.
 
 The session list's second line ends with "via bastion" for tunneled sessions; the status bar's
 session tooltip says "Through the SSH server bastion".
@@ -150,7 +170,11 @@ connection without its tunnel and say so ("set it up on the SSH tab").
   starts), wrong / missing / non-private key, unknown and changed host key (in OwlSql's file and
   in the user's), a database the SSH server can't reach, and the SSH connection dropping
   mid-query (cut by an in-process TCP relay) and the next connection logging in again.
-  *(Slice b)*: key with a passphrase.
+  An encrypted key (`id_ed25519_encrypted`, the authorized key with the passphrase
+  `owlsql-passphrase`): asked for, wrong, right. A session asking for its SSH password, then
+  stopping at the unknown host key, trusting it and connecting without asking again.
+- Unit: the order secrets are asked in and their titles; saving the SSH secret's modes and
+  keychain entries; the host key dialog in the UI smoke test.
 - The PostgreSQL and MySQL conformance suites run a second time through the tunnel
   (`tst_conformance_pg_ssh`, `tst_conformance_mysql_ssh`: `OWL_TEST_VIA_SSH=1`,
   `tests/support/sshtestserver.h`).
@@ -160,6 +184,6 @@ connection without its tunnel and say so ("set it up on the SSH tab").
 | Slice | Content |
 |---|---|
 | a ✓ | libssh via vcpkg; `SshOptions` in the session; `SshTunnel`, one per session; agent and key-file (no passphrase) login; PostgreSQL and MySQL through it, TLS name checks; SSH tab; the test container and integration tests |
-| b | Password and key passphrase (keychain / ask); host key dialog and OwlSql's known_hosts |
+| b ✓ | Password and key passphrase (keychain / ask); host key dialog and OwlSql's known_hosts |
 | c | Importers map tunnel settings (§6) |
 | d | `~/.ssh/config` host aliases and ProxyJump (jump hosts) |
