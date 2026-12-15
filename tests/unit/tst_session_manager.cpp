@@ -124,6 +124,66 @@ private slots:
         QVERIFY(m_manager->validate(d).contains(u"option.speed"_s));
     }
 
+    // The SSH tab (ssh-tunnels.md §5): draft.ssh ⇄ SessionInfo::ssh, validation, "via".
+    void sshDrafts()
+    {
+        QVariantMap d = draftFor(u"fake"_s, u"tunneled"_s, {{u"host"_s, u"db.internal"_s}});
+        QVERIFY(
+            !m_manager->newDraft(u"fake"_s).value(u"ssh"_s).toMap().value(u"enabled"_s).toBool());
+        d.insert(u"ssh"_s, QVariantMap{{u"enabled"_s, true}, {u"auth"_s, u"key"_s}});
+        QVariantMap errors = m_manager->validate(d);
+        QVERIFY(errors.contains(u"ssh.host"_s));
+        QVERIFY(errors.contains(u"ssh.keyFile"_s));
+
+        d.insert(u"ssh"_s,
+                 QVariantMap{{u"enabled"_s, true},
+                             {u"host"_s, u" bastion "_s},
+                             {u"port"_s, 2222},
+                             {u"user"_s, u"deploy"_s},
+                             {u"auth"_s, u"key"_s},
+                             {u"keyFile"_s, u"~/.ssh/id_ed25519"_s}});
+        QVERIFY(m_manager->validate(d).isEmpty());
+        const QString id = m_manager->save(d).value(u"id"_s).toString();
+        QVERIFY(stored(id).ssh.has_value());
+        const SshOptions ssh = stored(id).ssh.value_or(SshOptions{});
+        QCOMPARE(ssh.host, u"bastion"_s);
+        QCOMPARE(ssh.port, 2222);
+        QCOMPARE(ssh.auth, SshOptions::Auth::Key);
+        const QVariantMap back = m_manager->draft(id).value(u"ssh"_s).toMap();
+        QVERIFY(back.value(u"enabled"_s).toBool());
+        QCOMPARE(back.value(u"keyFile"_s).toString(), u"~/.ssh/id_ed25519"_s);
+        QCOMPARE(m_manager->info(id).value(u"via"_s).toString(), u"bastion"_s);
+        SessionListModel *model = m_manager->model();
+        QVERIFY(model->data(model->index(model->rowOf(id)), SessionListModel::SubtitleRole)
+                    .toString()
+                    .endsWith(u" via bastion"_s));
+
+        // Turned off: the column goes back to NULL.
+        QVariantMap off = m_manager->draft(id);
+        off.insert(u"ssh"_s, QVariantMap{{u"enabled"_s, false}, {u"host"_s, u"bastion"_s}});
+        QVERIFY(m_manager->save(off).value(u"ok"_s).toBool());
+        QCOMPARE(stored(id).ssh, std::nullopt);
+        QVERIFY(m_manager->info(id).value(u"via"_s).toString().isEmpty());
+    }
+
+    // Test goes through the tunnel and names the SSH step that failed.
+    void testThroughAnUnreachableSshServer()
+    {
+        QSignalSpy finished(m_manager.get(), &SessionManager::testFinished);
+        QVariantMap d = draftFor(u"fake"_s, u"tunneled"_s, {{u"host"_s, u"db.internal"_s}});
+        d.insert(u"ssh"_s,
+                 QVariantMap{{u"enabled"_s, true},
+                             {u"host"_s, u"127.0.0.1"_s},
+                             {u"port"_s, 1},
+                             {u"auth"_s, u"agent"_s}});
+        m_manager->test(d);
+        QVERIFY(finished.wait(20'000));
+        QVERIFY(!finished.first().at(0).toBool());
+        QVERIFY2(
+            finished.first().at(1).toString().contains(u"SSH: cannot connect to 127.0.0.1:1"_s),
+            qPrintable(finished.first().at(1).toString()));
+    }
+
     void urlDraft()
     {
         const QVariantMap d = m_manager->draftFromUrl(u"fake://me:pw@db.local/app"_s);

@@ -69,7 +69,12 @@ class DriverConformance : public QObject
     std::unique_ptr<IConnection> openConnection()
     {
         std::unique_ptr<IConnection> conn = m_driver->createConnection();
-        if (Result<void> opened = conn->open(m_f.params); !opened)
+        Result<ConnectionParams> params = m_f.route ? m_f.route->route(m_f.params) : m_f.params;
+        if (!params) {
+            qWarning("route failed: %s", qPrintable(params.error().toString()));
+            return conn;
+        }
+        if (Result<void> opened = conn->open(*params); !opened)
             qWarning("open failed: %s", qPrintable(opened.error().toString()));
         return conn;
     }
@@ -78,7 +83,7 @@ class DriverConformance : public QObject
     {
         auto worker = std::make_unique<ConnectionWorker>(m_driver);
         QSignalSpy opened(worker.get(), &ConnectionWorker::opened);
-        worker->open(m_f.params);
+        worker->open(m_f.params, {}, m_f.route);
         if (!opened.wait(10000))
             return nullptr;
         return worker;

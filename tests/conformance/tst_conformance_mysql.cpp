@@ -2,17 +2,20 @@
 // The driver conformance suite against a MySQL or MariaDB server (tests/support/testserver.h).
 // The SQL avoids CTEs and window functions: MySQL 5.7 has neither.
 #include "conformance.h"
+#include "sshtestserver.h"
 #include "testserver.h"
 
 using namespace Qt::StringLiterals;
 
 int main(int argc, char *argv[])
 {
-    const owl::test::TestServer server = owl::test::testServer("OWL_TEST_MYSQL_URL", u"mysql"_s);
+    owl::test::TestServer server = owl::test::testServer("OWL_TEST_MYSQL_URL", u"mysql"_s);
+    std::shared_ptr<owl::app::SshTunnel> tunnel = owl::test::viaSshIfAsked(server);
     owl::conformance::Fixtures f;
     f.driverId = u"mysql"_s;
     f.pluginDirectory = QStringLiteral(OWL_DRIVER_DIR);
     f.params = server.params;
+    f.route = tunnel;
     f.skipReason = server.skipReason;
     f.setupError = server.error;
 

@@ -13,6 +13,7 @@ import OwlSql.Theme
 Frame {
     id: root
 
+    objectName: "sessionEditor"
     property var draft: ({})
     property var values: ({})
     property var errors: ({})
@@ -34,12 +35,61 @@ Frame {
             groups: ["ssl"]
         },
         {
+            title: qsTr("SSH"),
+            groups: ["ssh"]
+        },
+        {
             title: qsTr("Advanced"),
             groups: ["advanced"]
         }
-    ].filter(t => t.groups.includes("advanced") || fields.some(f => t.groups.includes(f.group)))
+    ].filter(t => isTabShown(t))
+    // The SSH tab (ssh-tunnels.md §5), in the form of a driver's fields; values in draft.ssh.
+    readonly property var sshFields: makeSshFields()
 
     signal saved(string sessionId)
+
+    // Driver tabs need a field of theirs; SSH needs a host to forward to (not SQLite).
+    function isTabShown(t: var): bool {
+        if (t.groups.includes("advanced"))
+            return true;
+        if (t.groups.includes("ssh"))
+            return fields.some(f => f.key === "host");
+        return fields.some(f => t.groups.includes(f.group));
+    }
+
+    function makeSshFields(): var {
+        const list = [];
+        list.push(sshField("host", "text", qsTr("SSH host"), true, "bastion.example.com"));
+        list.push(sshField("port", "integer", qsTr("Port"), false, ""));
+        list.push(sshField("user", "text", qsTr("User"), false, qsTr("Your login name")));
+        list.push(sshField("auth", "choice", qsTr("Log in with"), false, ""));
+        list.push(sshField("keyFile", "file", qsTr("Key file"), true, "~/.ssh/id_ed25519"));
+        return list;
+    }
+
+    function sshField(key: string, type: string, label: string, required: bool, placeholder: string):
+    var {
+        return {
+            key: key,
+            type: type,
+            label: label,
+            required: required,
+            placeholder: placeholder,
+            help: "",
+            minimum: key === "port" ? 1 : 0,
+            maximum: key === "port" ? 65535 : 0,
+            choices: key === "auth" ? [
+                                          {
+                                              value: "agent",
+                                              label: qsTr("SSH agent")
+                                          },
+                                          {
+                                              value: "key",
+                                              label: qsTr("Key file")
+                                          }
+                                      ] : []
+        };
+    }
 
     function load(d: var) {
         draft = d;
@@ -72,6 +122,17 @@ Frame {
         if (key === "name" && errors.name !== undefined) {
             const e = Object.assign({}, errors);
             delete e.name;
+            errors = e;
+        }
+    }
+
+    function setSsh(key: string, value: var) {
+        const s = Object.assign({}, draft.ssh ?? {});
+        s[key] = value;
+        setDraft("ssh", s);
+        if (errors["ssh." + key] !== undefined) {
+            const e = Object.assign({}, errors);
+            delete e["ssh." + key];
             errors = e;
         }
     }
@@ -127,7 +188,7 @@ Frame {
         if (!isNew) {
             // Keep the session's identity; take the connection settings from the URL.
             for (const key of ["id", "name", "folderId", "level", "tag", "notes", "startupScript",
-                               "readOnly"])
+                               "readOnly", "ssh"])
                 d[key] = draft[key];
         }
         load(d);
@@ -380,6 +441,7 @@ Frame {
                 TabBar {
                     id: tabBar
 
+                    objectName: "sessionEditorTabs"
                     Layout.fillWidth: true
 
                     Repeater {
@@ -409,11 +471,14 @@ Frame {
 
                             GridLayout {
                                 Layout.fillWidth: true
+                                visible: driverFields.count > 0
                                 columns: 2
                                 columnSpacing: Theme.space.m
                                 rowSpacing: Theme.space.m
 
                                 Repeater {
+                                    id: driverFields
+
                                     model: root.fields.filter(f => tab.modelData.groups.includes(
                                                                        f.group))
 
@@ -453,6 +518,66 @@ Frame {
                                 enabled: Sessions.keychainAvailable
                                 checked: root.draft.savePassword ?? false
                                 onToggled: root.setDraft("savePassword", checked)
+                            }
+
+                            ColumnLayout {
+                                id: sshPane
+
+                                readonly property var ssh: root.draft.ssh ?? {}
+                                readonly property bool socket: (root.values.transport ?? "tcp")
+                                                               === "socket"
+                                readonly property bool on: (ssh.enabled ?? false) && !socket
+
+                                Layout.fillWidth: true
+                                visible: tab.modelData.groups.includes("ssh")
+                                spacing: Theme.space.m
+
+                                CheckBox {
+                                    objectName: "sshEnabled"
+                                    text: qsTr("Connect through an SSH server")
+                                    enabled: !sshPane.socket
+                                    checked: sshPane.ssh.enabled ?? false
+                                    onToggled: root.setSsh("enabled", checked)
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: sshPane.socket
+                                    text: qsTr(
+                                              "A socket connection is local: it can't go through SSH.")
+                                    font: Theme.font.uiSmall
+                                    color: Theme.color.textMuted
+                                    wrapMode: Text.Wrap
+                                }
+
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    enabled: sshPane.on
+                                    columns: 2
+                                    columnSpacing: Theme.space.m
+                                    rowSpacing: Theme.space.m
+
+                                    Repeater {
+                                        model: root.sshFields
+
+                                        delegate: ConnectionField {
+                                            required property var modelData
+
+                                            field: modelData
+                                            visible: modelData.key !== "keyFile"
+                                                     || sshPane.ssh.auth === "key"
+                                            Layout.fillWidth: true
+                                            Layout.columnSpan: modelData.type === "file" ? 2 : 1
+                                            value: sshPane.ssh[modelData.key]
+                                            error: root.errors["ssh." + modelData.key] ?? ""
+                                            onEdited: value => root.setSsh(modelData.key, value)
+                                            onBrowseRequested: {
+                                                fileDialog.key = "ssh." + modelData.key;
+                                                fileDialog.open();
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             ColumnLayout {
@@ -578,7 +703,13 @@ Frame {
         property string key
 
         title: qsTr("Choose a file")
-        onAccepted: root.setValue(key, Sessions.localPath(selectedFile))
+        onAccepted: {
+            const path = Sessions.localPath(selectedFile);
+            if (key.startsWith("ssh."))
+                root.setSsh(key.substring(4), path);
+            else
+                root.setValue(key, path);
+        }
     }
 
     FolderDialog {

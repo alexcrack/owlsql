@@ -8,6 +8,10 @@
   "dependencies": [
     "libmariadb",
     "libpq",
+    {
+      "name": "libssh",
+      "default-features": false
+    },
     "openssl",
     {
       "name": "sqlite3",

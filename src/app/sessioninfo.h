@@ -49,6 +49,27 @@ struct SessionOptions
     static SessionOptions fromJson(const QJsonObject &json);
 };
 
+// session.ssh (ssh-tunnels.md §2): reach the database through an SSH server.
+struct SshOptions
+{
+    enum class Auth : quint8 { Agent, Key, Password };
+
+    QString host;
+    quint16 port = 22;
+    QString user;
+    Auth auth = Auth::Agent;
+    QString keyFile; // Auth::Key; "~/" is the home folder
+    bool useSshConfig = false; // later: host aliases and ProxyJump from ~/.ssh/config
+
+    bool operator==(const SshOptions &) const = default;
+
+    QJsonObject toJson() const;
+    // Null without a host.
+    static std::optional<SshOptions> fromJson(const QJsonObject &json);
+};
+QString sshAuthName(SshOptions::Auth auth); // "agent" / "key" / "password"
+SshOptions::Auth sshAuthFromName(QStringView name); // unknown → Agent
+
 struct FolderInfo
 {
     QString id; // uuid
@@ -69,6 +90,7 @@ struct SessionInfo
     QString name;
     QString driverId;
     ConnectionParams params; // params.password is always empty here
+    std::optional<SshOptions> ssh; // null: connect directly
     SafetyLevel safetyLevel = SafetyLevel::Dev;
     QString color; // tag color name; empty = the level's color
     SessionOptions options;
@@ -88,6 +110,9 @@ struct SessionInfo
 
 QJsonObject secretModesToJson(const QHash<QString, SecretMode> &modes);
 QHash<QString, SecretMode> secretModesFromJson(const QJsonObject &json);
+
+// `path` with a leading "~/" (or "~") replaced by the home folder.
+QString expandHome(const QString &path);
 
 // A new uuid in the form used for ids ("{…}" without braces).
 QString newId();

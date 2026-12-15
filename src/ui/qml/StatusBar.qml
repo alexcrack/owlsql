@@ -71,8 +71,16 @@ Rectangle {
                         return name;
                     }
                 }
-                ToolTip.visible: hoverHandler.hovered && sessionSlot.info.state === "failed"
-                ToolTip.text: sessionSlot.info.error ?? ""
+                // The error, or the SSH server a tunneled session goes through.
+                ToolTip.visible: hoverHandler.hovered && ToolTip.text !== ""
+                ToolTip.text: {
+                    const i = sessionSlot.info;
+                    if (i.state === "failed")
+                        return i.error ?? "";
+                    if (sessionSlot.active && (i.via ?? "") !== "")
+                        return qsTr("Through the SSH server %1").arg(i.via);
+                    return "";
+                }
 
                 HoverHandler {
                     id: hoverHandler

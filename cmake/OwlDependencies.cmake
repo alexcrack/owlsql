@@ -16,6 +16,9 @@ find_package(tl-expected CONFIG REQUIRED)
 # libcrypto: decrypting DBeaver's credentials file on import (decision 222). Already in the tree
 # through libpq; declared in vcpkg.json too.
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+# libssh 0.12: SSH tunnels, in process (decision 229). Agent, key and password logins,
+# known_hosts and ~/.ssh/config parsing are built in.
+find_package(libssh 0.12 CONFIG REQUIRED)
 
 # --- Qt-based libraries: pinned source tags, built against our Qt --------------------------------
 include(OwlExternal)

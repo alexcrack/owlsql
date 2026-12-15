@@ -59,7 +59,7 @@ _Last reviewed: 2026-11-26, after M0. Sections marked **(planned)** do not exist
 ## Connections
 
 TCP, Unix sockets / named pipes, SSL/TLS (CA, client certs, verify modes), SSH tunnel (password,
-key, agent; jump hosts later via libssh2), connection URL parsing, `.pgpass` / `.my.cnf`.
+key, agent; jump hosts later — libssh, decision 229, specs/ssh-tunnels.md), connection URL parsing, `.pgpass` / `.my.cnf`.
 
 ## Tooling
 
@@ -67,7 +67,7 @@ key, agent; jump hosts later via libssh2), connection URL parsing, `.pgpass` / `
 - Qt from the Qt installer locally / `install-qt-action` in CI (Qt is **not** taken from vcpkg).
 - C libraries via **vcpkg manifest** (`vcpkg.json`, pinned `builtin-baseline`; used when
   `VCPKG_ROOT` is set): libpq 18.4 (+ OpenSSL), sqlite3 3.54 — done (M1.1); libmariadb 3.4
-  (MariaDB Connector/C) — done (M1.7); libssh2 (M3). Windows uses the `x64-windows-static-md`
+  (MariaDB Connector/C) — done (M1.7); libssh 0.12 — done (M3, decision 229). Windows uses the `x64-windows-static-md`
   triplet (static libs, Qt's /MD CRT).
 - Qt-based libraries — QtKeychain 0.18.0, KSyntaxHighlighting 6.32.0 (+ ECM) — done (M1.1):
   downloaded at pinned tags with `FetchContent` and built + installed at configure time in their

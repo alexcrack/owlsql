@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The driver conformance suite against a PostgreSQL server (tests/support/testserver.h).
 #include "conformance.h"
+#include "sshtestserver.h"
 #include "testserver.h"
 
 using namespace Qt::StringLiterals;
 
 int main(int argc, char *argv[])
 {
-    const owl::test::TestServer server = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+    owl::test::TestServer server = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+    std::shared_ptr<owl::app::SshTunnel> tunnel = owl::test::viaSshIfAsked(server);
     owl::conformance::Fixtures f;
     f.driverId = u"postgres"_s;
     f.pluginDirectory = QStringLiteral(OWL_DRIVER_DIR);
     f.params = server.params;
+    f.route = tunnel;
     f.skipReason = server.skipReason;
     f.setupError = server.error;
 

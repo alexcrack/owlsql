@@ -8,6 +8,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QThreadPool>
 #include <QUrl>
 #include <QUrlQuery>
@@ -15,6 +16,10 @@
 #include <mysql.h>
 #include <mysqld_error.h>
 #include <vector>
+
+// Connector/C's own certificate check (ma_tls.h, not installed as API; the library is linked
+// statically, decision 124).
+extern "C" int ma_pvio_tls_verify_server_cert(void *ctls, unsigned int flags);
 
 namespace owl::mysql {
 
@@ -27,6 +32,30 @@ struct MysqlDeleter
     void operator()(MYSQL *m) const { mysql_close(m); }
 };
 using MysqlPtr = std::unique_ptr<MYSQL, MysqlDeleter>;
+
+// Through a tunnel (ssh-tunnels.md §3) Connector/C connects to 127.0.0.1, which it treats as a
+// local connection: it checks neither the host name nor, without a CA, the chain. The
+// connecting thread sets this around mysql_real_connect(); the callback, which runs inside that
+// call, adds the checks a direct connection gets, against the database's real name.
+struct TunnelVerification
+{
+    MYSQL *mysql = nullptr;
+    QByteArray hostName;
+    unsigned int flags = 0;
+};
+thread_local TunnelVerification *tunnelVerification = nullptr;
+
+int verifyThroughTunnel(void *ctls, unsigned int flags)
+{
+    TunnelVerification *t = tunnelVerification;
+    if (!t)
+        return ma_pvio_tls_verify_server_cert(ctls, flags);
+    char *const host = t->mysql->host;
+    t->mysql->host = t->hostName.data();
+    const int rc = ma_pvio_tls_verify_server_cert(ctls, flags | t->flags);
+    t->mysql->host = host;
+    return rc;
+}
 
 // --- Errors -------------------------------------------------------------------------------------
 
@@ -173,6 +202,18 @@ Result<MysqlPtr> connectHandle(const ConnectionParams &p)
         mysql_optionsv(m.get(), MYSQL_INIT_COMMAND, init.constData());
 
     const bool socket = p.transport == ConnectionParams::Transport::Socket;
+    TunnelVerification tunnel{
+        .mysql = m.get(),
+        .hostName = p.tlsHostName.toUtf8(),
+        .flags = p.ssl.mode == Mode::VerifyFull
+            ? unsigned{MARIADB_TLS_VERIFY_HOST | MARIADB_TLS_VERIFY_TRUST}
+            : unsigned{MARIADB_TLS_VERIFY_TRUST},
+    };
+    const bool tunneled = !socket && verify && !tunnel.hostName.isEmpty();
+    if (tunneled)
+        mysql_optionsv(m.get(), MARIADB_OPT_TLS_VERIFICATION_CALLBACK, &verifyThroughTunnel);
+    tunnelVerification = tunneled ? &tunnel : nullptr;
+    const auto clearTunnel = qScopeGuard([] { tunnelVerification = nullptr; });
     const QByteArray host = p.host.toUtf8();
     const QByteArray user = p.user.toUtf8();
     const QByteArray password = p.password.toUtf8();

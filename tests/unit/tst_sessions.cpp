@@ -132,6 +132,39 @@ private slots:
         QVERIFY(stored(aId).folderId.isEmpty());
     }
 
+    // ssh-tunnels.md §2: the ssh column, NULL without a tunnel.
+    void sshOptions()
+    {
+        SessionInfo s = sample(u"via-bastion"_s);
+        QCOMPARE(stored(m_store->saveSession(s)->id).ssh, std::nullopt);
+
+        s.ssh = SshOptions{.host = u"bastion.example.com"_s,
+                           .port = 2222,
+                           .user = u"deploy"_s,
+                           .auth = SshOptions::Auth::Key,
+                           .keyFile = u"~/.ssh/id_ed25519"_s,
+                           .useSshConfig = false};
+        const QString id = m_store->saveSession(s)->id;
+        QCOMPARE(stored(id).ssh, s.ssh);
+
+        SessionInfo off = stored(id);
+        off.ssh.reset();
+        QVERIFY(m_store->saveSession(off));
+        QCOMPARE(stored(id).ssh, std::nullopt);
+
+        // JSON: defaults for what is missing, no host = no tunnel.
+        const std::optional<SshOptions> minimal
+            = SshOptions::fromJson(QJsonObject{{u"host"_s, u"b"_s}});
+        QVERIFY(minimal.has_value() && minimal->port == 22
+                && minimal->auth == SshOptions::Auth::Agent);
+        QCOMPARE(SshOptions::fromJson(QJsonObject{{u"port"_s, 22}}), std::nullopt);
+        QCOMPARE(SshOptions::fromJson(s.ssh->toJson()), s.ssh);
+        QCOMPARE(sshAuthFromName(u"password"), SshOptions::Auth::Password);
+        QCOMPARE(sshAuthFromName(u"bogus"), SshOptions::Auth::Agent);
+        QCOMPARE(expandHome(u"~/.ssh/id"_s), QDir::homePath() + u"/.ssh/id"_s);
+        QCOMPARE(expandHome(u"/abs/id"_s), u"/abs/id"_s);
+    }
+
     void duplicateDoesNotCopySecrets()
     {
         const QString id = m_store->saveSession(sample(u"prod"_s))->id;
@@ -151,6 +184,12 @@ private slots:
         SessionInfo s = sample(u"shared"_s, u"postgres"_s);
         s.folderId = team->id;
         s.params.ssl.caFile = u"/definitely/missing/ca.pem"_s;
+        s.ssh = SshOptions{.host = u"bastion"_s,
+                           .port = 22,
+                           .user = u"deploy"_s,
+                           .auth = SshOptions::Auth::Key,
+                           .keyFile = u"/definitely/missing/id_ed25519"_s,
+                           .useSshConfig = false};
         const SessionInfo saved = *m_store->saveSession(s);
 
         const QJsonDocument doc = exportSessions(m_store->folders(), m_store->sessions());
@@ -165,9 +204,10 @@ private slots:
         const SessionInfo &in = bundle->sessions.first().info;
         QCOMPARE(in.params, saved.params);
         QCOMPARE(in.options, saved.options);
+        QCOMPARE(in.ssh, saved.ssh);
         QCOMPARE(in.safetyLevel, SafetyLevel::Prod);
         QCOMPARE(in.secretMode(secret::Password), SecretMode::Ask); // the secret stayed behind
-        QCOMPARE(bundle->sessions.first().warnings.size(), 1); // the CA file is not here
+        QCOMPARE(bundle->sessions.first().warnings.size(), 2); // the CA and key files aren't here
 
         QVERIFY(!importSessionsJson("{\"format\": \"something\"}"));
         QVERIFY(!importSessionsJson("{\"format\": \"owlsql-sessions\", \"version\": 99}"));

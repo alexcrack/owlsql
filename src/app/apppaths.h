@@ -22,6 +22,7 @@ struct AppPaths
     QString appDatabaseFile() const;
     QString historyDatabaseFile() const;
     QString backupsDir() const;
+    QString sshKnownHostsFile() const; // host keys the user trusted in OwlSql (ssh-tunnels.md §4)
 
     // Creates the directories; returns false if that fails.
     bool ensureExists() const;

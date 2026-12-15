@@ -9,6 +9,7 @@
 #include "session.h"
 #include "sessionlistmodel.h"
 #include "sessionstore.h"
+#include "sshtunnel.h"
 
 #include <QDir>
 #include <QFile>
@@ -186,6 +187,36 @@ QVariantList SessionManager::form(const QString &driverId) const
     return out;
 }
 
+namespace {
+
+// The draft's "ssh" map (the session editor's SSH tab): enabled, host, port, user, auth, keyFile.
+QVariantMap sshDraft(const std::optional<SshOptions> &ssh)
+{
+    const SshOptions o = ssh.value_or(SshOptions{});
+    return {{QStringLiteral("enabled"), ssh.has_value()},
+            {QStringLiteral("host"), o.host},
+            {QStringLiteral("port"), o.port},
+            {QStringLiteral("user"), o.user},
+            {QStringLiteral("auth"), sshAuthName(o.auth)},
+            {QStringLiteral("keyFile"), o.keyFile}};
+}
+
+std::optional<SshOptions> sshFromDraft(const QVariantMap &draft)
+{
+    if (!draft.value(QStringLiteral("enabled")).toBool())
+        return std::nullopt;
+    SshOptions o;
+    o.host = draft.value(QStringLiteral("host")).toString().trimmed();
+    const int port = draft.value(QStringLiteral("port"), 22).toInt();
+    o.port = port > 0 && port <= 65535 ? static_cast<quint16>(port) : 22;
+    o.user = draft.value(QStringLiteral("user")).toString().trimmed();
+    o.auth = sshAuthFromName(draft.value(QStringLiteral("auth")).toString());
+    o.keyFile = draft.value(QStringLiteral("keyFile")).toString().trimmed();
+    return o;
+}
+
+} // namespace
+
 QVariantMap SessionManager::toDraft(const SessionInfo &info, const QString &password) const
 {
     QVariantMap values;
@@ -204,6 +235,7 @@ QVariantMap SessionManager::toDraft(const SessionInfo &info, const QString &pass
             {QStringLiteral("notes"), info.notes},
             {QStringLiteral("startupScript"), info.options.startupScript},
             {QStringLiteral("readOnly"), info.options.readOnly},
+            {QStringLiteral("ssh"), sshDraft(info.ssh)},
             {QStringLiteral("savePassword"), mode != SecretMode::Ask && keychainAvailable()},
             {QStringLiteral("hasStoredPassword"), mode == SecretMode::Keychain},
             {QStringLiteral("values"), values}};
@@ -269,6 +301,7 @@ Result<SessionInfo> SessionManager::infoFromDraft(const QVariantMap &draft, QStr
     info.notes = draft.value(QStringLiteral("notes")).toString();
     info.options.startupScript = draft.value(QStringLiteral("startupScript")).toString();
     info.options.readOnly = draft.value(QStringLiteral("readOnly")).toBool();
+    info.ssh = sshFromDraft(draft.value(QStringLiteral("ssh")).toMap());
     return info;
 }
 
@@ -287,6 +320,17 @@ QVariantMap SessionManager::validate(const QVariantMap &draft) const
                          draft.value(QStringLiteral("values")).toMap(), &problems);
     for (const FieldError &e : problems)
         errors.insert(e.key, e.message);
+    if (const std::optional<SshOptions> ssh
+        = sshFromDraft(draft.value(QStringLiteral("ssh")).toMap())) {
+        if (ssh->host.isEmpty())
+            errors.insert(QStringLiteral("ssh.host"), tr("Enter the SSH server"));
+        if (ssh->auth == SshOptions::Auth::Key && ssh->keyFile.isEmpty())
+            errors.insert(QStringLiteral("ssh.keyFile"), tr("Choose the private key file"));
+        const int port
+            = draft.value(QStringLiteral("ssh")).toMap().value(QStringLiteral("port"), 22).toInt();
+        if (port < 1 || port > 65535)
+            errors.insert(QStringLiteral("ssh.port"), tr("Between 1 and 65535"));
+    }
     return errors;
 }
 
@@ -408,6 +452,13 @@ void SessionManager::test(const QVariantMap &draft)
     for (const StatementSpan &s : driver->dialect().split(info->options.startupScript))
         startup << s.in(info->options.startupScript).toString();
 
+    // Through the SSH server, as the session would connect; its own tunnel, closed with the
+    // test's connection.
+    std::shared_ptr<SshTunnel> tunnel;
+    if (Session::usesTunnel(*info))
+        tunnel
+            = std::make_shared<SshTunnel>(Session::tunnelConfig(*info, *driver, m_knownHostsFile));
+
     m_testWorker = std::make_unique<ConnectionWorker>(driver);
     ConnectionWorker *worker = m_testWorker.get();
     connect(worker, &ConnectionWorker::opened, this, [this, worker] {
@@ -422,17 +473,17 @@ void SessionManager::test(const QVariantMap &draft)
     const bool useStored = password.isEmpty() && !info->id.isEmpty() && m_secrets
         && info->secretMode(secret::Password) == SecretMode::Keychain;
     if (!useStored) {
-        worker->open(params, startup);
+        worker->open(params, startup, tunnel);
         return;
     }
-    m_secrets->read(
-        info->id, secret::Password,
-        [this, worker = QPointer(worker), params, startup](const SecretStore::Outcome &o) mutable {
-            if (!worker || worker != m_testWorker.get())
-                return;
-            params.password = o.value;
-            worker->open(params, startup);
-        });
+    m_secrets->read(info->id, secret::Password,
+                    [this, worker = QPointer(worker), params, startup,
+                     tunnel](const SecretStore::Outcome &o) mutable {
+                        if (!worker || worker != m_testWorker.get())
+                            return;
+                        params.password = o.value;
+                        worker->open(params, startup, tunnel);
+                    });
 }
 
 void SessionManager::finishTest(bool ok, const QString &message)
@@ -741,6 +792,7 @@ void SessionManager::open(const QString &sessionId)
         return;
     }
     auto *s = new Session(info.value(), driver, m_secrets, this);
+    s->setSshKnownHostsFile(m_knownHostsFile);
     m_open.insert(sessionId, s);
     m_openOrder.append(sessionId);
     connect(s, &Session::stateChanged, this, [this, sessionId] {
@@ -868,7 +920,10 @@ QVariantMap SessionManager::info(const QString &sessionId) const
         {QStringLiteral("product"), server.product},
         {QStringLiteral("version"), server.version},
         {QStringLiteral("driverName"), driver ? driver->displayName() : info.driverId},
-        {QStringLiteral("driverId"), info.driverId}};
+        {QStringLiteral("driverId"), info.driverId},
+        // The SSH server a tunneled session goes through; empty without a tunnel.
+        {QStringLiteral("via"),
+         info.ssh && Session::usesTunnel(info) ? info.ssh->host : QString()}};
 }
 
 } // namespace owl::app

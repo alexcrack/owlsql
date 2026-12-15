@@ -17,6 +17,7 @@ Resolved through a single `AppPaths` class (so portable mode can be added later,
 | `owlsql.db` | `AppDataLocation` | Sessions, folders, snippets, workspace/tabs, scratch buffers, UI state |
 | `history.db` | `AppDataLocation` | Query history (large; can be wiped/rotated separately) |
 | `backups/` | `AppDataLocation` | Pre-migration copies of the databases (last 3 kept) |
+| `known_hosts` | `AppDataLocation` | SSH host keys trusted in OwlSql (ssh-tunnels.md §4); OpenSSH format |
 | `themes/` | `AppDataLocation` | Reserved for user theme files (post-1.0) |
 | `logs/` | `AppDataLocation` | App diagnostic log (rotating) — not the SQL Log panel |
 

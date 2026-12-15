@@ -166,6 +166,7 @@ docker run -d --rm --name owl-mysql84 -e MYSQL_ROOT_PASSWORD=owlsql -e MYSQL_DAT
 docker run -d --rm --name owl-mysql57 -e MYSQL_ROOT_PASSWORD=owlsql -e MYSQL_DATABASE=owl -p 53307:3306 mysql:5.7
 docker run -d --rm --name owl-mariadb118 -e MARIADB_ROOT_PASSWORD=owlsql -e MARIADB_DATABASE=owl -p 53308:3306 mariadb:11.8
 docker run -d --rm --name owl-mariadb106 -e MARIADB_ROOT_PASSWORD=owlsql -e MARIADB_DATABASE=owl -p 53309:3306 mariadb:10.6
+tools/ssh-test-server.sh 52222   # OpenSSH for the SSH tunnel tests
 
 export OWL_TEST_PG_URL=postgresql://postgres:owlsql@localhost:55432/postgres
 export OWL_TEST_PG13_URL=postgresql://postgres:owlsql@localhost:55433/postgres
@@ -173,14 +174,18 @@ export OWL_TEST_MYSQL_URL=mysql://root:owlsql@127.0.0.1:53306/owl
 export OWL_TEST_MYSQL57_URL=mysql://root:owlsql@127.0.0.1:53307/owl
 export OWL_TEST_MARIADB_URL=mariadb://root:owlsql@127.0.0.1:53308/owl
 export OWL_TEST_MARIADB106_URL=mariadb://root:owlsql@127.0.0.1:53309/owl
+export OWL_TEST_SSH_URL='ssh://owl:owlsql@127.0.0.1:52222?dbhost=host.docker.internal'
 
 ctest --preset debug -L integration
 
 docker stop owl-pg18 owl-pg13 owl-mysql84 owl-mysql57 owl-mariadb118 owl-mariadb106
+docker rm -f owl-sshd
 ```
 
 Each server-backed test runs once per URL variable (`tst_pg_driver`, `tst_pg_driver13`,
-`tst_mysql_driver57`, …). A missing URL skips the test, unless
+`tst_mysql_driver57`, …); the PostgreSQL and MySQL conformance suites run once more through the
+SSH server (`tst_conformance_pg_ssh`, `tst_conformance_mysql_ssh`), whose `dbhost` is the
+database host as the SSH container sees it. A missing URL skips the test, unless
 `OWL_REQUIRE_INTEGRATION_TESTS` is set (as in CI), which makes it fail.
 
 ## Contributing

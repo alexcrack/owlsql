@@ -72,13 +72,23 @@ public:
         , m_driver(driver)
     { }
 
-    void open(const ConnectionParams &params, const QStringList &startupStatements)
+    void open(const ConnectionParams &params, const QStringList &startupStatements,
+              std::shared_ptr<IConnectionRoute> route)
     {
         closeAll(/*reportClosed=*/false);
+        ConnectionParams target = params;
+        if (route) {
+            Result<ConnectionParams> routed = route->route(params);
+            if (!routed) {
+                toMain([o = m_owner, e = routed.error()] { o->onOpenFailed(e); });
+                return;
+            }
+            target = std::move(*routed);
+        }
         m_connection = m_driver->createConnection();
         m_observer = std::make_shared<Observer>(m_owner);
         m_connection->setObserver(m_observer);
-        Result<void> result = m_connection->open(params);
+        Result<void> result = m_connection->open(target);
         for (qsizetype i = 0; result && i < startupStatements.size(); ++i)
             result = runStartup(startupStatements.at(i));
         if (result && !m_autocommit)
@@ -86,9 +96,11 @@ public:
         if (!result) {
             m_connection->close();
             m_connection.reset();
-            toMain([o = m_owner, e = result.error()] { o->onOpenFailed(e); });
+            const DbError error = route ? route->routeError(result.error()) : result.error();
+            toMain([o = m_owner, error] { o->onOpenFailed(error); });
             return;
         }
+        m_route = std::move(route);
         {
             QMutexLocker lock(&m_owner->m_cancelMutex);
             m_owner->m_cancelHandle = m_connection->cancelHandle();
@@ -334,6 +346,7 @@ private:
             m_connection->close(); // the server rolls back what was left open
             m_connection.reset();
         }
+        m_route.reset();
         reportTransaction();
         if (reportClosed)
             toMain([o = m_owner] { o->onClosed(); });
@@ -371,12 +384,14 @@ public:
             m_connection->close();
             m_connection.reset();
         }
+        m_route.reset();
     }
 
 private:
     ConnectionWorker *m_owner;
     IDriver *m_driver;
     std::unique_ptr<IConnection> m_connection;
+    std::shared_ptr<IConnectionRoute> m_route; // while m_connection is open
     std::shared_ptr<Observer> m_observer;
     bool m_autocommit = true;
     int m_txStatements = 0;
@@ -430,10 +445,13 @@ void ConnectionWorker::post(Fn &&fn)
     QMetaObject::invokeMethod(m_executor, std::forward<Fn>(fn), Qt::QueuedConnection);
 }
 
-void ConnectionWorker::open(const ConnectionParams &params, const QStringList &startupStatements)
+void ConnectionWorker::open(const ConnectionParams &params, const QStringList &startupStatements,
+                            std::shared_ptr<IConnectionRoute> route)
 {
     setState(State::Connecting);
-    post([ex = m_executor, params, startupStatements] { ex->open(params, startupStatements); });
+    post([ex = m_executor, params, startupStatements, route = std::move(route)]() mutable {
+        ex->open(params, startupStatements, std::move(route));
+    });
 }
 
 void ConnectionWorker::setAutocommit(bool on)

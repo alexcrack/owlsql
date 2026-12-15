@@ -52,6 +52,11 @@ void warnMissingFiles(ImportedSession &s)
         if (!file.isEmpty() && !QFileInfo::exists(file))
             s.warnings << QObject::tr("File not found: %1").arg(file);
     }
+    if (s.info.ssh && s.info.ssh->auth == SshOptions::Auth::Key) {
+        const QString key = expandHome(s.info.ssh->keyFile);
+        if (!key.isEmpty() && !QFileInfo::exists(key))
+            s.warnings << QObject::tr("SSH key file not found: %1").arg(s.info.ssh->keyFile);
+    }
 }
 
 // Splits a .pgpass line on unescaped ':' and removes the escapes.
@@ -99,6 +104,8 @@ QJsonDocument exportSessions(const QList<FolderInfo> &folders, const QList<Sessi
         o.insert(QStringLiteral("name"), session.name);
         o.insert(QStringLiteral("driverId"), session.driverId);
         o.insert(QStringLiteral("params"), toJson(session.params));
+        o.insert(QStringLiteral("ssh"),
+                 session.ssh ? QJsonValue(session.ssh->toJson()) : QJsonValue());
         o.insert(QStringLiteral("safetyLevel"), safetyLevelName(session.safetyLevel));
         if (!session.color.isEmpty())
             o.insert(QStringLiteral("color"), session.color);
@@ -154,6 +161,7 @@ Result<ImportBundle> importSessionsJson(const QByteArray &json)
         s.info.safetyLevel = safetyLevelFromName(o.value(u"safetyLevel").toString());
         s.info.color = o.value(u"color").toString();
         s.info.options = SessionOptions::fromJson(o.value(u"options").toObject());
+        s.info.ssh = SshOptions::fromJson(o.value(u"ssh").toObject());
         s.info.notes = o.value(u"notes").toString();
         s.info.importedFrom = QStringLiteral("json");
         s.info.secretModes.insert(secret::Password, SecretMode::Ask);

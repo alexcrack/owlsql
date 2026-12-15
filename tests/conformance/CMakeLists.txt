@@ -17,11 +17,20 @@ set_tests_properties(tst_conformance_sqlite PROPERTIES LABELS conformance)
 # Server engines: skipped without a server URL (tests/support/testserver.h). CI runs each against
 # the newest and the oldest supported server (decisions 048, 151, 161).
 owl_add_conformance_test(tst_conformance_pg tst_conformance_pg.cpp owlsql_driver_postgres)
+target_link_libraries(tst_conformance_pg PRIVATE owl_test_ssh)
 owl_add_server_runs(tst_conformance_pg LABELS conformance
     RUNS tst_conformance_pg13=OWL_TEST_PG13_URL)
 
 owl_add_conformance_test(tst_conformance_mysql tst_conformance_mysql.cpp owlsql_driver_mysql)
+target_link_libraries(tst_conformance_mysql PRIVATE owl_test_ssh)
 owl_add_server_runs(tst_conformance_mysql LABELS conformance RUNS
     tst_conformance_mysql57=OWL_TEST_MYSQL57_URL
     tst_conformance_mariadb=OWL_TEST_MARIADB_URL
     tst_conformance_mariadb106=OWL_TEST_MARIADB106_URL)
+
+# The same suites through an SSH tunnel (OWL_TEST_SSH_URL, ssh-tunnels.md §7).
+foreach(engine IN ITEMS pg mysql)
+    add_test(NAME tst_conformance_${engine}_ssh COMMAND tst_conformance_${engine})
+    set_tests_properties(tst_conformance_${engine}_ssh PROPERTIES
+        LABELS "integration;conformance" ENVIRONMENT "OWL_TEST_VIA_SSH=1")
+endforeach()

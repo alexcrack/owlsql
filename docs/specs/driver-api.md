@@ -166,14 +166,19 @@ struct ConnectionParams {
     QString user; QString database;
     SecretRef password;                 // resolved from keychain by app layer just before open
     SslOptions ssl;                     // mode, CA, client cert/key, verify-hostname
+    QString tlsHostName;                // through a tunnel: the name TLS verifies (see below)
     QVariantMap driverOptions;          // per-driver extras declared in connectionForm()
     QString applicationName = "OwlSql";
     std::chrono::seconds connectTimeout{15};
 };
 ```
 
-SSH tunnels are **not** a driver concern (ssh-tunnels.md): the app layer starts the tunnel (libssh, decision 229), then hands the
-driver `host=127.0.0.1, port=<local>`.
+SSH tunnels are **not** a driver concern (ssh-tunnels.md): the app layer starts the tunnel (libssh,
+decision 229), then hands the driver `host=127.0.0.1, port=<local>` and the database's real host
+in `tlsHostName`, which TLS verifies the certificate against (PostgreSQL: `hostaddr=127.0.0.1
+host=<name>`; MySQL / MariaDB: the expected name in Connector/C's verification callback).
+`ConnectionWorker::open()` takes the tunnel as an `IConnectionRoute`, which it asks for those
+parameters on its own thread before the driver connects and keeps while the connection is open.
 
 ### 3.2 Connection (blocking, single thread)
 

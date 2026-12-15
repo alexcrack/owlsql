@@ -2,6 +2,7 @@
 #include "session.h"
 
 #include "secretstore.h"
+#include "sshtunnel.h"
 
 namespace owl::app {
 
@@ -94,6 +95,35 @@ ConnectionParams Session::paramsFor(const QString &database) const
     return p;
 }
 
+bool Session::usesTunnel(const SessionInfo &info)
+{
+    return info.ssh.has_value() && info.params.transport == ConnectionParams::Transport::Tcp
+        && info.driverId != u"sqlite";
+}
+
+SshTunnelConfig Session::tunnelConfig(const SessionInfo &info, const IDriver &driver,
+                                      const QString &knownHostsFile)
+{
+    SshTunnelConfig c;
+    c.ssh = info.ssh.value_or(SshOptions{});
+    c.targetHost = info.params.host;
+    c.targetPort = info.params.port;
+    if (c.targetPort == 0) {
+        if (const FormField *port = driver.connectionForm().field(u"port"))
+            c.targetPort = static_cast<quint16>(port->defaultValue.toInt());
+    }
+    c.connectTimeout = info.params.connectTimeout;
+    c.knownHostsFile = knownHostsFile;
+    return c;
+}
+
+void Session::openWorker(ConnectionWorker *worker, const QString &database)
+{
+    if (usesTunnel(m_info) && !m_tunnel)
+        m_tunnel = std::make_shared<SshTunnel>(tunnelConfig(m_info, *m_driver, m_knownHostsFile));
+    worker->open(paramsFor(database), startupStatements(), m_tunnel);
+}
+
 void Session::openMeta()
 {
     setState(State::Connecting);
@@ -109,11 +139,12 @@ void Session::openMeta()
         m_lastError = error;
         m_metaCatalog.reset();
         m_meta.reset();
+        m_tunnel.reset(); // a new one, logging in again, on the next attempt
         m_password.clear();
         setState(State::Failed);
         emit failed(error);
     });
-    worker->open(paramsFor({}), startupStatements());
+    openWorker(worker, {});
 }
 
 void Session::disconnectFromServer()
@@ -125,6 +156,7 @@ void Session::disconnectFromServer()
     m_databases.clear();
     m_metaCatalog.reset();
     m_meta.reset(); // closes the connection on its thread
+    m_tunnel.reset();
     m_password.clear();
     if (m_state != State::Disconnected) {
         setState(State::Disconnected);
@@ -150,7 +182,7 @@ ConnectionWorker *Session::workerFor(const QString &database)
         db.worker = std::make_unique<ConnectionWorker>(m_driver);
         db.catalog = std::make_unique<CatalogCache>(db.worker.get());
         watch(db.worker.get(), QStringLiteral("db:") + database);
-        db.worker->open(paramsFor(database), startupStatements());
+        openWorker(db.worker.get(), database);
     }
     return db.worker.get();
 }
@@ -165,8 +197,7 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
     if (!worker) {
         worker = std::make_unique<ConnectionWorker>(m_driver);
         watch(worker.get(), QStringLiteral("tab:") + tabId);
-        worker->open(paramsFor(database.isEmpty() ? m_info.params.database : database),
-                     startupStatements());
+        openWorker(worker.get(), database.isEmpty() ? m_info.params.database : database);
     }
     return worker.get();
 }

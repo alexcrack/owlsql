@@ -43,7 +43,7 @@ QDateTime parseTime(const QVariant &v)
 
 constexpr auto sessionColumns
     = "id, folder_id, position, name, driver_id, params, safety_level, color, options, notes, "
-      "secret_modes, created_at, updated_at, last_used_at, imported_from";
+      "secret_modes, created_at, updated_at, last_used_at, imported_from, ssh";
 
 SessionInfo readSession(const QSqlQuery &q)
 {
@@ -63,6 +63,8 @@ SessionInfo readSession(const QSqlQuery &q)
     s.updatedAt = parseTime(q.value(12));
     s.lastUsedAt = parseTime(q.value(13));
     s.importedFrom = q.value(14).toString();
+    if (!q.value(15).isNull())
+        s.ssh = SshOptions::fromJson(object(q.value(15)));
     return s;
 }
 
@@ -196,14 +198,14 @@ Result<SessionInfo> SessionStore::saveSession(SessionInfo s)
         q.prepare(
             QStringLiteral("INSERT INTO session (folder_id, position, name, driver_id, params, "
                            "safety_level, color, options, notes, secret_modes, created_at, "
-                           "updated_at, last_used_at, imported_from, id) "
-                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+                           "updated_at, last_used_at, imported_from, ssh, id) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     } else {
-        q.prepare(
-            QStringLiteral("UPDATE session SET folder_id = ?, position = ?, name = ?, "
-                           "driver_id = ?, params = ?, safety_level = ?, color = ?, "
-                           "options = ?, notes = ?, secret_modes = ?, created_at = ?, "
-                           "updated_at = ?, last_used_at = ?, imported_from = ? WHERE id = ?"));
+        q.prepare(QStringLiteral(
+            "UPDATE session SET folder_id = ?, position = ?, name = ?, "
+            "driver_id = ?, params = ?, safety_level = ?, color = ?, "
+            "options = ?, notes = ?, secret_modes = ?, created_at = ?, "
+            "updated_at = ?, last_used_at = ?, imported_from = ?, ssh = ? WHERE id = ?"));
         if (!s.createdAt.isValid()) {
             if (std::optional<SessionInfo> old = session(s.id))
                 s.createdAt = old->createdAt;
@@ -224,6 +226,8 @@ Result<SessionInfo> SessionStore::saveSession(SessionInfo s)
     q.addBindValue(s.lastUsedAt.isValid() ? QVariant(timestamp(s.lastUsedAt))
                                           : QVariant(QMetaType::fromType<QString>()));
     q.addBindValue(nullable(s.importedFrom));
+    q.addBindValue(s.ssh ? QVariant(json(s.ssh->toJson()))
+                         : QVariant(QMetaType::fromType<QString>()));
     q.addBindValue(s.id);
     if (!q.exec())
         return fail(sqlError(q));

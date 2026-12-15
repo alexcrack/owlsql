@@ -33,6 +33,22 @@ struct LogEvent
     std::optional<DbError> error;
 };
 
+// A way to the server other than connecting straight to it: an SSH tunnel (ssh-tunnels.md §3).
+// Shared by the connections that use it and released by each when its connection closes.
+class IConnectionRoute
+{
+public:
+    virtual ~IConnectionRoute() = default;
+    // Called on the connection's thread before the driver connects; blocks until the route is
+    // up. Returns the parameters to connect with (127.0.0.1:<local port>, tlsHostName set), or
+    // why the route could not be set up. Must be thread-safe: several connections share a route.
+    virtual Result<ConnectionParams> route(const ConnectionParams &params) = 0;
+    // The driver could not connect through the route: the error to report. A route that knows
+    // why (the SSH server could not reach the database) says so instead of the driver's
+    // "connection closed".
+    virtual DbError routeError(const DbError &driverError) { return driverError; }
+};
+
 // One physical connection on its own thread with a FIFO job queue (docs/specs/driver-api.md §6.1,
 // decision 042). Lives on the main thread; the driver's blocking calls run on the worker thread.
 // The IDriver must outlive the worker.
@@ -50,8 +66,10 @@ public:
     ~ConnectionWorker() override;
 
     // Connects, then runs `startupStatements` (a session's startup script, already split; logged
-    // as Internal). A failing startup statement fails the open.
-    void open(const ConnectionParams &params, const QStringList &startupStatements = {});
+    // as Internal). A failing startup statement fails the open. With a `route`, connects through
+    // it; the route is held until the connection closes.
+    void open(const ConnectionParams &params, const QStringList &startupStatements = {},
+              std::shared_ptr<IConnectionRoute> route = {});
     void close();
 
     // Queues a statement. The job is a child of this worker unless reparented; jobs queued

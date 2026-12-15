@@ -45,6 +45,7 @@ qt_add_qml_module(owlsql_app
         sessionstore.h sessionstore.cpp
         settings.h settings.cpp
         snippetstore.h snippetstore.cpp
+        sshtunnel.h sshtunnel.cpp
         singleinstance.h singleinstance.cpp
         tablebrowser.h tablebrowser.cpp
         tablestructure.h tablestructure.cpp
@@ -65,5 +66,5 @@ target_include_directories(owlsql_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(owlsql_app
     PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core
     PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain
-        KF6::SyntaxHighlighting OpenSSL::Crypto)
+        KF6::SyntaxHighlighting OpenSSL::Crypto ssh)
 owl_set_target_options(owlsql_app)

@@ -41,7 +41,8 @@ namespace owl {
 // 13: TableChange with an unnamed `before` creates the table (decision 216)
 // 14: ICatalog::editChoices() (decision 217)
 // 15: ICatalog::search(), FoundObject (decision 221)
-inline constexpr int coreApiVersion = 15;
+// 16: ConnectionParams::tlsHostName (decision 229)
+inline constexpr int coreApiVersion = 16;
 
 struct SslOptions
 {
@@ -71,6 +72,10 @@ struct ConnectionParams
     QString password; // resolved from the keychain by the app layer just before open()
     QString database;
     SslOptions ssl;
+    // Set when the connection goes through a tunnel (ssh-tunnels.md §3): the driver connects to
+    // host:port (127.0.0.1:<local port>), but TLS checks the certificate against this name, the
+    // database's real host. Empty: against `host`.
+    QString tlsHostName;
     QVariantMap driverOptions; // per-driver extras
     QString applicationName = QStringLiteral("OwlSql");
     std::chrono::seconds connectTimeout{15};
