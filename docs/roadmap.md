@@ -156,7 +156,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     it; the SSH tab; an OpenSSH test container in CI — decision 230 (#66).
   - [x] b. Password and key passphrase (keychain / ask); host key dialog and known_hosts —
     decision 231 (#67).
-  - [x] c. Importers map the tools' tunnel settings — decision 232.
+  - [x] c. Importers map the tools' tunnel settings — decision 232 (#68).
   - [ ] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump).
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
