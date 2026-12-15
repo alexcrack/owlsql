@@ -402,7 +402,7 @@ Two steps in one dialog: where the connections come from, then which of them to 
 │ [☑ All]  Filter…                                             │
 │ ☑ prod-db   PostgreSQL  db.internal:5432/app  ⚠ exists ▾ Replace │
 │ ☑ shop      MySQL       127.0.0.1:3306/shop   new                │
-│ ☐ legacy    PostgreSQL  old.host/legacy       ⚠ SSH tunnel dropped│
+│ ☐ legacy    PostgreSQL  old.host/legacy via jump  ⚠ .ppk key  │
 │                                                              │
 │ Put them in folder: [ DBeaver            ▾ ]  (or none)      │
 │ Passwords: 2 go to the keychain · 1 will be asked            │
@@ -424,8 +424,8 @@ host:port/database (socket or file for local ones), and a status:
 - *exists* — matches a session (`existingSessionFor()`: id, or name and connection); its own
   choice **Replace / Keep both / Skip**, Replace by default when the match is by id (a re-import of
   OwlSql's own export), Skip otherwise;
-- warnings on the row they concern (SSH tunnel not imported, unsupported option, missing
-  certificate file), the full text on hover; skipped engines (SQL Server…) are listed greyed out,
+- warnings on the row they concern (a PuTTY key to convert, unsupported option, missing
+  certificate or key file), the full text on hover; skipped engines (SQL Server…) are listed greyed out,
   without a checkbox, so the count adds up.
 
 All / none and a filter for long lists (Workbench files hold dozens). **Folder**: the source's

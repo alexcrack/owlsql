@@ -135,7 +135,7 @@ private slots:
     void heidiSql()
     {
         const ImportBundle b = readFixture(u"heidisql-settings.txt"_s, u"heidisql"_s);
-        QCOMPARE(b.sessions.size(), 4); // MS SQL skipped
+        QCOMPARE(b.sessions.size(), 5); // MS SQL skipped
 
         const ImportedSession *mysql = byName(b, u"local-mysql"_s);
         QVERIFY(mysql);
@@ -157,7 +157,26 @@ private slots:
         QVERIFY(tunnel);
         QCOMPARE(folderPath(b, tunnel->info.folderId), u"Work/Clients"_s);
         QCOMPARE(tunnel->password, u"tunnel"_s);
-        QVERIFY(warned(b, u"acme-tunnel: uses an SSH tunnel"_s));
+        // Its tunnel: no key file, so the (decoded) password.
+        QVERIFY(tunnel->info.ssh.has_value());
+        const SshOptions ssh = tunnel->info.ssh.value_or(SshOptions{});
+        QCOMPARE(ssh.host, u"bastion.acme.test"_s);
+        QCOMPARE(ssh.port, 2222);
+        QCOMPARE(ssh.user, u"deploy"_s);
+        QCOMPARE(ssh.auth, SshOptions::Auth::Password);
+        QCOMPARE(tunnel->sshSecret, u"jump-pw"_s);
+        QCOMPARE(tunnel->info.params.host, u"10.0.0.5"_s); // as the SSH server sees it
+        QVERIFY(tunnel->warnings.isEmpty());
+
+        // PuTTY's key format: imported, with how to convert it.
+        const ImportedSession *putty = byName(b, u"pg-putty"_s);
+        QVERIFY(putty);
+        const SshOptions puttySsh = putty->info.ssh.value_or(SshOptions{});
+        QCOMPARE(puttySsh.auth, SshOptions::Auth::Key);
+        QCOMPARE(puttySsh.port, 22);
+        QCOMPARE(puttySsh.keyFile, u"C:\\Users\\me\\acme.ppk"_s);
+        QVERIFY(putty->sshSecret.isEmpty());
+        QVERIFY(warned(b, u"pg-putty: The SSH key C:\\Users\\me\\acme.ppk is in PuTTY's format"_s));
 
         const ImportedSession *pg = byName(b, u"pg-prod"_s);
         QVERIFY(pg);
@@ -207,7 +226,14 @@ private slots:
         QCOMPARE(prod->info.options.visibleDatabases, (QStringList{u"app"_s, u"reports"_s}));
         QVERIFY(prod->password.isEmpty());
         QCOMPARE(folderPath(b, prod->info.folderId), u"Production"_s);
-        QVERIFY(warned(b, u"Prod EU: uses an SSH tunnel"_s));
+        const SshOptions ssh = prod->info.ssh.value_or(SshOptions{});
+        QCOMPARE(ssh.host, u"bastion"_s);
+        QCOMPARE(ssh.port, 2200);
+        QCOMPARE(ssh.user, u"deploy"_s);
+        QCOMPARE(ssh.auth, SshOptions::Auth::Key);
+        QCOMPARE(ssh.keyFile, u"/nonexistent/id_ed25519"_s);
+        QVERIFY(warned(b, u"Prod EU: SSH key file not found: /nonexistent/id_ed25519"_s));
+        QVERIFY(!local->info.ssh);
     }
 
     void dbeaverCredentials()
@@ -223,7 +249,7 @@ private slots:
     void dbeaver()
     {
         const ImportBundle b = readFixture(u"dbeaver/data-sources.json"_s, u"dbeaver"_s);
-        QCOMPARE(b.sessions.size(), 4); // Oracle skipped
+        QCOMPARE(b.sessions.size(), 5); // Oracle skipped
         QVERIFY(warned(b, u"Oracle: oracle isn't supported"_s));
 
         const ImportedSession *pg = byName(b, u"Acme PG"_s);
@@ -258,7 +284,26 @@ private slots:
         const ImportedSession *maria = byName(b, u"Maria"_s);
         QCOMPARE(maria->info.driverId, u"mysql"_s);
         QCOMPARE(maria->info.safetyLevel, SafetyLevel::Staging);
-        QVERIFY(warned(b, u"Maria: uses an SSH tunnel"_s));
+        // Its tunnel: password login, user and password from credentials-config.json.
+        const SshOptions ssh = maria->info.ssh.value_or(SshOptions{});
+        QCOMPARE(ssh.host, u"jump.test"_s);
+        QCOMPARE(ssh.port, 2222);
+        QCOMPARE(ssh.user, u"jump"_s);
+        QCOMPARE(ssh.auth, SshOptions::Auth::Password);
+        QCOMPARE(maria->sshSecret, u"jump-pw"_s);
+        QVERIFY(!pg->info.ssh);
+
+        // An older file: the user in the handler; a key, its passphrase not saved.
+        const ImportedSession *viaKey = byName(b, u"Acme PG via key"_s);
+        QVERIFY(viaKey);
+        const SshOptions key = viaKey->info.ssh.value_or(SshOptions{});
+        QCOMPARE(key.host, u"bastion.acme.test"_s);
+        QCOMPARE(key.port, 22);
+        QCOMPARE(key.user, u"ops"_s);
+        QCOMPARE(key.auth, SshOptions::Auth::Key);
+        QCOMPARE(key.keyFile, u"/nonexistent/acme_key"_s);
+        QVERIFY(viaKey->sshSecret.isEmpty());
+        QVERIFY(warned(b, u"Acme PG via key: SSH key file not found"_s));
 
         const ImportedSession *lite = byName(b, u"Local file"_s);
         QCOMPARE(lite->info.driverId, u"sqlite"_s);
@@ -285,7 +330,14 @@ private slots:
         QCOMPARE(orders.info.name, u"Orders DB"_s);
         QCOMPARE(folderPath(b, orders.info.folderId), u"Production"_s);
         QCOMPARE(orders.info.params.host, u"10.0.0.5"_s);
-        QVERIFY(warned(b, u"Orders DB: uses an SSH tunnel"_s));
+        const SshOptions ssh = orders.info.ssh.value_or(SshOptions{});
+        QCOMPARE(ssh.host, u"bastion"_s);
+        QCOMPARE(ssh.port, 2022);
+        QCOMPARE(ssh.user, u"ops"_s);
+        QCOMPARE(ssh.auth, SshOptions::Auth::Password); // asked: it's in Workbench's keychain
+        QVERIFY(orders.sshSecret.isEmpty());
+        QVERIFY(orders.warnings.isEmpty());
+        QVERIFY(!local.info.ssh);
 
         const ImportedSession &socket = b.sessions.at(2);
         QCOMPARE(socket.info.params.transport, ConnectionParams::Transport::Socket);

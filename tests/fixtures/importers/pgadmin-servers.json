@@ -25,7 +25,12 @@
                 "connect_timeout": 10
             },
             "UseSSHTunnel": 1,
-            "TunnelHost": "bastion"
+            "TunnelHost": "bastion",
+            "TunnelPort": "2200",
+            "TunnelUsername": "deploy",
+            "TunnelAuthentication": 1,
+            "TunnelIdentityFile": "/nonexistent/id_ed25519",
+            "TunnelKeepAlive": 0
         },
         "10": {
             "Name": "Service only",

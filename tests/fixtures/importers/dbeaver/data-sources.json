@@ -53,7 +53,15 @@
 				"type": "test",
 				"handlers": {
 					"ssh_tunnel": {
-						"enabled": true
+						"type": "TUNNEL",
+						"enabled": true,
+						"save-password": true,
+						"properties": {
+							"host": "jump.test",
+							"port": 2222,
+							"authType": "PASSWORD",
+							"implementation": "sshj"
+						}
 					}
 				}
 			}
@@ -66,6 +74,30 @@
 				"database": "/data/local.db",
 				"url": "jdbc:sqlite:/data/local.db",
 				"type": "dev"
+			}
+		},
+		"postgres-jdbc-18a1-6": {
+			"provider": "postgresql",
+			"driver": "postgres-jdbc",
+			"name": "Acme PG via key",
+			"configuration": {
+				"host": "10.1.0.4",
+				"port": "5432",
+				"database": "acme",
+				"type": "prod",
+				"handlers": {
+					"ssh_tunnel": {
+						"type": "TUNNEL",
+						"enabled": true,
+						"save-password": false,
+						"user": "ops",
+						"properties": {
+							"host": "bastion.acme.test",
+							"authType": "PUBLIC_KEY",
+							"keyPath": "/nonexistent/acme_key"
+						}
+					}
+				}
 			}
 		},
 		"oracle_thin-18a1-5": {

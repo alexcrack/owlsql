@@ -125,8 +125,21 @@ Result<ImportBundle> PgAdminImporter::read(const QString &path, const QByteArray
         p.password = passwordFrom(passFile, p);
 
         ImportedSession s = importing::session(std::move(p), name, id());
-        if (server.value(u"UseSSHTunnel"_s).toInt() != 0)
-            s.warnings << importing::tunnelWarning();
+        if (server.value(u"UseSSHTunnel"_s).toInt() != 0
+            && s.info.params.transport != ConnectionParams::Transport::Socket) {
+            // TunnelAuthentication: 0 password, 1 identity file. No password is exported.
+            SshOptions ssh;
+            ssh.host = server.value(u"TunnelHost"_s).toString();
+            ssh.port = static_cast<quint16>(server.value(u"TunnelPort"_s).toVariant().toUInt());
+            ssh.user = server.value(u"TunnelUsername"_s).toString();
+            if (server.value(u"TunnelAuthentication"_s).toVariant().toInt() == 1) {
+                ssh.auth = SshOptions::Auth::Key;
+                ssh.keyFile = server.value(u"TunnelIdentityFile"_s).toString();
+            } else {
+                ssh.auth = SshOptions::Auth::Password;
+            }
+            importing::setTunnel(s, std::move(ssh));
+        }
         s.info.notes = server.value(u"Comment"_s).toString();
         // "db1 db2" (pgAdmin 4 also took commas).
         static const QRegularExpression separators(u"[\\s,]+"_s);

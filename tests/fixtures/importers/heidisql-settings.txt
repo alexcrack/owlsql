@@ -14,6 +14,16 @@ Servers\Work\Clients\acme-tunnel\NetType<|||>3<|||>2
 Servers\Work\Clients\acme-tunnel\User<|||>1<|||>acme
 Servers\Work\Clients\acme-tunnel\Password<|||>1<|||>75766F6F666D1
 Servers\Work\Clients\acme-tunnel\SSHtunnelHost<|||>1<|||>bastion.acme.test
+Servers\Work\Clients\acme-tunnel\SSHtunnelHostPort<|||>3<|||>2222
+Servers\Work\Clients\acme-tunnel\SSHtunnelUser<|||>1<|||>deploy
+Servers\Work\Clients\acme-tunnel\SSHtunnelPassword<|||>1<|||>6D78707330737A3
+Servers\Work\Clients\acme-tunnel\SSHtunnelPort<|||>3<|||>3307
+Servers\Work\Clients\pg-putty\Host<|||>1<|||>10.0.0.6
+Servers\Work\Clients\pg-putty\NetType<|||>3<|||>9
+Servers\Work\Clients\pg-putty\User<|||>1<|||>app
+Servers\Work\Clients\pg-putty\SSHtunnelHost<|||>1<|||>bastion.acme.test
+Servers\Work\Clients\pg-putty\SSHtunnelUser<|||>1<|||>deploy
+Servers\Work\Clients\pg-putty\SSHtunnelPrivateKey<|||>1<|||>C:\Users\me\acme.ppk
 Servers\pg-prod\Host<|||>1<|||>db.example.com
 Servers\pg-prod\NetType<|||>3<|||>8
 Servers\pg-prod\Port<|||>1<|||>5433

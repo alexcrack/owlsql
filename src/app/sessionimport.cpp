@@ -45,6 +45,22 @@ ImportedSession fromParams(ConnectionParams params, const QString &source)
     return s;
 }
 
+// The secret the session's SSH login takes, if any (Session::sshSecret()).
+QLatin1StringView sshSecretName(const SessionInfo &s)
+{
+    if (!s.ssh)
+        return {};
+    switch (s.ssh->auth) {
+    case SshOptions::Auth::Password:
+        return secret::SshPassword;
+    case SshOptions::Auth::Key:
+        return secret::SshKeyPassphrase;
+    case SshOptions::Auth::Agent:
+        break;
+    }
+    return {};
+}
+
 void warnMissingFiles(ImportedSession &s)
 {
     const SslOptions &ssl = s.info.params.ssl;
@@ -373,14 +389,22 @@ Result<QList<SessionInfo>> applyImport(SessionStore &store, SecretStore *secrets
                 continue;
             s.id = policy == ConflictPolicy::Replace ? same : QString();
         }
+        // The secrets that came with the source: in the keychain, else asked on connect.
+        QList<std::pair<QLatin1StringView, QString>> given;
         if (!imported.password.isEmpty())
-            s.secretModes.insert(secret::Password,
-                                 keychain ? SecretMode::Keychain : SecretMode::Ask);
+            given.append({secret::Password, imported.password});
+        if (const QLatin1StringView ssh = sshSecretName(s);
+            !ssh.isEmpty() && !imported.sshSecret.isEmpty())
+            given.append({ssh, imported.sshSecret});
+        for (const auto &[name, value] : std::as_const(given))
+            s.secretModes.insert(name, keychain ? SecretMode::Keychain : SecretMode::Ask);
         Result<SessionInfo> saved = store.saveSession(s);
         if (!saved)
             return fail(saved.error());
-        if (keychain && !imported.password.isEmpty())
-            secrets->write(saved->id, secret::Password, imported.password);
+        for (const auto &[name, value] : std::as_const(given)) {
+            if (keychain)
+                secrets->write(saved->id, name, value);
+        }
         written.append(*saved);
     }
     return written;

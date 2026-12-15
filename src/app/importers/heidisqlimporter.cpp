@@ -173,8 +173,22 @@ Result<ImportBundle> HeidiSqlImporter::read(const QString &path, const QByteArra
             }
         }
         ImportedSession s = importing::session(std::move(p), sessionName, id());
-        if (tunnel)
-            s.warnings << importing::tunnelWarning();
+        if (tunnel) {
+            // HeidiSQL runs plink: a key file (often PuTTY's .ppk), else the password, else
+            // Pageant — the agent here.
+            SshOptions ssh;
+            ssh.host = v.value(u"SSHtunnelHost"_s);
+            ssh.port = static_cast<quint16>(v.value(u"SSHtunnelHostPort"_s).toUInt());
+            ssh.user = v.value(u"SSHtunnelUser"_s);
+            ssh.keyFile = v.value(u"SSHtunnelPrivateKey"_s);
+            const QString password = decodeHeidiPassword(v.value(u"SSHtunnelPassword"_s));
+            if (!ssh.keyFile.isEmpty())
+                ssh.auth = SshOptions::Auth::Key;
+            else if (!password.isEmpty())
+                ssh.auth = SshOptions::Auth::Password;
+            const QString secret = ssh.auth == SshOptions::Auth::Password ? password : QString();
+            importing::setTunnel(s, std::move(ssh), secret);
+        }
         if (databases.size() > 1)
             s.info.options.visibleDatabases = databases;
         s.info.notes = v.value(u"Comment"_s);
