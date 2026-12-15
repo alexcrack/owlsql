@@ -91,6 +91,9 @@ jobs:
           wait_for owl-mysql57 mysqladmin ping -h 127.0.0.1 -uroot -powlsql
           wait_for owl-mariadb118 mariadb-admin ping -h 127.0.0.1 -uroot -powlsql
           wait_for owl-mariadb106 mariadb-admin ping -h 127.0.0.1 -uroot -powlsql
+          # SSH tunnels (ssh-tunnels.md §7): an OpenSSH server that reaches the servers above
+          # through the Docker host.
+          tools/ssh-test-server.sh 2222
           {
             echo "OWL_TEST_PG_URL=postgresql://postgres:owlsql@localhost:5432/postgres"
             echo "OWL_TEST_PG13_URL=postgresql://postgres:owlsql@localhost:5433/postgres"
@@ -98,6 +101,7 @@ jobs:
             echo "OWL_TEST_MYSQL57_URL=mysql://root:owlsql@127.0.0.1:3307/owl"
             echo "OWL_TEST_MARIADB_URL=mariadb://root:owlsql@127.0.0.1:3308/owl"
             echo "OWL_TEST_MARIADB106_URL=mariadb://root:owlsql@127.0.0.1:3309/owl"
+            echo "OWL_TEST_SSH_URL=ssh://owl:owlsql@127.0.0.1:2222?dbhost=host.docker.internal"
             echo "OWL_REQUIRE_INTEGRATION_TESTS=1"
           } >> "$GITHUB_ENV"
 

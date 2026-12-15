@@ -24,3 +24,7 @@ owl_add_fake_plugin(owl_fake_driver_plugin_badapi fakeplugin_badapi.cpp)
 add_library(owl_test_server INTERFACE testserver.h)
 target_include_directories(owl_test_server INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(owl_test_server INTERFACE Owl::Core)
+
+# The SSH test server (sshtestserver.h): tunnels come from the app layer.
+add_library(owl_test_ssh INTERFACE sshtestserver.h)
+target_link_libraries(owl_test_ssh INTERFACE owl_test_server owlsql_app)

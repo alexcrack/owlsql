@@ -100,7 +100,7 @@ ImportedSession session(ConnectionParams params, const QString &name, const QStr
 
 QString tunnelWarning()
 {
-    return QObject::tr("Uses an SSH tunnel, which OwlSql doesn't have yet; imported without it");
+    return QObject::tr("Uses an SSH tunnel, which isn't imported yet: set it up on the SSH tab");
 }
 
 QString sibling(const QString &path, const QString &fileName)

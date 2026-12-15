@@ -15,6 +15,8 @@
 namespace owl::app {
 
 class SecretStore;
+class SshTunnel;
+struct SshTunnelConfig;
 
 // A saved session while it is open (driver-api.md §6.1, decision 043): the `meta` connection
 // with its catalog, plus — for engines that cannot switch databases in a session (PostgreSQL) —
@@ -76,6 +78,14 @@ public:
     // options.visibleDatabases is empty or lists it.
     bool isDatabaseVisible(const QString &database) const;
 
+    // OwlSql's known_hosts file for SSH tunnels (ssh-tunnels.md §4).
+    void setSshKnownHostsFile(const QString &file) { m_knownHostsFile = file; }
+    // True when the session connects through an SSH tunnel (ssh set, TCP transport).
+    static bool usesTunnel(const SessionInfo &info);
+    // The tunnel for `info` (usesTunnel() must be true); secrets are filled in by the caller.
+    static SshTunnelConfig tunnelConfig(const SessionInfo &info, const IDriver &driver,
+                                        const QString &knownHostsFile);
+
 signals:
     void stateChanged();
     void passwordRequired(); // state NeedsPassword
@@ -99,6 +109,8 @@ private:
     void openMeta();
     void watch(ConnectionWorker *worker, const QString &connection);
     ConnectionParams paramsFor(const QString &database) const;
+    // Opens `worker` through the session's tunnel, if it has one.
+    void openWorker(ConnectionWorker *worker, const QString &database);
 
     SessionInfo m_info;
     IDriver *m_driver;
@@ -111,6 +123,10 @@ private:
     std::map<QString, Database> m_databases;
     std::map<QString, std::unique_ptr<ConnectionWorker>> m_tabs;
     quint64 m_attempt = 0; // ignores keychain answers for an earlier connect
+    QString m_knownHostsFile;
+    // One per session while connected (ssh-tunnels.md §3); each connection also holds it until
+    // it closes.
+    std::shared_ptr<SshTunnel> m_tunnel;
 };
 
 } // namespace owl::app

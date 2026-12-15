@@ -185,10 +185,13 @@ private slots:
             const QString work = sessions->addFolder(u"Work"_s);
             const QString clients = sessions->addFolder(u"Clients"_s, work);
             const auto add = [&](const QString &driver, const QString &name, const QString &folder,
-                                 const QString &level, const QVariantMap &values) {
+                                 const QString &level, const QVariantMap &values,
+                                 const QVariantMap &ssh = {}) {
                 QVariantMap d = sessions->newDraft(driver, folder);
                 d.insert(u"name"_s, name);
                 d.insert(u"level"_s, level);
+                if (!ssh.isEmpty())
+                    d.insert(u"ssh"_s, ssh);
                 QVariantMap v = d.value(u"values"_s).toMap();
                 v.insert(values);
                 d.insert(u"values"_s, v);
@@ -201,7 +204,12 @@ private slots:
                          {{u"host"_s, u"db.internal"_s},
                           {u"user"_s, u"app"_s},
                           {u"database"_s, u"app_db"_s},
-                          {u"ssl.mode"_s, u"verify-full"_s}});
+                          {u"ssl.mode"_s, u"verify-full"_s}},
+                         {{u"enabled"_s, true},
+                          {u"host"_s, u"bastion.example.com"_s},
+                          {u"user"_s, u"deploy"_s},
+                          {u"auth"_s, u"key"_s},
+                          {u"keyFile"_s, u"~/.ssh/id_ed25519"_s}});
             add(u"postgres"_s, u"stage-pg"_s, work, u"staging"_s,
                 {{u"host"_s, u"stage.internal"_s}, {u"user"_s, u"app"_s}});
             add(u"mysql"_s, u"shop-mysql"_s, clients, u"dev"_s,
@@ -229,6 +237,26 @@ private slots:
         QTest::qWait(250);
         QVERIFY(welcome->property("editing").toBool());
         saveShot(window, u"welcome-sessions-"_s + theme);
+
+        // The SSH tab (ssh-tunnels.md §5): offered for server engines, not for SQLite.
+        auto *editor = findItem(window->contentItem(), u"sessionEditor"_s);
+        auto *editorTabs = findItem(window->contentItem(), u"sessionEditorTabs"_s);
+        QVERIFY(editor && editorTabs);
+        const auto tabTitles = [editor] {
+            QStringList titles;
+            for (const QVariant &t : editor->property("tabs").toList())
+                titles << t.toMap().value(u"title"_s).toString();
+            return titles;
+        };
+        const qsizetype sshTab = tabTitles().indexOf(u"SSH"_s);
+        QVERIFY(sshTab > 0);
+        editorTabs->setProperty("currentIndex", static_cast<int>(sshTab));
+        QTest::qWait(150);
+        saveShot(window, u"welcome-ssh-"_s + theme);
+        editorTabs->setProperty("currentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(welcome, "select", Q_ARG(QString, liteId)));
+        QTest::qWait(100);
+        QVERIFY(!tabTitles().contains(u"SSH"_s));
 
         // An open prod session: status bar, sidebar and the red frame.
         sessions->open(liteId);

@@ -297,9 +297,16 @@ Result<void> PgConnection::open(const ConnectionParams &params)
             values.append(value);
         }
     };
-    add("host",
-        (params.transport == ConnectionParams::Transport::Socket ? params.socketPath : params.host)
-            .toUtf8());
+    if (params.transport == ConnectionParams::Transport::Socket) {
+        add("host", params.socketPath.toUtf8());
+    } else if (!params.tlsHostName.isEmpty()) {
+        // Through a tunnel (ssh-tunnels.md §3): libpq connects to hostaddr and verifies the
+        // certificate against host, the database's real name.
+        add("host", params.tlsHostName.toUtf8());
+        add("hostaddr", params.host.toUtf8());
+    } else {
+        add("host", params.host.toUtf8());
+    }
     if (params.port != 0)
         add("port", QByteArray::number(params.port));
     add("user", params.user.toUtf8());

@@ -24,3 +24,11 @@ owl_add_server_runs(tst_mysql_catalog RUNS
 owl_add_unit_test(tst_session_servers SOURCES tst_session_servers.cpp
     LIBS owlsql_app owl_postgres owl_mysql owl_test_server)
 set_tests_properties(tst_session_servers PROPERTIES LABELS integration)
+
+# SSH tunnels (ssh-tunnels.md §7): an OpenSSH server (OWL_TEST_SSH_URL) in front of the PostgreSQL
+# and MySQL servers above.
+owl_add_unit_test(tst_ssh_tunnel SOURCES tst_ssh_tunnel.cpp
+    LIBS owl_postgres owl_mysql owl_test_ssh Qt6::Network)
+target_compile_definitions(tst_ssh_tunnel PRIVATE
+    OWL_SSH_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/ssh")
+set_tests_properties(tst_ssh_tunnel PROPERTIES LABELS integration)

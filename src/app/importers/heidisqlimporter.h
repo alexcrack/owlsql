@@ -8,7 +8,7 @@ namespace owl::app {
 // HeidiSQL's settings export (File → Export settings) or portable_settings.txt: lines of
 // "Servers\\<folder>\\<session>\\<key><|||><type><|||><value>". Folders are nodes with Folder=1.
 // Passwords are decoded (HeidiSQL only obfuscates them). MySQL / MariaDB, PostgreSQL and SQLite
-// sessions; SSH-tunnelled ones are imported with a warning (no SSH tunnels yet), others skipped.
+// sessions; SSH-tunneled ones are imported without the tunnel and a warning, others skipped.
 class HeidiSqlImporter final : public ConnectionImporter
 {
 public:

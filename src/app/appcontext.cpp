@@ -102,6 +102,7 @@ bool AppContext::initialize(QString *error)
         = new SnippetStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
     loadDrivers();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
+    m_sessionManager->setSshKnownHostsFile(m_paths.sshKnownHostsFile());
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
     m_log = new LogModel(m_sessionManager, this);
     m_historyStore = new HistoryStore(this);

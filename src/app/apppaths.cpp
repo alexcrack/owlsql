@@ -44,6 +44,11 @@ QString AppPaths::backupsDir() const
     return QDir(dataDir).filePath(QStringLiteral("backups"));
 }
 
+QString AppPaths::sshKnownHostsFile() const
+{
+    return QDir(dataDir).filePath(QStringLiteral("known_hosts"));
+}
+
 bool AppPaths::ensureExists() const
 {
     return QDir().mkpath(configDir) && QDir().mkpath(dataDir) && QDir().mkpath(backupsDir());

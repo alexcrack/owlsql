@@ -4,6 +4,7 @@
 // calls runConformance().
 #pragma once
 
+#include "owl/core/connectionworker.h"
 #include "owl/core/driver.h"
 
 #include <functional>
@@ -15,6 +16,8 @@ struct Fixtures
     QString driverId;
     QString pluginDirectory; // loaded through DriverRegistry, like the app does
     ConnectionParams params;
+    // Set: every connection goes through it (the SSH tunnel run, ssh-tunnels.md §7).
+    std::shared_ptr<IConnectionRoute> route;
     // Unless empty, connecting is required; otherwise every test is skipped with this reason.
     QString skipReason;
     // A test environment problem (e.g. a required server is not configured): every test fails.

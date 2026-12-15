@@ -68,6 +68,8 @@ public:
     void setActiveSession(const QString &id);
     QVariantMap activeInfo() const { return info(m_active); }
     bool isTesting() const { return m_testWorker != nullptr; }
+    // OwlSql's known_hosts file for SSH tunnels (ssh-tunnels.md §4), given to each session.
+    void setSshKnownHostsFile(const QString &file) { m_knownHostsFile = file; }
 
     // --- Editing ---------------------------------------------------------------------------------
     // The driver's connection form: [{ key, type, label, group, default, choices:[{value, label}],
@@ -176,6 +178,7 @@ private:
     QHash<QString, QString> m_currentDatabases; // by open session
     std::unique_ptr<ConnectionWorker> m_testWorker;
     std::optional<ImportBundle> m_pendingImport;
+    QString m_knownHostsFile;
 };
 
 } // namespace owl::app

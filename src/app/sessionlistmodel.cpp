@@ -95,6 +95,8 @@ QVariant SessionListModel::data(const QModelIndex &index, int role) const
         QString subtitle = info.value(QStringLiteral("driverName")).toString();
         if (const QString t = target(s); !t.isEmpty())
             subtitle += QStringLiteral(" · ") + t;
+        if (const QString via = info.value(QStringLiteral("via")).toString(); !via.isEmpty())
+            subtitle += tr(" via %1").arg(via);
         if (!m_filter.isEmpty() && !s.folderId.isEmpty())
             subtitle = folderPath(s.folderId) + QStringLiteral(" · ") + subtitle;
         return subtitle;

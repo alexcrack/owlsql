@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sessioninfo.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QUuid>
 
@@ -96,6 +97,59 @@ SessionOptions SessionOptions::fromJson(const QJsonObject &o)
     return s;
 }
 
+QString sshAuthName(SshOptions::Auth auth)
+{
+    switch (auth) {
+    case SshOptions::Auth::Key:
+        return QStringLiteral("key");
+    case SshOptions::Auth::Password:
+        return QStringLiteral("password");
+    case SshOptions::Auth::Agent:
+        break;
+    }
+    return QStringLiteral("agent");
+}
+
+SshOptions::Auth sshAuthFromName(QStringView name)
+{
+    if (name == u"key")
+        return SshOptions::Auth::Key;
+    if (name == u"password")
+        return SshOptions::Auth::Password;
+    return SshOptions::Auth::Agent;
+}
+
+QJsonObject SshOptions::toJson() const
+{
+    QJsonObject o{
+        {QStringLiteral("host"), host},
+        {QStringLiteral("port"), port},
+        {QStringLiteral("auth"), sshAuthName(auth)},
+    };
+    if (!user.isEmpty())
+        o.insert(QStringLiteral("user"), user);
+    if (!keyFile.isEmpty())
+        o.insert(QStringLiteral("keyFile"), keyFile);
+    if (useSshConfig)
+        o.insert(QStringLiteral("useSshConfig"), true);
+    return o;
+}
+
+std::optional<SshOptions> SshOptions::fromJson(const QJsonObject &o)
+{
+    SshOptions s;
+    s.host = o.value(u"host").toString().trimmed();
+    if (s.host.isEmpty())
+        return std::nullopt;
+    const int port = o.value(u"port").toInt(22);
+    s.port = port > 0 && port <= 65535 ? static_cast<quint16>(port) : 22;
+    s.user = o.value(u"user").toString();
+    s.auth = sshAuthFromName(o.value(u"auth").toString());
+    s.keyFile = o.value(u"keyFile").toString();
+    s.useSshConfig = o.value(u"useSshConfig").toBool();
+    return s;
+}
+
 QJsonObject secretModesToJson(const QHash<QString, SecretMode> &modes)
 {
     QJsonObject o;
@@ -110,6 +164,15 @@ QHash<QString, SecretMode> secretModesFromJson(const QJsonObject &json)
     for (auto it = json.constBegin(); it != json.constEnd(); ++it)
         modes.insert(it.key(), secretModeFromName(it.value().toString()));
     return modes;
+}
+
+QString expandHome(const QString &path)
+{
+    if (path == u"~")
+        return QDir::homePath();
+    if (path.startsWith(u"~/") || path.startsWith(u"~\\"))
+        return QDir::homePath() + path.mid(1);
+    return path;
 }
 
 QString newId()
