@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The OpenSSH server for SSH tunnel tests (ssh-tunnels.md §7, tools/ssh-test-server.sh):
 //   OWL_TEST_SSH_URL=ssh://owl:owlsql@127.0.0.1:52222?dbhost=host.docker.internal
-// `dbhost` is the database host as the SSH server sees it. With OWL_TEST_VIA_SSH set, the driver
-// conformance suites connect through it (a second ctest run of each).
+// `dbhost` is the database host as the SSH server sees it; `innerport` (default 2222) the SSH
+// server's own port inside its container, which the jump host tests go through it to. With
+// OWL_TEST_VIA_SSH set, the driver conformance suites connect through it (a second ctest run of
+// each).
 #pragma once
 
 #include "sshtunnel.h"
@@ -21,6 +23,7 @@ struct SshTestServer
     QString user;
     QString password;
     QString dbHost; // empty: the database URL's host
+    quint16 innerPort = 2222;
     QString skipReason;
     QString error;
 };
@@ -47,7 +50,10 @@ inline SshTestServer sshTestServer()
     s.port = static_cast<quint16>(url.port(22));
     s.user = url.userName();
     s.password = url.password();
-    s.dbHost = QUrlQuery(url).queryItemValue(QStringLiteral("dbhost"));
+    const QUrlQuery query(url);
+    s.dbHost = query.queryItemValue(QStringLiteral("dbhost"));
+    if (const uint inner = query.queryItemValue(QStringLiteral("innerport")).toUInt(); inner > 0)
+        s.innerPort = static_cast<quint16>(inner);
     return s;
 }
 

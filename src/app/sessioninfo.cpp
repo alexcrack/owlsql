@@ -132,6 +132,8 @@ QJsonObject SshOptions::toJson() const
         o.insert(QStringLiteral("keyFile"), keyFile);
     if (useSshConfig)
         o.insert(QStringLiteral("useSshConfig"), true);
+    if (!proxyJump.isEmpty())
+        o.insert(QStringLiteral("proxyJump"), proxyJump);
     return o;
 }
 
@@ -147,6 +149,7 @@ std::optional<SshOptions> SshOptions::fromJson(const QJsonObject &o)
     s.auth = sshAuthFromName(o.value(u"auth").toString());
     s.keyFile = o.value(u"keyFile").toString();
     s.useSshConfig = o.value(u"useSshConfig").toBool();
+    s.proxyJump = o.value(u"proxyJump").toString().trimmed();
     return s;
 }
 

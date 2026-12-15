@@ -45,6 +45,7 @@ qt_add_qml_module(owlsql_app
         sessionstore.h sessionstore.cpp
         settings.h settings.cpp
         snippetstore.h snippetstore.cpp
+        sshconfig.h sshconfig.cpp
         sshtunnel.h sshtunnel.cpp
         singleinstance.h singleinstance.cpp
         tablebrowser.h tablebrowser.cpp

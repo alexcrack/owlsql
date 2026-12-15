@@ -143,9 +143,10 @@ private slots:
                            .user = u"deploy"_s,
                            .auth = SshOptions::Auth::Key,
                            .keyFile = u"~/.ssh/id_ed25519"_s,
-                           .useSshConfig = false};
+                           .useSshConfig = true,
+                           .proxyJump = u"ops@jump:2200,inner"_s};
         const QString id = m_store->saveSession(s)->id;
-        QCOMPARE(stored(id).ssh, s.ssh);
+        QCOMPARE(stored(id).ssh, s.ssh); // the configuration and jump hosts too
 
         SessionInfo off = stored(id);
         off.ssh.reset();
@@ -189,7 +190,8 @@ private slots:
                            .user = u"deploy"_s,
                            .auth = SshOptions::Auth::Key,
                            .keyFile = u"/definitely/missing/id_ed25519"_s,
-                           .useSshConfig = false};
+                           .useSshConfig = false,
+                           .proxyJump = {}};
         const SessionInfo saved = *m_store->saveSession(s);
 
         const QJsonDocument doc = exportSessions(m_store->folders(), m_store->sessions());
@@ -245,7 +247,8 @@ private slots:
                                        .user = u"deploy"_s,
                                        .auth = SshOptions::Auth::Password,
                                        .keyFile = {},
-                                       .useSshConfig = false};
+                                       .useSshConfig = false,
+                                       .proxyJump = {}};
         tunneled.password = u"db-pw"_s;
         tunneled.sshSecret = u"ssh-pw"_s;
         bundle.sessions = {tunneled};
@@ -497,7 +500,8 @@ private slots:
                               .user = u"deploy"_s,
                               .auth = SshOptions::Auth::Key,
                               .keyFile = u"/nonexistent"_s,
-                              .useSshConfig = false};
+                              .useSshConfig = false,
+                              .proxyJump = {}};
         info.secretModes.insert(secret::SshKeyPassphrase, SecretMode::Ask);
         info.secretModes.insert(secret::Password, SecretMode::Ask);
         Session session(info, &m_driver, &m_secrets);

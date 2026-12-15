@@ -143,8 +143,25 @@ private slots:
                              {u"auth"_s, u"key"_s},
                              {u"keyFile"_s, u"~/.ssh/id_ed25519"_s}});
         QVERIFY(m_manager->validate(d).isEmpty());
+
+        // Jump hosts and ~/.ssh/config (§3.1, §3.2): kept, and checked.
+        QVariantMap jumps = d.value(u"ssh"_s).toMap();
+        jumps.insert(u"proxyJump"_s, u"ops@jump:2200, bad host"_s);
+        jumps.insert(u"useSshConfig"_s, true);
+        d.insert(u"ssh"_s, jumps);
+        QVERIFY(m_manager->validate(d)
+                    .value(u"ssh.proxyJump"_s)
+                    .toString()
+                    .contains(u"\"bad host\""_s));
+        jumps.insert(u"proxyJump"_s, u"ops@jump:2200"_s);
+        d.insert(u"ssh"_s, jumps);
+        QVERIFY(m_manager->validate(d).isEmpty());
         const QString id = m_manager->save(d).value(u"id"_s).toString();
         QVERIFY(stored(id).ssh.has_value());
+        QCOMPARE(stored(id).ssh.value_or(SshOptions{}).proxyJump, u"ops@jump:2200"_s);
+        QVERIFY(stored(id).ssh.value_or(SshOptions{}).useSshConfig);
+        QCOMPARE(m_manager->draft(id).value(u"ssh"_s).toMap().value(u"proxyJump"_s).toString(),
+                 u"ops@jump:2200"_s);
         const SshOptions ssh = stored(id).ssh.value_or(SshOptions{});
         QCOMPARE(ssh.host, u"bastion"_s);
         QCOMPARE(ssh.port, 2222);

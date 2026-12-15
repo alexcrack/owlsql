@@ -1,7 +1,6 @@
-# SSH tunnels (decisions 229, 230, 231, 232)
+# SSH tunnels (decisions 229–233)
 
-Status: slices a–c are built (§8); d is planned. Where this spec says *(slice b)* and so on, that
-part is not built yet.
+Status: built (§8, slices a–d).
 
 Reach a database through an SSH server: OwlSql logs in to the SSH server, listens on a local
 port, and forwards each database connection made to that port through the SSH session to the
@@ -30,7 +29,8 @@ JSON — not in `ConnectionParams`:
   "user": "deploy",
   "auth": "agent",          // "agent" | "key" | "password"
   "keyFile": "~/.ssh/id_ed25519",
-  "useSshConfig": false     // slice d: resolve host aliases, ProxyJump from ~/.ssh/config
+  "useSshConfig": false,    // read ~/.ssh/config: host is then a Host alias (§3.1)
+  "proxyJump": "ops@jump:22,inner"  // jump hosts, as ssh -J (§3.2); left out when none
 }
 ```
 
@@ -59,10 +59,13 @@ holds, or the stored secret when its field is blank; it asks for nothing.
 
 `SshTunnel` (`app/sshtunnel.h`) runs on its own thread (`owlsql-ssh`), with its own event loop:
 
-1. Connect to `host:port` (the session's connect timeout). `~/.ssh/config` is not read
-   (`SSH_OPTIONS_PROCESS_CONFIG` off) until slice d.
+1. Resolve the route on the first start (`resolveSshRoute()`, §3.1–3.2): the SSH servers to log
+   in to, jump hosts first. Connect to the last one's `host:port` (the session's connect
+   timeout) — directly, or through the tunnel of the hops before it (§3.2). libssh never reads
+   `~/.ssh/config` itself (`SSH_OPTIONS_PROCESS_CONFIG` off).
 2. Check the host key (§4).
-3. Log in: agent, key file (with its passphrase), or password. Failures name the step:
+3. Log in: agent (then, with ~/.ssh/config, its IdentityFile), key file (with its passphrase),
+   or password. Failures name the step:
    "SSH: authentication failed for deploy@bastion (the key was not accepted)", "SSH: cannot read
    the key file …: the file does not exist", "SSH: cannot connect to bastion:2222: …".
 4. Listen on `127.0.0.1:0` (`QTcpServer`); the port is what the driver connects to. Like
@@ -101,6 +104,44 @@ modes the MySQL driver installs its own verification callback, which adds those 
 real name. Sockets and SQLite files can't be tunneled: the SSH tab is not offered for SQLite,
 and for a socket connection its checkbox is disabled with a note.
 
+### 3.1 `~/.ssh/config`
+
+With "Use ~/.ssh/config" (`useSshConfig`), the SSH host is looked up as ssh would
+(`SshConfigFile`, `app/sshconfig.h`): `HostName`, `Port`, `User`, `IdentityFile` and
+`ProxyJump` apply. OwlSql reads the file itself, a subset of ssh_config:
+
+- `Host` patterns (`*`, `?`, `!negated`, several per line); lines before the first `Host` apply
+  to every host; the first value found wins (`IdentityFile`: every one, in order).
+- `Match all` and `Match host <patterns>`; other `Match` criteria (`exec`, `user`, …) never
+  match — OwlSql doesn't run commands from the file.
+- `Include` (globs; relative paths from `~/.ssh`), `%h`, `%r`, `%u`, `%d`, `%%` and `~` in
+  `HostName` and `IdentityFile`.
+- `ProxyCommand` is not run: a host that needs one is an error ("uses ProxyCommand …: use
+  ProxyJump instead"), unless the SSH tab gives jump hosts.
+
+The SSH tab wins where it says something: its user, a port other than 22 (22 is the field's
+default, so it doesn't override a `Port`), the key file of a key login, and its jump hosts
+(`none` turns the configuration's off). The session list says "via <alias>".
+
+### 3.2 Jump hosts
+
+`proxyJump` (the SSH tab's "Jump hosts", or the configuration's `ProxyJump`) is a
+comma-separated list of `[user@]host[:port]` (also `[IPv6]:port` and `ssh://`), checked when the
+session is saved. With the configuration, each jump host is looked up too, and the first one's
+own `ProxyJump` comes before it (as ssh does), up to 8 deep — more is reported as a loop.
+
+Each hop is its own `SshTunnel` on its own thread, chained: the tunnel for the last hop owns one
+for the hops before it, which logs in to its own hop and forwards to the next hop's SSH port.
+The next hop's libssh session runs over a socket connected to that forward (`SSH_OPTIONS_FD`),
+with its host and port set to the real ones, so its host key is checked — and, if unknown,
+asked for in the dialog (§4) — under its real name. libssh's own ProxyJump support is not used:
+it is compiled out on Windows and can't use OwlSql's host key dialog. Every hop logs in the way
+the session does (agent, key file, password, with the same secret); a jump host's key is its
+`IdentityFile` with the configuration, else the session's key file. Errors name the hop ("SSH:
+cannot connect to jump:2200", "SSH: jump cannot reach inner:22"); the tunnel's `hops()` lists
+them. When a jump host's session drops, the hops after it drop with it and the next connection
+logs in to all of them again.
+
 ## 4. Host keys
 
 - Known keys: `~/.ssh/known_hosts` (read only, checked first, with the system's file) and
@@ -119,7 +160,8 @@ and for a socket connection its checkbox is disabled with a note.
 
 The session editor's **SSH** tab (design-system.md §8.2), its fields drawn like a driver's form
 (`ConnectionField`), in the draft's `ssh` map (`enabled`, `host`, `port`, `user`, `auth`,
-`keyFile`); `Sessions.validate()` reports `ssh.host` and `ssh.keyFile` when they are missing:
+`keyFile`, `proxyJump`, `useSshConfig`); `Sessions.validate()` reports `ssh.host` and
+`ssh.keyFile` when they are missing and `ssh.proxyJump` when it isn't a jump host list:
 
 ```
 ─ Connection  TLS / SSL  SSH  Advanced ─────────────────────────
@@ -128,12 +170,16 @@ The session editor's **SSH** tab (design-system.md §8.2), its fields drawn like
  User       [ deploy                ]  Log in with [ Key file  ▾]
  Key file * [ ~/.ssh/id_ed25519                       ][Browse…]
  Key passphrase [ Asked on connect if the key has one          ]
- ☐ Save the passphrase in the system keychain
+ ☑ Save the passphrase in the system keychain
+ Jump hosts [ user@bastion.example.com:22                        ]
+   Optional: SSH servers to go through first, comma-separated, as ssh -J
+ ☐ Use ~/.ssh/config: host aliases, jump hosts and keys from it
 ```
 
 "Log in with" is SSH agent, Key file or Password; the secret field below it is the key's
 passphrase or the SSH password (draft `ssh.secret`, never filled in; "Stored in the keychain"
-as its placeholder when one is), with `ssh.saveSecret` and `ssh.hasStoredSecret` beside it.
+as its placeholder when one is), with its keychain checkbox (`ssh.saveSecret`) right below and
+`ssh.hasStoredSecret` beside it.
 
 The session list's second line ends with "via bastion" for tunneled sessions; the status bar's
 session tooltip says "Through the SSH server bastion".
@@ -154,8 +200,8 @@ A secret that comes with the file goes to the keychain like the database passwor
 a keychain); one that doesn't is asked on connect (§2). Warnings on the imported row: a key file
 not on this computer, a PuTTY `.ppk` key (HeidiSQL's plink uses them; libssh reads OpenSSH keys:
 "convert it with PuTTYgen"), and a tunnel whose SSH host isn't in the file (imported without
-it). The import dialog shows tunneled rows as "host:port/db via bastion". Jump hosts aren't
-imported (slice d).
+it). The import dialog shows tunneled rows as "host:port/db via bastion". The tools' jump host
+settings aren't imported: set them up in the SSH tab.
 
 ## 7. Testing
 
@@ -166,7 +212,8 @@ imported (slice d).
   OpenSSH 9.8+ would otherwise punish by refusing the Docker host for a while.
   `OWL_TEST_SSH_URL=ssh://owl:owlsql@127.0.0.1:52222?dbhost=host.docker.internal`, where
   `dbhost` is the database host as the SSH container sees it (the Docker host,
-  `--add-host=host.docker.internal:host-gateway`).
+  `--add-host=host.docker.internal:host-gateway`), and `innerport` (default 2222) the SSH
+  server's port inside its container, which the jump host tests reach through it.
 - Unit: options JSON and store round trips, export / import, drafts and validation, "via", Test
   through an unreachable SSH server; the SSH tab in the UI smoke test. Importer mappings, from
   each tool's fixture (`tests/fixtures/importers/`), and SSH secrets stored by `applyImport()`.
@@ -177,7 +224,14 @@ imported (slice d).
   mid-query (cut by an in-process TCP relay) and the next connection logging in again.
   An encrypted key (`id_ed25519_encrypted`, the authorized key with the passphrase
   `owlsql-passphrase`): asked for, wrong, right. A session asking for its SSH password, then
-  stopping at the unknown host key, trusting it and connecting without asking again.
+  stopping at the unknown host key, trusting it and connecting without asking again. Jump
+  hosts: through the SSH server to itself (`localhost:2222` inside its container) — the inner
+  server's host key asked for under its own name, a query through both hops; the same route
+  from an `ssh_config` file (aliases, ProxyJump, IdentityFile with no agent); an unreachable
+  jump host, a hop the jump host can't reach, and a bad jump host list.
+- Unit (`tst_ssh_config`): ssh_config patterns, Host / Match / Include, tokens, ProxyJump
+  lists, and the routes options resolve to with and without the configuration (the tab's
+  values winning, a jump host's own ProxyJump, loops, ProxyCommand).
 - Unit: the order secrets are asked in and their titles; saving the SSH secret's modes and
   keychain entries; the host key dialog in the UI smoke test.
 - The PostgreSQL and MySQL conformance suites run a second time through the tunnel
@@ -191,4 +245,4 @@ imported (slice d).
 | a ✓ | libssh via vcpkg; `SshOptions` in the session; `SshTunnel`, one per session; agent and key-file (no passphrase) login; PostgreSQL and MySQL through it, TLS name checks; SSH tab; the test container and integration tests |
 | b ✓ | Password and key passphrase (keychain / ask); host key dialog and OwlSql's known_hosts |
 | c ✓ | Importers map tunnel settings (§6) |
-| d | `~/.ssh/config` host aliases and ProxyJump (jump hosts) |
+| d ✓ | `~/.ssh/config` host aliases and ProxyJump (jump hosts) |
