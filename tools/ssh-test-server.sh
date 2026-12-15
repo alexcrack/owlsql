@@ -11,13 +11,28 @@ port="${1:-52222}"
 name="${OWL_SSHD_NAME:-owl-sshd}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
+image=lscr.io/linuxserver/openssh-server:latest
+
+# lscr.io rate-limits pulls ("toomanyrequests"), which CI runners hit now and then: retry with a
+# growing pause before giving up.
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    for attempt in 1 2 3 4 5; do
+        docker pull --quiet "$image" >/dev/null && break
+        if [ "$attempt" -eq 5 ]; then
+            echo "Cannot pull $image"; exit 1
+        fi
+        echo "Pulling $image failed (attempt $attempt), retrying in $((attempt * 15)) s"
+        sleep $((attempt * 15))
+    done
+fi
+
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --name "$name" \
     --add-host=host.docker.internal:host-gateway \
     -e USER_NAME=owl -e USER_PASSWORD=owlsql -e PASSWORD_ACCESS=true \
     -e "PUBLIC_KEY=$(cat "$root/tests/fixtures/ssh/id_ed25519.pub")" \
     -e DOCKER_MODS=linuxserver/mods:openssh-server-ssh-tunnel \
-    -p "$port:2222" lscr.io/linuxserver/openssh-server:latest >/dev/null
+    -p "$port:2222" "$image" >/dev/null
 
 for _ in $(seq 1 120); do
     docker logs "$name" 2>&1 | grep -q '\[ls.io-init\] done' && break
