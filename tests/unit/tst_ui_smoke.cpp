@@ -26,6 +26,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QItemSelectionModel>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -1599,6 +1600,135 @@ private slots:
         for (int i = tabs - 1; i >= 0; --i)
             QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, i),
                                               Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        QTRY_VERIFY(sessions->state(liteId).isEmpty());
+        sessions->remove(liteId);
+        sessions->remove(prodId);
+    }
+
+    // The object tree survives a restart: a session connected at quit whose row was expanded
+    // reconnects with no tab of its own once the sidebar is shown, its remembered rows expand
+    // again and the current row is selected; a production one stays disconnected and collapsed.
+    void objectTreeIsRestoredAfterRestart()
+    {
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString file = m_dataDir.filePath(u"tree-restore.db"_s);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"treeRestore"_s);
+            db.setDatabaseName(file);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(u"CREATE TABLE alpha (id INTEGER PRIMARY KEY)"_s));
+            QVERIFY(q.exec(u"CREATE TABLE beta (id INTEGER PRIMARY KEY)"_s));
+        }
+        QSqlDatabase::removeDatabase(u"treeRestore"_s);
+        const auto add = [&](const QString &name, const QString &database, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, database);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        const QString liteId = add(u"tree-lite"_s, file, u"dev"_s);
+        const QString prodId = add(u"tree-prod"_s, u":memory:"_s, u"prod"_s);
+        QVERIFY(!liteId.isEmpty() && !prodId.isEmpty());
+
+        QAbstractItemModel *model = m_context->objectTree()->model();
+        const auto find = [model](const QModelIndex &parent, const QString &name) {
+            for (int r = 0; r < model->rowCount(parent); ++r) {
+                const QModelIndex i = model->index(r, 0, parent);
+                if (i.data(owl::app::ObjectTreeModel::NameRole).toString() == name)
+                    return i;
+            }
+            return QModelIndex();
+        };
+        const auto rowOf = [](QQuickItem *view, const QModelIndex &index) {
+            int row = -1;
+            QMetaObject::invokeMethod(view, "rowAtIndex", Q_RETURN_ARG(int, row),
+                                      Q_ARG(QModelIndex, index));
+            return row;
+        };
+        const auto isExpanded = [&](QQuickItem *view, const QModelIndex &index) {
+            bool expanded = false;
+            QMetaObject::invokeMethod(view, "isExpanded", Q_RETURN_ARG(bool, expanded),
+                                      Q_ARG(int, rowOf(view, index)));
+            return expanded;
+        };
+        const auto loaded = [model](const QModelIndex &index) {
+            return model->rowCount(index) > 0
+                && model->index(0, 0, index).data(owl::app::ObjectTreeModel::NodeTypeRole)
+                != u"message"_s;
+        };
+        m_context->uiState()->setValue(u"layout.sidebarVisible"_s, true);
+        {
+            QQmlApplicationEngine engine;
+            owl::theme::IconProvider::install(engine);
+            engine.loadFromModule("OwlSql.Ui", "Main");
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            auto *view = window->findChild<QQuickItem *>(u"objectTree"_s);
+            QVERIFY(view);
+            const auto expand = [&](const QModelIndex &index) {
+                QVERIFY(QMetaObject::invokeMethod(view, "expand", Q_ARG(int, rowOf(view, index))));
+                QTRY_VERIFY(loaded(index));
+            };
+            const QModelIndex lite = find({}, u"tree-lite"_s);
+            expand(lite);
+            const QModelIndex main = find(lite, u"main"_s);
+            expand(main);
+            const QModelIndex tables = find(main, u"Tables"_s);
+            expand(tables);
+            auto *selection = view->property("selectionModel").value<QItemSelectionModel *>();
+            QVERIFY(selection);
+            selection->setCurrentIndex(find(tables, u"beta"_s),
+                                       QItemSelectionModel::ClearAndSelect);
+            expand(find({}, u"tree-prod"_s));
+            QCOMPARE(sessions->state(prodId), u"connected"_s);
+            window->setProperty("sidebarVisible", false); // hidden at quit
+            window->close();
+        }
+        m_context->uiState()->flush();
+        sessions->close(liteId);
+        sessions->close(prodId);
+        QTRY_VERIFY(sessions->state(liteId).isEmpty());
+        QTRY_VERIFY(sessions->state(prodId).isEmpty());
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *view = window->findChild<QQuickItem *>(u"objectTree"_s);
+        QVERIFY(view);
+        QTest::qWait(300);
+        QVERIFY(sessions->state(liteId).isEmpty()); // nothing shows it yet
+        window->setProperty("sidebarVisible", true);
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+        const QModelIndex lite = find({}, u"tree-lite"_s);
+        QTRY_VERIFY(loaded(lite));
+        const QModelIndex main = find(lite, u"main"_s);
+        QTRY_VERIFY(loaded(main));
+        const QModelIndex tables = find(main, u"Tables"_s);
+        QTRY_VERIFY(loaded(tables));
+        QTRY_VERIFY(isExpanded(view, tables));
+        QVERIFY(isExpanded(view, lite) && isExpanded(view, main));
+        auto *selection = view->property("selectionModel").value<QItemSelectionModel *>();
+        QVERIFY(selection);
+        QTRY_COMPARE(selection->currentIndex(), QPersistentModelIndex(find(tables, u"beta"_s)));
+        QTest::qWait(300);
+        QVERIFY(sessions->state(prodId).isEmpty());
+        QVERIFY(!isExpanded(view, find({}, u"tree-prod"_s)));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
         sessions->close(liteId);
         QTRY_VERIFY(sessions->state(liteId).isEmpty());
         sessions->remove(liteId);

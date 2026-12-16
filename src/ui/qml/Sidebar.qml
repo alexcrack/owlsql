@@ -171,6 +171,9 @@ Rectangle {
 
                 // Choosing a row of an open session makes it the active one (status bar, prod frame).
                 function onCurrentChanged(current: var, previous: var) {
+                    if (tree.restoring)
+                        return; // the row current at quit, selected again
+                    ObjectTree.setCurrent(current);
                     const sessionId = ObjectTree.sessionOf(current);
                     if (sessionId !== "" && Sessions.state(sessionId) !== "")
                         Sessions.activeSession = sessionId;
@@ -190,6 +193,16 @@ Rectangle {
                     if (row >= 0)
                         tree.expand(row);
                     tree.restoring = false;
+                }
+
+                function onCurrentRequested(index: var) {
+                    const row = tree.rowAtIndex(index);
+                    if (row < 0 || tree.filtering)
+                        return;
+                    tree.restoring = true;
+                    tree.selectionModel.setCurrentIndex(index, ItemSelectionModel.ClearAndSelect);
+                    tree.restoring = false;
+                    tree.positionViewAtRow(row, TableView.Contain);
                 }
 
                 function onCollapseRequested(index: var) {

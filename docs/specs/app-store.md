@@ -286,7 +286,12 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
   restore — their tabs show the "Not connected" bar.
 - Each tab's view comes back with it (`workspace.tabs[].viewState`): a query tab's editor scroll
   and editor/results split, an object tab's WHERE filter. The bottom panel's tab too
-  (`layout.bottomPanelTab`). Object tree expansion is not restored yet.
+  (`layout.bottomPanelTab`).
+- The object tree comes back as it was (decision 234): the expanded rows (`objectTree.expanded`,
+  `objectTree.collapsedFolders`) expand again as their rows load, and the current row
+  (`objectTree.current`) is selected and scrolled to once it is loaded. A session connected at
+  quit whose row was expanded reconnects at startup while the sidebar is shown, even with no tab
+  of its own; production ones still don't.
 - Scratch buffers are autosaved (1 s debounce) and flushed when the app quits → content is never
   lost, even on crash (at most the last second).
 - File-backed buffers: normal save semantics (dirty dot, Ctrl+S); external modification →

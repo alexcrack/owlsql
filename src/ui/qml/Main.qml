@@ -435,6 +435,21 @@ ApplicationWindow {
             Sessions.open(id);
     }
 
+    // Sessions connected at quit whose row was expanded in the object tree reconnect while the
+    // sidebar is shown, so the tree comes back as it was; never a production one.
+    function reconnectTree() {
+        if (!sidebarVisible)
+            return;
+        const ids = reconnectSessions.filter(id => ObjectTree.isSessionRemembered(id));
+        if (ids.length === 0)
+            return;
+        reconnectSessions = reconnectSessions.filter(id => !ids.includes(id));
+        for (const id of ids) {
+            if (Sessions.info(id).level !== "prod" && Sessions.state(id) === "")
+                Sessions.open(id);
+        }
+    }
+
     // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
     // session and path. They reopen disconnected.
     function saveTabs() {
@@ -527,7 +542,10 @@ ApplicationWindow {
         UiState.setValue("workspace.currentTab", currentTab);
         reconnectCurrent();
     }
-    onSidebarVisibleChanged: UiState.setValue("layout.sidebarVisible", sidebarVisible)
+    onSidebarVisibleChanged: {
+        UiState.setValue("layout.sidebarVisible", sidebarVisible);
+        reconnectTree();
+    }
     onBottomPanelVisibleChanged: UiState.setValue("layout.bottomPanelVisible", bottomPanelVisible)
     onWidthChanged: if (visibility === Window.Windowed)
                         UiState.setValue("window.width", width)
@@ -577,6 +595,7 @@ ApplicationWindow {
         if (UiState.value("window.maximized", false))
             showMaximized();
         Qt.callLater(window.reconnectCurrent);
+        Qt.callLater(window.reconnectTree);
     }
 
     Connections {

@@ -48,6 +48,10 @@ public:
     // F5: reloads the row's subtree from the database.
     Q_INVOKABLE void refresh(const QModelIndex &index);
     Q_INVOKABLE void restoreExpansion();
+    // The session's row was expanded when the app quit: it reconnects with the sidebar shown.
+    Q_INVOKABLE bool isSessionRemembered(const QString &sessionId) const;
+    // The view's current row, remembered for the next start.
+    Q_INVOKABLE void setCurrent(const QModelIndex &index);
     // The session a row belongs to ("" for folders).
     Q_INVOKABLE QString sessionOf(const QModelIndex &index) const;
     // The catalog path of an object row ([] for folders and sessions), for opening it in a tab.
@@ -62,6 +66,8 @@ signals:
     // The view should expand / collapse this row (and make it visible).
     void expandRequested(const QModelIndex &index);
     void collapseRequested(const QModelIndex &index);
+    // The row current at quit is loaded again: the view should select it and scroll to it.
+    void currentRequested(const QModelIndex &index);
 
 private:
     QModelIndex toSource(const QModelIndex &index) const;
