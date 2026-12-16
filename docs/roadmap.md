@@ -142,13 +142,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   [`testing/m2-exit-checklist.md`](testing/m2-exit-checklist.md).
 
 ## M3 — Productivity
-- [ ] Context-aware completion (specs/sql-editor.md §4, decision 235):
+- [x] Context-aware completion (specs/sql-editor.md §4, decision 235):
   - [x] a. Engine and popup: contexts, aliases, keywords by clause, schemas / tables / views /
     columns, INSERT column lists and UPDATE SET; triggers, keys, Ctrl+Space; quoting and
     `editor.keywordCase`; PostgreSQL `search_path` (`ICatalog::defaultSchemas()`; decision 236) — #72.
   - [x] b. Functions with signatures and the detail strip; JOIN conditions from foreign keys;
     recent picks first (decision 237) — #73.
-  - [ ] c. CTE / subquery columns; other schemas' tables.
+  - [x] c. CTE / subquery columns; other schemas' tables (decision 238) — #74.
 - [x] Command palette (decisions 220, 221):
   - [x] a. Actions: Ctrl+K / Ctrl+Shift+P, fuzzy matching, only commands that can run now,
     recent picks; new commands for changes, grid edits and transactions; F4 bound (#55).

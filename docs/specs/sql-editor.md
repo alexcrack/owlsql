@@ -122,8 +122,8 @@ decisions 193–194. Each statement with rows gets a result tab; Messages lists 
 
 ## 4. Completion
 
-Status: slices a and b **built** (decisions 236, 237; plan: decision 235, after decisions 017,
-093, 094); slice c planned (§4.8).
+Status: **built** in three slices (§4.8; decisions 236, 237, 238; plan: decision 235, after
+decisions 017, 093, 094).
 
 ### 4.1 Triggers (decision 093)
 - Automatically after `.` and after 2 identifier characters in a context that expects an object
@@ -162,6 +162,12 @@ don't. A frame without a clause of its own (a function call's parentheses) takes
 Columns of outer queries are offered in a subquery, ranked lower (correlated subqueries).
 `INSERT INTO t (|` offers `t`'s columns, `UPDATE t SET |` too.
 
+CTEs and subqueries in FROM bring their own columns (slice c): a CTE's explicit column list
+(`WITH t(a, b) AS …`), else the names its first SELECT list gives — an alias, a column's name;
+`*` and `t.*` expand to the columns of the tables it selects from (CTEs selecting from CTEs too).
+An expression without an alias has no usable name and is left out. These columns have no type
+unless they come from `*`.
+
 | Context | Where | Offered |
 |---|---|---|
 | ObjectName | after FROM, JOIN, UPDATE, INTO, DELETE FROM, TABLE | schemas, tables, views, matviews |
@@ -185,8 +191,8 @@ many, never blocks typing.
   shared by the session's editors, kept by kind and name (case ignored); the latest +250, each
   older one 10 less, at least +50 — never above a better match of what is typed.
 - As built: a prefix match adds 1000 to the fuzzy score; by kind, JOIN conditions right after `ON`
-  +800, columns of the query level +500 (−50 per level out), CTEs +400, tables and views +300,
-  functions +200, schemas +100, keywords +0.
+  +800, columns of the query level +500 (−50 per level out), CTEs +400, tables and views of the
+  default schemas +300, functions +200, other schemas' tables +150, schemas +100, keywords +0.
 - Ties sort by name, locale-independent.
 
 ### 4.4 What gets inserted
@@ -219,8 +225,13 @@ many, never blocks typing.
   (`ICatalog::defaultSchemas()`, new in coreApi 17: `current_schemas(false)` on the metadata
   connection of that database); MySQL and SQLite return none, which means the database node
   itself (the current database; `main`, attached databases by typing `name.`). Other schemas are
-  reached by typing `schema.`. A load that failed isn't asked for again until the cache is
-  cleared.
+  reached by typing `schema.`, and once two characters of a table's name are typed, through
+  `ICatalog::search()` (decision 221's palette search: PostgreSQL the database's schemas, MySQL
+  every database, SQLite attached databases): those outside the default schemas are offered by
+  name, inserted qualified (`sales.orders`), ranked below the default schemas'. `CatalogCache`
+  keeps searches by text (`What::Search`, at most 200 results); a longer text is filtered from a
+  shorter one's results unless those were cut short at the limit. A load that failed isn't
+  asked for again until the cache is cleared.
 - Built-in functions (name, arguments, return type, one line of description) ship as
   `functions.json` in each driver, a Qt resource of the driver library, read through
   `IDialect::completionFunctions()` (coreApi 18, `owl::loadCompletionFunctions()`); a curated set
@@ -257,16 +268,18 @@ Snippet items in completion, `*` expansion, completion of a statement's paramete
   foreign keys; recent picks rank higher. (Built.)
 - **c.** Wider scope: CTE and subquery columns (INSERT column lists and `UPDATE … SET` came in
   slice a); tables of other schemas (MySQL: other databases) through `ICatalog::search()`, inserted
-  qualified (`sales.orders`) and ranked below the default schemas.
+  qualified (`sales.orders`) and ranked below the default schemas. (Built.)
 
 ### 4.9 Tests
 - `tst_completion_engine` (OwlCore): table-driven over a fake source — every context, aliases and
   CTEs, unfinished statements, quoting, keyword case, ranking, FK conditions, `missing`.
 - `tst_completion` (app): over a SQLite session — loading on demand, the popup model updating
   when a table's columns arrive, opening while typing, DDL showing new tables, a foreign key's
-  JOIN condition, built-in functions, recent picks.
+  JOIN condition, built-in functions, recent picks, a CTE's columns.
 - Integration: PostgreSQL `search_path` (`defaultSchemas()`) and function return types
-  (`tst_pg_catalog`).
+  (`tst_pg_catalog`); another schema's (MySQL: database's) table found and inserted qualified
+  over a connected session, PostgreSQL and MySQL (`tst_session_servers`).
+- `tst_catalog_cache`: searches cached by text.
 - `tst_ui_smoke`: the popup in light and dark (screenshots), accept with Enter / Tab, Esc,
   Ctrl+Space, a function's detail strip; no QML warnings.
 

@@ -21,12 +21,14 @@ namespace {
 // public: users, orders, active_users (a view); sales: invoices, "Customers". search_path: public.
 // Foreign keys: orders(user_id) → users(id); invoices(id, amount) → orders(id, total).
 // Functions: public.full_name(u users), sales.tax(amount numeric).
+// search(): every schema's objects, archive.old_invoices too.
 class FakeSource : public owl::CompletionSource
 {
 public:
     bool loaded = true; // false: nothing is cached
     bool columnsLoaded = true;
     bool functionsLoaded = true;
+    bool searchLoaded = true;
 
     std::optional<QStringList> schemas() const override
     {
@@ -111,6 +113,20 @@ public:
         if (schema == u"sales")
             return QList{f(u"tax"_s, u"amount numeric"_s, u"numeric"_s)};
         return QList<owl::CompletionFunction>{};
+    }
+    std::optional<QList<owl::CompletionObject>> search(const QString &text) const override
+    {
+        if (!searchLoaded)
+            return std::nullopt;
+        QList<owl::CompletionObject> all
+            = objects(u"public"_s).value_or(QList<owl::CompletionObject>{})
+            + objects(u"sales"_s).value_or(QList<owl::CompletionObject>{});
+        all << owl::CompletionObject{
+            .schema = u"archive"_s, .name = u"old_invoices"_s, .kind = owl::kind::Table};
+        all.removeIf([&text](const owl::CompletionObject &o) {
+            return !o.name.contains(text, Qt::CaseInsensitive);
+        });
+        return all;
     }
 };
 
@@ -447,6 +463,102 @@ private slots:
         QVERIFY(r.missing.contains(CompletionNeed{
             .what = CompletionNeed::What::Columns, .schema = u"public"_s, .name = u"orders"_s}));
         m_source.columnsLoaded = true;
+    }
+
+    // A CTE's and a subquery's columns: the names their SELECT lists give.
+    void derivedColumns_data()
+    {
+        QTest::addColumn<QString>("sql");
+        QTest::addColumn<QStringList>("present");
+        QTest::addColumn<QStringList>("absent");
+
+        QTest::newRow("cte aliases")
+            << u"WITH recent AS (SELECT id, total AS amount, count(*) n, now() FROM orders "
+               u"GROUP BY id) SELECT | FROM recent"_s
+            << QStringList{u"id"_s, u"amount"_s, u"n"_s} << QStringList{u"total"_s, u"user_id"_s};
+        QTest::newRow("cte column list") << u"WITH t(a, b) AS (SELECT 1, 2) SELECT t.| FROM t"_s
+                                         << QStringList{u"a"_s, u"b"_s} << QStringList{};
+        QTest::newRow("cte star") << u"WITH x AS (SELECT * FROM users) SELECT | FROM x"_s
+                                  << QStringList{u"id"_s, u"name"_s, u"email"_s} << QStringList{};
+        QTest::newRow("cte qualified star")
+            << u"WITH x AS (SELECT u.*, o.total FROM users u JOIN orders o ON true) "
+               u"SELECT x.| FROM x"_s
+            << QStringList{u"email"_s, u"total"_s} << QStringList{u"user_id"_s};
+        QTest::newRow("cte of a cte")
+            << u"WITH a AS (SELECT id, name FROM users), b AS (SELECT * FROM a) "
+               u"SELECT | FROM b"_s
+            << QStringList{u"name"_s} << QStringList{u"email"_s};
+        QTest::newRow("materialized")
+            << u"WITH m AS MATERIALIZED (SELECT email FROM users) SELECT | FROM m"_s
+            << QStringList{u"email"_s} << QStringList{u"name"_s};
+        QTest::newRow("subquery") << u"SELECT s.| FROM (SELECT id, email AS mail FROM users) s"_s
+                                  << QStringList{u"id"_s, u"mail"_s} << QStringList{u"email"_s};
+        QTest::newRow("subquery in scope") << u"SELECT | FROM (SELECT total FROM orders) AS s"_s
+                                           << QStringList{u"total"_s} << QStringList{u"user_id"_s};
+        QTest::newRow("union: the first select")
+            << u"SELECT * FROM (SELECT id AS k FROM users UNION SELECT id FROM orders) s "
+               u"WHERE s.|"_s
+            << QStringList{u"k"_s} << QStringList{u"id"_s};
+        QTest::newRow("distinct on")
+            << u"SELECT x.| FROM (SELECT DISTINCT ON (user_id) user_id, total FROM orders) x"_s
+            << QStringList{u"user_id"_s, u"total"_s} << QStringList{u"id"_s};
+    }
+
+    void derivedColumns()
+    {
+        QFETCH(QString, sql);
+        QFETCH(QStringList, present);
+        QFETCH(QStringList, absent);
+        const CompletionResult r = complete(sql);
+        QStringList columns;
+        for (const owl::CompletionItem &i : r.items) {
+            if (i.kind == owl::CompletionItem::Kind::Column)
+                columns << i.label;
+        }
+        for (const QString &p : present)
+            QVERIFY2(columns.contains(p), qPrintable(p + u" not in "_s + columns.join(u", ")));
+        for (const QString &a : absent)
+            QVERIFY2(!columns.contains(a), qPrintable(a + u" in "_s + columns.join(u", ")));
+    }
+
+    // A CTE selecting * from a table: its columns are loaded like the table's.
+    void derivedColumnsAskForTables()
+    {
+        m_source.columnsLoaded = false;
+        const CompletionResult r = complete(u"WITH x AS (SELECT * FROM users) SELECT | FROM x"_s);
+        QVERIFY(r.missing.contains(CompletionNeed{
+            .what = CompletionNeed::What::Columns, .schema = u"public"_s, .name = u"users"_s}));
+        m_source.columnsLoaded = true;
+    }
+
+    // Tables of other schemas once two characters are typed, inserted qualified, below the
+    // default schemas'.
+    void otherSchemas()
+    {
+        CompletionResult r = complete(u"SELECT * FROM inv|"_s);
+        const owl::CompletionItem *invoices = item(r, u"invoices"_s);
+        QVERIFY(invoices);
+        QCOMPARE(invoices->insertText, u"sales.invoices"_s);
+        QCOMPARE(invoices->detail, u"sales"_s);
+        QCOMPARE(invoices->signature, u"sales.invoices"_s);
+        QVERIFY(item(r, u"old_invoices"_s));
+        QCOMPARE(item(complete(u"SELECT * FROM cus|"_s), u"Customers"_s)->insertText,
+                 u"sales.\"Customers\""_s);
+        // A default schema's table: offered once, unqualified, first.
+        r = complete(u"SELECT * FROM us|"_s);
+        QCOMPARE(r.items.value(0).label, u"users"_s);
+        QCOMPARE(r.items.value(0).insertText, u"users"_s);
+        QCOMPARE(labels(r).count(u"users"_s), 1);
+        // One character: not yet.
+        QVERIFY(!item(complete(u"SELECT * FROM i|"_s), u"invoices"_s));
+        // Not where columns go.
+        QVERIFY(!item(complete(u"SELECT inv| FROM users"_s), u"invoices"_s));
+        // Not searched yet: asked for.
+        m_source.searchLoaded = false;
+        r = complete(u"SELECT * FROM inv|"_s);
+        QVERIFY(r.missing.contains(
+            CompletionNeed{.what = CompletionNeed::What::Search, .schema = {}, .name = u"inv"_s}));
+        m_source.searchLoaded = true;
     }
 
     // Items accepted lately rank first among their equals.

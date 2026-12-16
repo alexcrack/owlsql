@@ -143,6 +143,27 @@ public:
                            .indexMethods = {QStringLiteral("hash")}};
     }
 
+    // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.
+    Result<QList<FoundObject>> search(const QString &text, int limit) override
+    {
+        ++calls;
+        if (text == QLatin1String("fail"))
+            return fail(DbError::Category::Permission, QStringLiteral("no search"));
+        QList<FoundObject> out;
+        for (const QString &name : {QStringLiteral("a"), QStringLiteral("b")}) {
+            if (name.contains(text) && out.size() < limit)
+                out.append(
+                    {.path
+                     = ObjectPath{}
+                           .child(
+                               {.kind = kind::Database, .name = QStringLiteral("fake"), .oid = {}})
+                           .child({.kind = kind::Group, .name = group::Tables, .oid = {}})
+                           .child({.kind = kind::Table, .name = name, .oid = {}}),
+                     .icon = iconFor(kind::Table)});
+        }
+        return out;
+    }
+
     std::atomic<int> calls{0};
 
 private:

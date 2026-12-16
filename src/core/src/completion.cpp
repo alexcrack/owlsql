@@ -31,6 +31,8 @@ constexpr int CteBonus = 400;
 constexpr int ColumnBonus = 500;
 constexpr int ObjectBonus = 300;
 constexpr int SchemaBonus = 100;
+constexpr int OtherSchemaBonus = 150; // a table of a schema not searched by default
+constexpr int MaxDerivedDepth = 8; // CTEs and subqueries selecting from each other
 constexpr int KeywordBonus = 0;
 constexpr int OuterPenalty = 50; // per query level out from the cursor's
 constexpr int JoinBonus = 800; // a JOIN condition from a foreign key, right after ON
@@ -133,6 +135,22 @@ struct TableRef
 {
     QStringList parts; // [schema, name] or [name]; empty for a subquery
     QString alias;
+    qsizetype derived = -1; // a subquery: the token index of its "("
+};
+
+// WITH name [(columns)] AS (body)
+struct Cte
+{
+    QString name;
+    QStringList columns; // the explicit list, if any
+    qsizetype body = -1; // the token index of the body's "("
+};
+
+// The columns a table reference brings into scope.
+struct RefColumns
+{
+    QString table; // shown in the detail strip: the table's, CTE's or subquery's name
+    QList<CompletionColumn> columns;
 };
 
 struct Frame
@@ -141,7 +159,7 @@ struct Frame
     int open = -1; // index of its '(' in the token list
     Clause clause = Clause::None; // set by a clause keyword in this frame
     QList<TableRef> refs;
-    QStringList ctes; // WITH names declared at this level
+    QList<Cte> ctes; // declared at this level
     int joinRef = -1; // the reference of the last JOIN before the cursor, in refs
 };
 
@@ -296,6 +314,10 @@ private:
     bool locateWord(); // false: inside a string or comment
     void scan(); // frames, references, the cursor's frame
     void parseReferences(qsizetype from, int frame, bool commas);
+    QList<TableRef> referencesAt(qsizetype from, bool commas) const;
+    const Cte *cteNamed(const QString &name) const;
+    std::optional<RefColumns> refColumns(const TableRef &ref, int depth = 0);
+    QList<CompletionColumn> derivedColumns(qsizetype open, int depth);
     qsizetype matchingParen(qsizetype open) const;
     Clause clauseAt(int frame) const;
     QList<int> visibleFrames() const;
@@ -414,6 +436,13 @@ qsizetype Completer::matchingParen(qsizetype open) const
 
 void Completer::parseReferences(qsizetype from, int frame, bool commas)
 {
+    m_frames[frame].refs.append(referencesAt(from, commas));
+}
+
+// The table references from token `from` on: one, or a comma-separated list.
+QList<TableRef> Completer::referencesAt(qsizetype from, bool commas) const
+{
+    QList<TableRef> out;
     qsizetype i = from;
     const auto at = [this](qsizetype j) -> const Tok * {
         return j < m_tokens.size() ? &m_tokens.at(j) : nullptr;
@@ -423,9 +452,10 @@ void Completer::parseReferences(qsizetype from, int frame, bool commas)
         if (t->isWord("ONLY"_L1) || t->isWord("LATERAL"_L1))
             t = at(++i);
         if (!t)
-            return;
+            return out;
         if (t->type == SqlToken::Type::OpenParen) {
-            i = matchingParen(i) + 1; // a subquery: its columns come later (slice c)
+            ref.derived = i; // a subquery
+            i = matchingParen(i) + 1;
         } else if (isName(*t)) {
             ref.parts << nameOf(*t);
             ++i;
@@ -434,7 +464,7 @@ void Completer::parseReferences(qsizetype from, int frame, bool commas)
                 i += 2;
             }
         } else {
-            return;
+            return out;
         }
         if (at(i) && at(i)->isWord("AS"_L1))
             ++i;
@@ -444,12 +474,13 @@ void Completer::parseReferences(qsizetype from, int frame, bool commas)
             ref.alias = nameOf(*at(i));
             ++i;
         }
-        if (!ref.parts.isEmpty() || !ref.alias.isEmpty())
-            m_frames[frame].refs.append(ref);
+        if (!ref.parts.isEmpty() || !ref.alias.isEmpty() || ref.derived >= 0)
+            out.append(ref);
         if (!commas || !at(i) || !at(i)->isSymbol(u','))
-            return;
+            return out;
         ++i;
     }
+    return out;
 }
 
 void Completer::scan()
@@ -487,13 +518,26 @@ void Completer::scan()
         }
         if (t.type != SqlToken::Type::Word && t.type != SqlToken::Type::QuotedIdentifier)
             continue;
-        // A CTE: WITH name [(columns)] AS (…), name AS (…)
+        // A CTE: WITH name [(columns)] AS [[NOT] MATERIALIZED] (…), name AS (…)
         if (m_frames.at(frame).clause == Clause::With && isName(t) && i + 1 < m_tokens.size()) {
             qsizetype next = i + 1;
-            if (m_tokens.at(next).type == SqlToken::Type::OpenParen)
-                next = matchingParen(next) + 1;
+            Cte cte{.name = nameOf(t), .columns = {}, .body = -1};
+            if (m_tokens.at(next).type == SqlToken::Type::OpenParen) {
+                const qsizetype close = matchingParen(next);
+                for (qsizetype c = next + 1; c < close; ++c) {
+                    if (isName(m_tokens.at(c)))
+                        cte.columns << nameOf(m_tokens.at(c));
+                }
+                next = close + 1;
+            }
             if (next < m_tokens.size() && m_tokens.at(next).isWord("AS"_L1)) {
-                m_frames[frame].ctes << nameOf(t);
+                for (qsizetype b = next + 1; b < m_tokens.size() && b <= next + 3; ++b) {
+                    if (m_tokens.at(b).type == SqlToken::Type::OpenParen) {
+                        cte.body = b;
+                        break;
+                    }
+                }
+                m_frames[frame].ctes << cte;
                 continue;
             }
         }
@@ -657,8 +701,8 @@ std::optional<CompletionObject> Completer::resolve(const TableRef &ref)
         return findIn(ref.parts.at(ref.parts.size() - 2));
     // A CTE of this name hides tables (its columns come in slice c).
     for (const int f : visibleFrames()) {
-        for (const QString &cte : m_frames.at(f).ctes) {
-            if (cte.compare(name, Qt::CaseInsensitive) == 0)
+        for (const Cte &cte : m_frames.at(f).ctes) {
+            if (cte.name.compare(name, Qt::CaseInsensitive) == 0)
                 return std::nullopt;
         }
     }
@@ -710,16 +754,39 @@ void Completer::defaultObjects()
 {
     const CompletionSource *source = m_request.source;
     for (const int f : visibleFrames()) {
-        for (const QString &cte : m_frames.at(f).ctes)
-            add(Kind::Table, cte, quoted(cte), u"WITH"_s, CteBonus);
+        for (const Cte &cte : m_frames.at(f).ctes)
+            add(Kind::Table, cte.name, quoted(cte.name), u"WITH"_s, CteBonus);
     }
     if (!source)
         return;
-    if (const std::optional<QStringList> defaults = source->defaultSchemas()) {
+    const std::optional<QStringList> defaults = source->defaultSchemas();
+    if (defaults) {
         for (const QString &schema : *defaults)
             objectsOf(schema);
     } else {
         need({.what = CompletionNeed::What::DefaultSchemas, .schema = {}, .name = {}});
+    }
+    // Other schemas' tables once something is typed, inserted qualified.
+    if (defaults && m_result.typed.size() >= 2) {
+        const std::optional<QList<CompletionObject>> found = source->search(m_result.typed);
+        if (!found)
+            need({.what = CompletionNeed::What::Search, .schema = {}, .name = m_result.typed});
+        for (const CompletionObject &o : found.value_or(QList<CompletionObject>{})) {
+            const bool searched = std::ranges::any_of(*defaults, [&o](const QString &d) {
+                return d.compare(o.schema, Qt::CaseInsensitive) == 0;
+            });
+            if (searched || o.schema.isEmpty())
+                continue;
+            addItem({.kind = kindOf(o),
+                     .label = o.name,
+                     .insertText = quoted(o.schema) + u'.' + quoted(o.name),
+                     .detail = o.schema,
+                     .score = OtherSchemaBonus,
+                     .matches = {},
+                     .signature = o.schema + u'.' + o.name,
+                     .description = {},
+                     .cursor = -1});
+        }
     }
     if (const std::optional<QStringList> schemas = source->schemas()) {
         for (const QString &schema : *schemas)
@@ -727,6 +794,142 @@ void Completer::defaultObjects()
     } else {
         need({.what = CompletionNeed::What::Schemas, .schema = {}, .name = {}});
     }
+}
+
+const Cte *Completer::cteNamed(const QString &name) const
+{
+    // Any level's: a CTE body selecting from another CTE is resolved from where the body is.
+    for (const Frame &f : m_frames) {
+        for (const Cte &cte : f.ctes) {
+            if (cte.name.compare(name, Qt::CaseInsensitive) == 0)
+                return &cte;
+        }
+    }
+    return nullptr;
+}
+
+// A table's columns from the catalog; a CTE's or subquery's from its SELECT list.
+std::optional<RefColumns> Completer::refColumns(const TableRef &ref, int depth)
+{
+    if (depth > MaxDerivedDepth)
+        return std::nullopt;
+    if (ref.derived >= 0)
+        return RefColumns{.table = ref.alias, .columns = derivedColumns(ref.derived, depth + 1)};
+    if (ref.parts.size() == 1) {
+        if (const Cte *cte = cteNamed(ref.parts.constFirst())) {
+            QList<CompletionColumn> columns;
+            if (!cte->columns.isEmpty()) {
+                for (const QString &c : cte->columns)
+                    columns.append({.name = c, .type = {}, .comment = {}});
+            } else if (cte->body >= 0) {
+                columns = derivedColumns(cte->body, depth + 1);
+            }
+            return RefColumns{.table = cte->name, .columns = columns};
+        }
+    }
+    const std::optional<CompletionObject> object = resolve(ref);
+    if (!object)
+        return std::nullopt;
+    const std::optional<QList<CompletionColumn>> columns = columnsOf(*object);
+    if (!columns)
+        return std::nullopt;
+    return RefColumns{.table = object->name, .columns = *columns};
+}
+
+// The columns of the subquery whose "(" is token `open`: the names its (first) SELECT list gives
+// them — an alias, a column's name; `*` and `t.*` the columns of the tables it selects from.
+// Expressions without an alias have no usable name and are left out.
+QList<CompletionColumn> Completer::derivedColumns(qsizetype open, int depth)
+{
+    const qsizetype close = matchingParen(open);
+    // Its top-level tokens' indexes, and where its SELECT list and FROM / JOINs are.
+    QList<qsizetype> top;
+    int nesting = 0;
+    for (qsizetype i = open + 1; i < close; ++i) {
+        const Tok &t = m_tokens.at(i);
+        if (t.type == SqlToken::Type::CloseParen)
+            --nesting;
+        if (nesting == 0)
+            top << i; // parentheses included, not what's inside them
+        if (t.type == SqlToken::Type::OpenParen)
+            ++nesting;
+    }
+    qsizetype select = -1;
+    for (qsizetype k = 0; k < top.size(); ++k) {
+        if (m_tokens.at(top.at(k)).isWord("SELECT"_L1)) {
+            select = k;
+            break;
+        }
+    }
+    if (select < 0)
+        return {};
+    QList<TableRef> refs;
+    qsizetype listEnd = top.size();
+    for (qsizetype k = select + 1; k < top.size(); ++k) {
+        const Tok &t = m_tokens.at(top.at(k));
+        if (t.type != SqlToken::Type::Word)
+            continue;
+        if (isAnyOf(t.text,
+                    {"FROM"_L1, "INTO"_L1, "WHERE"_L1, "GROUP"_L1, "HAVING"_L1, "WINDOW"_L1,
+                     "ORDER"_L1, "LIMIT"_L1, "UNION"_L1, "INTERSECT"_L1, "EXCEPT"_L1})) {
+            listEnd = std::min(listEnd, k);
+            if (isAnyOf(t.text, {"UNION"_L1, "INTERSECT"_L1, "EXCEPT"_L1}))
+                break; // the first SELECT names the columns
+        }
+        if (t.isWord("FROM"_L1))
+            refs.append(referencesAt(top.at(k) + 1, true));
+        else if (t.isWord("JOIN"_L1))
+            refs.append(referencesAt(top.at(k) + 1, false));
+    }
+    // The list's items, split at top-level commas.
+    QList<QList<qsizetype>> items(1);
+    qsizetype k = select + 1;
+    while (k < listEnd && m_tokens.at(top.at(k)).type == SqlToken::Type::Word
+           && isAnyOf(m_tokens.at(top.at(k)).text, {"DISTINCT"_L1, "ALL"_L1}))
+        ++k;
+    if (k < listEnd && m_tokens.at(top.at(k)).isWord("ON"_L1)) // DISTINCT ON (…)
+        k += 3;
+    for (; k < listEnd; ++k) {
+        if (m_tokens.at(top.at(k)).isSymbol(u','))
+            items.emplace_back();
+        else
+            items.last() << top.at(k);
+    }
+    QList<CompletionColumn> out;
+    const auto columnsOf = [&](const TableRef &ref) {
+        if (const std::optional<RefColumns> found = refColumns(ref, depth))
+            out.append(found->columns);
+    };
+    for (const QList<qsizetype> &item : std::as_const(items)) {
+        if (item.isEmpty())
+            continue;
+        const Tok &last = m_tokens.at(item.last());
+        const Tok *before = item.size() >= 2 ? &m_tokens.at(item.at(item.size() - 2)) : nullptr;
+        if (last.isSymbol(u'*')) {
+            if (!before) {
+                for (const TableRef &ref : std::as_const(refs))
+                    columnsOf(ref);
+            } else if (before->isSymbol(u'.') && item.size() >= 3) {
+                const QString x = nameOf(m_tokens.at(item.at(item.size() - 3)));
+                for (const TableRef &ref : std::as_const(refs)) {
+                    const QString name = ref.alias.isEmpty() && !ref.parts.isEmpty()
+                        ? ref.parts.constLast()
+                        : ref.alias;
+                    if (name.compare(x, Qt::CaseInsensitive) == 0)
+                        columnsOf(ref);
+                }
+            }
+            continue;
+        }
+        if (!isName(last) || last.start == m_result.replaceStart)
+            continue; // an expression, or the word being typed
+        // name, t.name, expr AS name, expr name
+        const bool named = !before || before->isSymbol(u'.') || before->isWord("AS"_L1)
+            || before->isWord("END"_L1) || endsOperand(*before);
+        if (named)
+            out.append({.name = nameOf(last), .type = {}, .comment = {}});
+    }
+    return out;
 }
 
 void Completer::columnsInScope()
@@ -747,13 +950,11 @@ void Completer::columnsInScope()
         if (refsFrame < 0)
             continue;
         for (const TableRef &ref : m_frames.at(refsFrame).refs) {
-            if (const std::optional<CompletionObject> object = resolve(ref)) {
-                if (const auto columns = columnsOf(*object))
-                    scope.append({.label = ref.alias.isEmpty() ? object->name : ref.alias,
-                                  .table = object->name,
-                                  .columns = *columns,
-                                  .bonus = ColumnBonus - OuterPenalty * level});
-            }
+            if (const std::optional<RefColumns> found = refColumns(ref))
+                scope.append({.label = ref.alias.isEmpty() ? found->table : ref.alias,
+                              .table = found->table,
+                              .columns = found->columns,
+                              .bonus = ColumnBonus - OuterPenalty * level});
         }
         if (!m_frames.at(f).refs.isEmpty())
             ++level;
@@ -803,7 +1004,8 @@ bool Completer::qualifiedMembers()
     if (!source)
         return false;
     if (m_qualifier.size() >= 2) {
-        const TableRef ref{.parts = m_qualifier.mid(m_qualifier.size() - 2), .alias = {}};
+        const TableRef ref{
+            .parts = m_qualifier.mid(m_qualifier.size() - 2), .alias = {}, .derived = -1};
         if (const auto object = resolve(ref)) {
             if (const auto columns = columnsOf(*object))
                 columnItems(object->name, *columns, {}, {}, ColumnBonus);
@@ -812,10 +1014,8 @@ bool Completer::qualifiedMembers()
     }
     const QString &x = m_qualifier.constFirst();
     const auto columnsOfRef = [&](const TableRef &ref) {
-        if (const auto object = resolve(ref)) {
-            if (const auto columns = columnsOf(*object))
-                columnItems(object->name, *columns, {}, {}, ColumnBonus);
-        }
+        if (const std::optional<RefColumns> found = refColumns(ref))
+            columnItems(found->table, found->columns, {}, {}, ColumnBonus);
     };
     for (const int f : visibleFrames()) {
         for (const TableRef &ref : m_frames.at(f).refs) {
@@ -846,7 +1046,7 @@ bool Completer::qualifiedMembers()
             return true;
         }
     }
-    columnsOfRef(TableRef{.parts = {x}, .alias = {}});
+    columnsOfRef(TableRef{.parts = {x}, .alias = {}, .derived = -1});
     return true;
 }
 
@@ -1115,6 +1315,12 @@ std::optional<QList<CompletionFunction>> CompletionSource::functions(const QStri
 {
     (void)schema;
     return QList<CompletionFunction>{};
+}
+
+std::optional<QList<CompletionObject>> CompletionSource::search(const QString &text) const
+{
+    (void)text;
+    return QList<CompletionObject>{};
 }
 
 QList<CompletionFunction> loadCompletionFunctions(const QString &fileName)

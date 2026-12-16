@@ -21,7 +21,7 @@ class CatalogCache : public QObject
     Q_OBJECT
 
 public:
-    enum class What : quint8 { Children, Table, Ddl, EditChoices, DefaultSchemas };
+    enum class What : quint8 { Children, Table, Ddl, EditChoices, DefaultSchemas, Search };
     Q_ENUM(What)
 
     // `worker` must outlive the cache.
@@ -33,6 +33,10 @@ public:
     std::optional<QString> ddl(const ObjectPath &path) const;
     std::optional<EditChoices> editChoices(const ObjectPath &path) const;
     std::optional<QStringList> defaultSchemas(const ObjectPath &path) const;
+    // ICatalog::search(text, SearchLimit) results by text (completion's other schemas). A list
+    // of SearchLimit may have been cut short.
+    std::optional<QList<FoundObject>> found(const QString &text) const;
+    static constexpr int SearchLimit = 200;
     bool isLoading(What what, const ObjectPath &path) const;
 
     // Starts a load; no-op while the same load is running. Loading what is cached reloads it.
@@ -41,6 +45,8 @@ public:
     void loadDdl(const ObjectPath &path) { load(What::Ddl, path); }
     void loadEditChoices(const ObjectPath &path) { load(What::EditChoices, path); }
     void loadDefaultSchemas(const ObjectPath &path) { load(What::DefaultSchemas, path); }
+    // loaded() / loadFailed() name the root for a search.
+    void loadSearch(const QString &text);
 
     // Forgets `path` and everything below it (F5 on a node; the root clears everything).
     void invalidate(const ObjectPath &path);
@@ -59,15 +65,17 @@ private:
     {
         What what;
         ObjectPath path;
+        QString text; // Search
         bool operator==(const Key &) const = default;
     };
     friend size_t qHash(const Key &key, size_t seed)
     {
-        return qHashMulti(seed, key.what, key.path);
+        return qHashMulti(seed, key.what, key.path, key.text);
     }
-    using Payload = std::variant<QList<ObjectNode>, TableDef, QString, EditChoices, QStringList>;
+    using Payload = std::variant<QList<ObjectNode>, TableDef, QString, EditChoices, QStringList,
+                                 QList<FoundObject>>;
 
-    void load(What what, const ObjectPath &path);
+    void load(What what, const ObjectPath &path, const QString &text = {});
     void deliver(const Key &key, quint64 token, Result<Payload> result);
 
     ConnectionWorker *m_worker;
@@ -76,6 +84,7 @@ private:
     QHash<ObjectPath, QString> m_ddl;
     QHash<ObjectPath, EditChoices> m_choices;
     QHash<ObjectPath, QStringList> m_defaultSchemas;
+    QHash<QString, QList<FoundObject>> m_found;
     QHash<Key, quint64> m_loading; // load → token of the request whose answer counts
     quint64 m_nextToken = 1;
 };
