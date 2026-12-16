@@ -122,8 +122,8 @@ decisions 193–194. Each statement with rows gets a result tab; Messages lists 
 
 ## 4. Completion
 
-Status: slice a **built** (decision 236; plan: decision 235, after decisions 017, 093, 094);
-slices b and c planned (§4.8).
+Status: slices a and b **built** (decisions 236, 237; plan: decision 235, after decisions 017,
+093, 094); slice c planned (§4.8).
 
 ### 4.1 Triggers (decision 093)
 - Automatically after `.` and after 2 identifier characters in a context that expects an object
@@ -181,9 +181,12 @@ many, never blocks typing.
   (`fuzzyMatch()`, decision 220, moved from the app layer to OwlCore).
 - By context: in ColumnName, columns of in-scope tables > functions > keywords; in ObjectName,
   tables of the default schemas > schemas.
-- Items accepted recently (per session, in memory) rank higher (slice b).
-- As built: a prefix match adds 1000 to the fuzzy score; by kind, columns of the query level +500
-  (−50 per level out), CTEs +400, tables and views +300, schemas +100, keywords +0.
+- Items accepted recently (per session, in memory) rank higher. As built: the last 50 picks,
+  shared by the session's editors, kept by kind and name (case ignored); the latest +250, each
+  older one 10 less, at least +50 — never above a better match of what is typed.
+- As built: a prefix match adds 1000 to the fuzzy score; by kind, JOIN conditions right after `ON`
+  +800, columns of the query level +500 (−50 per level out), CTEs +400, tables and views +300,
+  functions +200, schemas +100, keywords +0.
 - Ties sort by name, locale-independent.
 
 ### 4.4 What gets inserted
@@ -194,9 +197,16 @@ many, never blocks typing.
   the same setting.
 - A column found in more than one in-scope table is inserted with its alias (`o.id`); its detail
   then names the alias (`INTEGER · o`).
-- Functions insert `name()` with the cursor between the parentheses.
+- Functions insert `name()` with the cursor between the parentheses (after them when the function
+  takes no arguments; just the name when a `(` follows already; `CURRENT_DATE`-like ones without
+  parentheses). Built-in function names follow `editor.keywordCase` like keywords; user functions
+  are quoted like other names.
+- Functions are offered where an expression goes (SELECT list, WHERE, ON, HAVING, GROUP / ORDER
+  BY, RETURNING, the value of `SET a =`), not for the column `SET` assigns, an INSERT column list
+  or `USING (…)`; after `schema.`, that schema's own.
 - A JOIN condition inserts the whole condition: `o.user_id = u.id`; multi-column foreign keys
-  join their pairs with `AND`.
+  join their pairs with `AND`. As built: right after `JOIN t [a] ON`, from t's foreign keys to the
+  tables before it in that FROM, and theirs to t; each table written by its alias, else its name.
 
 ### 4.5 Where names come from (app layer)
 - `CatalogCompletionSource` in the app layer reads the tab database's `CatalogCache`
@@ -211,11 +221,14 @@ many, never blocks typing.
   itself (the current database; `main`, attached databases by typing `name.`). Other schemas are
   reached by typing `schema.`. A load that failed isn't asked for again until the cache is
   cleared.
-- Keywords and built-in functions (name, signature, return type, one line of description) ship
-  as JSON in each driver plugin, read through `IDialect`; a curated set of the functions people
-  use (about 150 per engine), not the whole manual. User functions come from the catalog:
-  PostgreSQL's function nodes carry their argument list; MySQL's carry the name only, so v1 shows
-  no signature for them.
+- Built-in functions (name, arguments, return type, one line of description) ship as
+  `functions.json` in each driver, a Qt resource of the driver library, read through
+  `IDialect::completionFunctions()` (coreApi 18, `owl::loadCompletionFunctions()`); a curated set
+  of the functions people use (about 135 for PostgreSQL, 120 for MySQL, 90 for SQLite), not the
+  whole manual. Keywords stay in code (`IDialect::completionKeywords()`). User functions come from
+  the catalog's functions group of each default schema (`What::Functions`): PostgreSQL's nodes
+  carry their argument list and, as a `returns` badge, the return type; MySQL's carry the name
+  only, so they show `name(…)`; SQLite has none.
 - DDL clears the catalog cache (decision 162), so new objects show up without extra work.
 
 ### 4.6 Popup
@@ -223,7 +236,8 @@ many, never blocks typing.
 room below): rows with a kind icon (table, view, column, function, keyword, schema, join), the
 label with the matched characters in bold and the type / return type on the right; under the
 list, a detail strip for the selected item (function signature and description, a column's
-table and type, the foreign key a join comes from; slice b). `bgSurface` like other popups; at
+table, type and comment, an object's schema, the foreign key a join comes from), shown when any
+row has details, at a fixed height so the popup doesn't jump as the selection moves. `bgSurface` like other popups; at
 most 10 rows visible. The popup never takes the focus: the editor's keys move its selection. Its
 model is `SqlCompleter`, a C++ list model owned by `EditorController` (`controller.completer`),
 which also decides when it opens and closes; `SqlEditor`'s `sessionId` and `database` say whose
@@ -238,9 +252,9 @@ Snippet items in completion, `*` expansion, completion of a statement's paramete
 ### 4.8 Slices
 - **a.** Engine and popup: contexts, scope with aliases, keywords by clause, schemas, tables,
   views and columns; triggers, keys and `editor.complete`; quoting and `editor.keywordCase`;
-  `ICatalog::defaultSchemas()`.
+  `ICatalog::defaultSchemas()`. (Built.)
 - **b.** Built-in and user functions with signatures, the detail strip; JOIN conditions from
-  foreign keys; recent picks rank higher.
+  foreign keys; recent picks rank higher. (Built.)
 - **c.** Wider scope: CTE and subquery columns (INSERT column lists and `UPDATE … SET` came in
   slice a); tables of other schemas (MySQL: other databases) through `ICatalog::search()`, inserted
   qualified (`sales.orders`) and ranked below the default schemas.
@@ -249,10 +263,12 @@ Snippet items in completion, `*` expansion, completion of a statement's paramete
 - `tst_completion_engine` (OwlCore): table-driven over a fake source — every context, aliases and
   CTEs, unfinished statements, quoting, keyword case, ranking, FK conditions, `missing`.
 - `tst_completion` (app): over a SQLite session — loading on demand, the popup model updating
-  when a table's columns arrive, opening while typing, DDL showing new tables.
-- Integration: PostgreSQL `search_path` (`defaultSchemas()`, `tst_pg_catalog`).
+  when a table's columns arrive, opening while typing, DDL showing new tables, a foreign key's
+  JOIN condition, built-in functions, recent picks.
+- Integration: PostgreSQL `search_path` (`defaultSchemas()`) and function return types
+  (`tst_pg_catalog`).
 - `tst_ui_smoke`: the popup in light and dark (screenshots), accept with Enter / Tab, Esc,
-  Ctrl+Space; no QML warnings.
+  Ctrl+Space, a function's detail strip; no QML warnings.
 
 ---
 

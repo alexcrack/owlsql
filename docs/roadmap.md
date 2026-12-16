@@ -147,7 +147,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     columns, INSERT column lists and UPDATE SET; triggers, keys, Ctrl+Space; quoting and
     `editor.keywordCase`; PostgreSQL `search_path` (`ICatalog::defaultSchemas()`; decision 236) — #72.
   - [ ] b. Functions with signatures and the detail strip; JOIN conditions from foreign keys;
-    recent picks first.
+    recent picks first (decision 237).
   - [ ] c. CTE / subquery columns; other schemas' tables.
 - [x] Command palette (decisions 220, 221):
   - [x] a. Actions: Ctrl+K / Ctrl+Shift+P, fuzzy matching, only commands that can run now,

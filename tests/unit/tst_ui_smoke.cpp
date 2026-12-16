@@ -1537,6 +1537,21 @@ private slots:
         QTRY_VERIFY(!popup->property("visible").toBool());
         QCOMPARE(area->property("text").toString(), start + u"o.total "_s);
 
+        // A function: its signature and description under the list; Tab leaves the cursor
+        // between its parentheses.
+        area->setProperty("text", u"SELECT upp"_s);
+        area->setProperty("cursorPosition", 10);
+        QTest::keyClick(window, Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY(popup->property("visible").toBool());
+        QQuickItem *signature = findItem(window->contentItem(), u"completionSignature"_s);
+        QVERIFY(signature);
+        QTRY_COMPARE(signature->property("text").toString(), u"upper(X) → text"_s);
+        QTest::qWait(150);
+        saveShot(window, u"completion-function-"_s + theme);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(area->property("text").toString(), u"SELECT upper()"_s);
+        QCOMPARE(area->property("cursorPosition").toInt(), 13);
+
         QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
                                           Q_ARG(int, window->property("currentTab").toInt()),
                                           Q_ARG(QVariant, true)));

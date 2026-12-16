@@ -34,14 +34,18 @@ class SqlCompleter : public QAbstractListModel
     // Where the completed word starts in the document (the popup's place).
     Q_PROPERTY(int position READ position NOTIFY positionChanged FINAL)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged FINAL)
+    // Some row has a signature or description: the popup shows its detail strip.
+    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY countChanged FINAL)
 
 public:
     enum Role : quint16 {
         LabelRole = Qt::UserRole + 1,
         DetailRole,
-        KindRole, // "keyword", "schema", "table", "view", "matview", "column"
+        KindRole, // "keyword", "schema", "table", "view", "matview", "column", "function", "join"
         IconRole, // "iconName": a Tabler icon
         MatchesRole, // positions in the label that match what is typed
+        SignatureRole, // the detail strip: "lower(text) → text", "orders.total  numeric"…
+        DescriptionRole,
     };
 
     explicit SqlCompleter(EditorController *editor);
@@ -53,11 +57,13 @@ public:
 
     bool isActive() const { return m_active; }
     int position() const { return m_start; }
+    bool hasDetails() const;
 
     // Ctrl+Space: opens the popup here, whatever the context (keywords included).
     Q_INVOKABLE void complete();
     Q_INVOKABLE void close();
-    // Replaces the completed word with row `row`'s text; the cursor position after it, or -1.
+    // Replaces the completed word with row `row`'s text; the cursor position after it (between a
+    // function's parentheses), or -1.
     Q_INVOKABLE int accept(int row);
 
     // The session and database whose catalog names come from (empty: keywords only).
@@ -88,6 +94,7 @@ private:
     void catalogLoaded();
     KeywordCase keywordCase() const;
     bool autoComplete() const;
+    void remember(const CompletionItem &item); // ranks it higher next time (this session)
 
     EditorController *m_editor;
     QString m_sessionId;

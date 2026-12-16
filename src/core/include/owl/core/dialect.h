@@ -2,6 +2,7 @@
 #pragma once
 
 #include "owl/core/catalog.h"
+#include "owl/core/completion.h"
 #include "owl/core/sqltokenizer.h"
 #include "owl/core/value.h"
 
@@ -204,6 +205,8 @@ public:
     // DUPLICATE KEY UPDATE…): `where` is one of completion.h's keyword places ("start", "from",
     // "condition", …).
     virtual QStringList completionKeywords(QStringView where) const = 0;
+    // The built-in functions completion offers (a curated set, from the driver's functions.json).
+    virtual QList<CompletionFunction> completionFunctions() const = 0;
 };
 
 // Shared implementation driven by lexer options; engines subclass it and override what differs.
@@ -231,6 +234,7 @@ public:
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;
+    QList<CompletionFunction> completionFunctions() const override;
 
 protected:
     // Whether qualifiedName() includes a path part of this kind (database, schema).

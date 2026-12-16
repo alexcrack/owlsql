@@ -487,4 +487,11 @@ QStringList SqliteDialect::completionKeywords(QStringView where) const
     return {};
 }
 
+QList<CompletionFunction> SqliteDialect::completionFunctions() const
+{
+    static const QList<CompletionFunction> functions
+        = loadCompletionFunctions(u":/owlsql/drivers/sqlite/functions.json"_s);
+    return functions;
+}
+
 } // namespace owl::sqlite

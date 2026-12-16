@@ -101,8 +101,8 @@ private slots:
         QVERIFY(m_drivers.add(std::make_shared<sqlite::SqliteDriver>()));
         m_dbFile = m_dir.filePath(u"shop.db"_s);
         execInTarget(u"CREATE TABLE customer (id INTEGER PRIMARY KEY, email TEXT)"_s);
-        execInTarget(u"CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
-                     u"total NUMERIC)"_s);
+        execInTarget(u"CREATE TABLE orders (id INTEGER PRIMARY KEY, "
+                     u"customer_id INTEGER REFERENCES customer (id), total NUMERIC)"_s);
         execInTarget(u"CREATE VIEW recent_orders AS SELECT * FROM orders"_s);
 
         m_db = std::make_unique<AppDatabase>(u"completion"_s);
@@ -222,6 +222,54 @@ private slots:
         completer->complete();
         QTRY_VERIFY2(labels(completer).contains(u"invoice"_s),
                      qPrintable(labels(completer).join(u", ")));
+    }
+
+    // JOIN … ON: the foreign key's condition first, once the tables' structure is loaded.
+    void joinConditionFromForeignKey()
+    {
+        auto e = editor(u"SELECT * FROM customer c JOIN orders o ON "_s);
+        SqlCompleter *completer = e->controller.completer();
+        completer->complete();
+        QTRY_COMPARE(labels(completer).value(0), u"o.customer_id = c.id"_s);
+        const QModelIndex join = completer->index(0);
+        QCOMPARE(join.data(SqlCompleter::KindRole).toString(), u"join"_s);
+        QCOMPARE(join.data(SqlCompleter::SignatureRole).toString(),
+                 u"orders(customer_id) → customer(id)"_s);
+        QVERIFY(completer->hasDetails());
+        completer->accept(0);
+        QCOMPARE(e->document.toPlainText(),
+                 u"SELECT * FROM customer c JOIN orders o ON o.customer_id = c.id"_s);
+    }
+
+    // SQLite's built-in functions, the cursor left between the parentheses.
+    void builtInFunctions()
+    {
+        auto e = editor(u"SELECT upp"_s);
+        SqlCompleter *completer = e->controller.completer();
+        completer->complete();
+        const int row = rowOf(completer, u"upper"_s);
+        QVERIFY2(row >= 0, qPrintable(labels(completer).join(u", ")));
+        QCOMPARE(completer->index(row).data(SqlCompleter::SignatureRole).toString(),
+                 u"upper(X) → text"_s);
+        QCOMPARE(completer->accept(row), 13);
+        QCOMPARE(e->document.toPlainText(), u"SELECT upper()"_s);
+    }
+
+    // What was accepted lately comes first next time.
+    void recentPicksFirst()
+    {
+        auto e = editor(u"SELECT  FROM customer"_s);
+        e->controller.setCursorPosition(7);
+        SqlCompleter *completer = e->controller.completer();
+        completer->complete();
+        QTRY_VERIFY(labels(completer).contains(u"id"_s));
+        // Picks are kept per session: earlier tests' too. Take the column that isn't first.
+        const QString other = labels(completer).value(0) == u"id" ? u"email"_s : u"id"_s;
+        completer->accept(rowOf(completer, other));
+        auto again = editor(u"SELECT  FROM customer"_s);
+        again->controller.setCursorPosition(7);
+        again->controller.completer()->complete();
+        QTRY_COMPARE(labels(again->controller.completer()).value(0), other);
     }
 
     void cleanupTestCase() { m_manager->close(m_sessionId); }

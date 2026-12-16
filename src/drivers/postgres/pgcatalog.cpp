@@ -275,7 +275,8 @@ Result<QList<ObjectNode>> PgCatalog::schemaGroup(const QString &schema, const QS
         auto rows = query(
             m_conn,
             QStringLiteral("SELECT p.proname, p.oid, pg_get_function_identity_arguments(p.oid), "
-                           "obj_description(p.oid, 'pg_proc'), p.prokind "
+                           "obj_description(p.oid, 'pg_proc'), p.prokind, "
+                           "pg_get_function_result(p.oid) "
                            "FROM pg_catalog.pg_proc p "
                            "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
                            "WHERE n.nspname = $1 AND p.prokind %1 ORDER BY 1, 3")
@@ -289,6 +290,8 @@ Result<QList<ObjectNode>> PgCatalog::schemaGroup(const QString &schema, const QS
             n.displayName = QStringLiteral("%1(%2)").arg(n.ref.name, text(r.at(2)));
             if (text(r.at(4)) == u"a")
                 n.badges.insert(QStringLiteral("aggregate"), true);
+            if (!procedures && !text(r.at(5)).isEmpty()) // completion's detail
+                n.badges.insert(QStringLiteral("returns"), text(r.at(5)));
             addComment(n, r.at(3));
             out.append(n);
         }

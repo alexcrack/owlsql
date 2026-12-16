@@ -175,8 +175,7 @@ std::optional<QList<CompletionObject>> CatalogCompletionSource::objects(const QS
     return out;
 }
 
-std::optional<QList<CompletionColumn>>
-CatalogCompletionSource::columns(const CompletionObject &object) const
+std::optional<TableDef> CatalogCompletionSource::tableOf(const CompletionObject &object) const
 {
     const std::optional<QList<Located>> all = located(object.schema);
     if (!all)
@@ -184,19 +183,97 @@ CatalogCompletionSource::columns(const CompletionObject &object) const
     for (const Located &l : *all) {
         if (l.object != object)
             continue;
-        const std::optional<TableDef> table = m_cache->table(l.path);
-        if (!table) {
-            if (m_failed.contains(key(CatalogCache::What::Table, l.path)))
-                return QList<CompletionColumn>{};
-            return std::nullopt;
-        }
-        QList<CompletionColumn> out;
-        out.reserve(table->columns.size());
-        for (const ColumnDef &c : table->columns)
-            out.append({.name = c.name, .type = c.type});
-        return out;
+        std::optional<TableDef> table = m_cache->table(l.path);
+        if (!table && m_failed.contains(key(CatalogCache::What::Table, l.path)))
+            return TableDef{};
+        return table;
     }
-    return QList<CompletionColumn>{};
+    return TableDef{};
+}
+
+std::optional<QList<CompletionColumn>>
+CatalogCompletionSource::columns(const CompletionObject &object) const
+{
+    const std::optional<TableDef> table = tableOf(object);
+    if (!table)
+        return std::nullopt;
+    QList<CompletionColumn> out;
+    out.reserve(table->columns.size());
+    for (const ColumnDef &c : table->columns)
+        out.append({.name = c.name, .type = c.type, .comment = c.comment});
+    return out;
+}
+
+std::optional<QList<CompletionForeignKey>>
+CatalogCompletionSource::foreignKeys(const CompletionObject &object) const
+{
+    const std::optional<TableDef> table = tableOf(object);
+    if (!table)
+        return std::nullopt;
+    QList<CompletionForeignKey> out;
+    out.reserve(table->foreignKeys.size());
+    for (const ForeignKeyDef &fk : table->foreignKeys) {
+        // SQLite's keys name no schema: the table's own database.
+        const QString schema = fk.refSchema.isEmpty() ? object.schema : fk.refSchema;
+        out.append({.name = fk.name,
+                    .columns = fk.columns,
+                    .target = {.schema = schema, .name = fk.refTable, .kind = QString(kind::Table)},
+                    .targetColumns = fk.refColumns});
+    }
+    return out;
+}
+
+std::optional<ObjectPath> CatalogCompletionSource::functionsGroup(const QString &schema) const
+{
+    const std::optional<ObjectPath> container = containerOf(schema);
+    if (!container)
+        return std::nullopt;
+    if (container->isRoot())
+        return ObjectPath{};
+    const std::optional<QList<ObjectNode>> groups = m_cache->children(*container);
+    if (!groups) {
+        if (m_failed.contains(key(CatalogCache::What::Children, *container)))
+            return ObjectPath{};
+        return std::nullopt;
+    }
+    for (const ObjectNode &g : *groups) {
+        if (g.ref.kind == kind::Group && g.ref.name == group::Functions)
+            return container->child(g.ref);
+    }
+    return ObjectPath{}; // SQLite: no functions
+}
+
+// PostgreSQL's nodes show "name(arguments)" and say what they return; MySQL's name them only.
+std::optional<QList<CompletionFunction>>
+CatalogCompletionSource::functions(const QString &schema) const
+{
+    const std::optional<ObjectPath> group = functionsGroup(schema);
+    if (!group)
+        return std::nullopt;
+    if (group->isRoot())
+        return QList<CompletionFunction>{};
+    const std::optional<QList<ObjectNode>> nodes = m_cache->children(*group);
+    if (!nodes) {
+        if (m_failed.contains(key(CatalogCache::What::Children, *group)))
+            return QList<CompletionFunction>{};
+        return std::nullopt;
+    }
+    QList<CompletionFunction> out;
+    out.reserve(nodes->size());
+    for (const ObjectNode &n : *nodes) {
+        if (n.ref.kind != kind::Function)
+            continue;
+        const QString &shown = n.displayName;
+        const qsizetype open = shown.indexOf(u'(');
+        const bool known = open > 0 && shown.endsWith(u')');
+        out.append({.name = n.ref.name,
+                    .arguments = known ? shown.mid(open + 1, shown.size() - open - 2) : QString(),
+                    .returns = n.badges.value(u"returns"_s).toString(),
+                    .description = n.badges.value(u"comment"_s).toString(),
+                    .bare = false,
+                    .argumentsKnown = known});
+    }
+    return out;
 }
 
 bool CatalogCompletionSource::ensureChildren(const ObjectPath &path)
@@ -208,17 +285,25 @@ bool CatalogCompletionSource::ensureChildren(const ObjectPath &path)
     return false;
 }
 
+bool CatalogCompletionSource::loadContainer(const QString &schema)
+{
+    if (!ensureChildren({}))
+        return false;
+    const std::optional<ObjectPath> db = databasePath();
+    if (!db || (!db->isRoot() && !ensureChildren(*db)))
+        return false;
+    const std::optional<ObjectPath> container = containerOf(schema);
+    return container && !container->isRoot() && ensureChildren(*container);
+}
+
 // The next piece `schema`'s objects need: the root, the database's children, the schema's groups,
 // each group's objects.
 void CatalogCompletionSource::loadObjects(const QString &schema)
 {
-    if (!ensureChildren({}))
-        return;
-    const std::optional<ObjectPath> db = databasePath();
-    if (!db || (!db->isRoot() && !ensureChildren(*db)))
+    if (!loadContainer(schema))
         return;
     const std::optional<ObjectPath> container = containerOf(schema);
-    if (!container || container->isRoot() || !ensureChildren(*container))
+    if (!container)
         return;
     for (const ObjectNode &g : m_cache->children(*container).value_or(QList<ObjectNode>{})) {
         if (g.ref.kind == kind::Group && objectGroups().contains(g.ref.name))
@@ -259,6 +344,13 @@ void CatalogCompletionSource::load(const QList<CompletionNeed> &needs)
             }
             break;
         }
+        case CompletionNeed::What::Functions:
+            if (loadContainer(n.schema)) {
+                if (const std::optional<ObjectPath> group = functionsGroup(n.schema);
+                    group && !group->isRoot())
+                    ensureChildren(*group);
+            }
+            break;
         }
     }
 }

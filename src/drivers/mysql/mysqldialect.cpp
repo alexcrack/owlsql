@@ -622,4 +622,11 @@ QStringList MySqlDialect::completionKeywords(QStringView where) const
     return {};
 }
 
+QList<CompletionFunction> MySqlDialect::completionFunctions() const
+{
+    static const QList<CompletionFunction> functions
+        = loadCompletionFunctions(u":/owlsql/drivers/mysql/functions.json"_s);
+    return functions;
+}
+
 } // namespace owl::mysql
