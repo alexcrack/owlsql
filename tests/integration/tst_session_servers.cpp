@@ -3,8 +3,10 @@
 // PostgreSQL gets one connection (and catalog) per browsed database, MySQL browses every database
 // through the meta connection (decision 043).
 #include "appdatabase.h"
+#include "completionsource.h"
 #include "mysqldriver.h"
 #include "objecttreemodel.h"
+#include "owl/core/completion.h"
 #include "owl/core/driverregistry.h"
 #include "pgdriver.h"
 #include "queryrunner.h"
@@ -607,7 +609,89 @@ class TestSessionServers : public QObject
         exec(*admin, u"DROP DATABASE IF EXISTS owl_tree_db"_s);
     }
 
+    // Completion over a connected session (sql-editor.md §4.5): `sql`'s cursor is '|'. Loads what
+    // the engine asks for until `label` is offered; returns it, or a default item.
+    static CompletionItem completeUntil(CatalogCache *cache, const QString &database,
+                                        const IDialect &dialect, const QString &sql,
+                                        const QString &label)
+    {
+        CatalogCompletionSource source(cache, database);
+        QString text = sql;
+        const qsizetype cursor = text.indexOf(u'|');
+        text.remove(cursor, 1);
+        for (int round = 0; round < 20; ++round) {
+            const CompletionResult r = complete({.statement = text,
+                                                 .cursor = cursor,
+                                                 .dialect = &dialect,
+                                                 .source = &source,
+                                                 .keywordCase = KeywordCase::AsTyped,
+                                                 .recent = {}});
+            for (const CompletionItem &i : r.items) {
+                if (i.label == label)
+                    return i;
+            }
+            if (r.missing.isEmpty())
+                break;
+            QSignalSpy loaded(cache, &CatalogCache::loaded);
+            source.load(r.missing);
+            loaded.wait(5000);
+        }
+        return {};
+    }
+
+    // Another schema's (MySQL: database's) table, found by its name, inserted qualified.
+    void completesOtherSchemas(const test::TestServer &server, IDriver &driver)
+    {
+        const bool pg = driver.id() == u"postgres";
+        {
+            std::unique_ptr<IConnection> admin = driver.createConnection();
+            QVERIFY(admin->open(server.params));
+            exec(*admin,
+                 pg ? u"DROP SCHEMA IF EXISTS owl_cmp CASCADE"_s
+                    : u"DROP DATABASE IF EXISTS owl_cmp"_s);
+            exec(*admin, pg ? u"CREATE SCHEMA owl_cmp"_s : u"CREATE DATABASE owl_cmp"_s);
+            exec(*admin, u"CREATE TABLE owl_cmp.ledger_entries (id INTEGER, note TEXT)"_s);
+        }
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        Session session(info, &driver, &m_secrets);
+        QSignalSpy connected(&session, &Session::connected);
+        session.connectToServer();
+        QVERIFY(connected.wait(15000));
+        CatalogCache *cache = session.catalogFor(server.params.database);
+        QVERIFY(cache);
+
+        const CompletionItem found
+            = completeUntil(cache, server.params.database, driver.dialect(),
+                            u"SELECT * FROM ledger_e|"_s, u"ledger_entries"_s);
+        QCOMPARE(found.insertText, u"owl_cmp.ledger_entries"_s);
+        // Its columns, once it's in the statement.
+        const CompletionItem note
+            = completeUntil(cache, server.params.database, driver.dialect(),
+                            u"SELECT | FROM owl_cmp.ledger_entries"_s, u"note"_s);
+        QCOMPARE(note.kind, CompletionItem::Kind::Column);
+
+        session.disconnectFromServer();
+        std::unique_ptr<IConnection> admin = driver.createConnection();
+        QVERIFY(admin->open(server.params));
+        exec(*admin,
+             pg ? u"DROP SCHEMA IF EXISTS owl_cmp CASCADE"_s
+                : u"DROP DATABASE IF EXISTS owl_cmp"_s);
+    }
+
 private slots:
+    void completionFindsOtherSchemasPostgres()
+    {
+        need(m_pg);
+        completesOtherSchemas(m_pg, m_pgDriver);
+    }
+
+    void completionFindsOtherDatabasesMySql()
+    {
+        need(m_mysql);
+        completesOtherSchemas(m_mysql, m_mysqlDriver);
+    }
+
     void objectTreeBrowsesPostgres()
     {
         need(m_pg);

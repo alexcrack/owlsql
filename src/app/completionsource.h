@@ -27,10 +27,12 @@ public:
     std::optional<QList<CompletionForeignKey>>
     foreignKeys(const CompletionObject &object) const override;
     std::optional<QList<CompletionFunction>> functions(const QString &schema) const override;
+    std::optional<QList<CompletionObject>> search(const QString &text) const override;
 
     void load(const QList<CompletionNeed> &needs);
     CatalogCache *cache() const { return m_cache; }
-    // A load failed (it isn't asked for again), or the cache was cleared (everything may be).
+    // A load failed (it isn't asked for again), or the cache was cleared (everything may be). A
+    // failed search fails them all.
     void noteFailed(CatalogCache::What what, const ObjectPath &path);
     void forgetFailures() { m_failed.clear(); }
 

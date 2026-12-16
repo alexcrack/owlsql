@@ -2,6 +2,7 @@
 #include "completionsource.h"
 
 #include "owl/core/catalog.h"
+#include "owl/core/fuzzymatch.h"
 
 using namespace Qt::StringLiterals;
 
@@ -276,6 +277,36 @@ CatalogCompletionSource::functions(const QString &schema) const
     return out;
 }
 
+// A search for "in" answers "inv", "invoi"… too (their matches are among its), unless it was cut
+// short at the limit: then the longer text is searched.
+std::optional<QList<CompletionObject>> CatalogCompletionSource::search(const QString &text) const
+{
+    if (!m_cache || text.size() < 2)
+        return QList<CompletionObject>{};
+    if (m_failed.contains(key(CatalogCache::What::Search, {})))
+        return QList<CompletionObject>{};
+    const QString wanted = text.toLower();
+    for (qsizetype n = wanted.size(); n >= 2; --n) {
+        const QString prefix = wanted.left(n);
+        const std::optional<QList<FoundObject>> found = m_cache->found(prefix);
+        if (!found)
+            continue;
+        if (n < wanted.size() && found->size() >= CatalogCache::SearchLimit)
+            return std::nullopt;
+        QList<CompletionObject> out;
+        for (const FoundObject &f : *found) {
+            if (f.path.isRoot() || !fuzzyMatch(wanted, f.path.last().name))
+                continue;
+            QString schema = f.path.find(kind::Schema);
+            if (schema.isEmpty())
+                schema = f.path.find(kind::Database);
+            out.append({.schema = schema, .name = f.path.last().name, .kind = f.path.last().kind});
+        }
+        return out;
+    }
+    return std::nullopt;
+}
+
 bool CatalogCompletionSource::ensureChildren(const ObjectPath &path)
 {
     if (m_cache->children(path))
@@ -344,6 +375,10 @@ void CatalogCompletionSource::load(const QList<CompletionNeed> &needs)
             }
             break;
         }
+        case CompletionNeed::What::Search:
+            if (!m_failed.contains(key(CatalogCache::What::Search, {})) && n.name.size() >= 2)
+                m_cache->loadSearch(n.name.toLower());
+            break;
         case CompletionNeed::What::Functions:
             if (loadContainer(n.schema)) {
                 if (const std::optional<ObjectPath> group = functionsGroup(n.schema);

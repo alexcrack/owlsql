@@ -109,6 +109,28 @@ private slots:
         QVERIFY(!cache.editChoices(db));
     }
 
+    // Completion's search of other schemas, cached by text, cleared with anything else.
+    void searchByText()
+    {
+        CatalogCache cache(m_worker.get());
+        QSignalSpy loaded(&cache, &CatalogCache::loaded);
+        QVERIFY(!cache.found(u"a"_s));
+        cache.loadSearch(u"a"_s);
+        QVERIFY(loaded.wait());
+        QCOMPARE(loaded.first().at(0).value<CatalogCache::What>(), CatalogCache::What::Search);
+        const QList<FoundObject> found = cache.found(u"a"_s).value_or(QList<FoundObject>{});
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found.first().path.toString(), u"database:fake/group:tables/table:a"_s);
+        QVERIFY(!cache.found(u"b"_s));
+        cache.invalidate(path({{kind::Database, u"fake"_s}}));
+        QVERIFY(!cache.found(u"a"_s));
+
+        QSignalSpy failed(&cache, &CatalogCache::loadFailed);
+        cache.loadSearch(u"fail"_s);
+        QVERIFY(failed.wait());
+        QCOMPARE(failed.first().at(0).value<CatalogCache::What>(), CatalogCache::What::Search);
+    }
+
     void reportsErrors()
     {
         CatalogCache cache(m_worker.get());

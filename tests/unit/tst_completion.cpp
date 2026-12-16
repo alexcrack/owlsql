@@ -272,6 +272,21 @@ private slots:
         QTRY_COMPARE(labels(again->controller.completer()).value(0), other);
     }
 
+    // A CTE selecting * from a table: the table's columns, loaded on demand.
+    void cteColumns()
+    {
+        auto e = editor(u"WITH big AS (SELECT * FROM orders WHERE total > 10) SELECT  FROM big"_s);
+        e->controller.setCursorPosition(59);
+        SqlCompleter *completer = e->controller.completer();
+        completer->complete();
+        QTRY_VERIFY2(labels(completer).contains(u"customer_id"_s),
+                     qPrintable(labels(completer).join(u", ")));
+        QCOMPARE(completer->index(rowOf(completer, u"total"_s))
+                     .data(SqlCompleter::SignatureRole)
+                     .toString(),
+                 u"big.total  NUMERIC"_s);
+    }
+
     void cleanupTestCase() { m_manager->close(m_sessionId); }
 };
 

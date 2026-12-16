@@ -42,14 +42,25 @@ std::optional<QStringList> CatalogCache::defaultSchemas(const ObjectPath &path) 
     return it == m_defaultSchemas.cend() ? std::nullopt : std::optional(*it);
 }
 
-bool CatalogCache::isLoading(What what, const ObjectPath &path) const
+std::optional<QList<FoundObject>> CatalogCache::found(const QString &text) const
 {
-    return m_loading.contains(Key{.what = what, .path = path});
+    const auto it = m_found.constFind(text);
+    return it == m_found.cend() ? std::nullopt : std::optional(*it);
 }
 
-void CatalogCache::load(What what, const ObjectPath &path)
+bool CatalogCache::isLoading(What what, const ObjectPath &path) const
 {
-    Key key{.what = what, .path = path};
+    return m_loading.contains(Key{.what = what, .path = path, .text = {}});
+}
+
+void CatalogCache::loadSearch(const QString &text)
+{
+    load(What::Search, {}, text);
+}
+
+void CatalogCache::load(What what, const ObjectPath &path, const QString &text)
+{
+    Key key{.what = what, .path = path, .text = text};
     if (m_loading.contains(key))
         return;
     const quint64 token = m_nextToken++;
@@ -87,6 +98,11 @@ void CatalogCache::load(What what, const ObjectPath &path)
                     return fail(r.error());
             case What::DefaultSchemas:
                 if (auto r = catalog.defaultSchemas(key.path))
+                    return Payload(std::move(*r));
+                else
+                    return fail(r.error());
+            case What::Search:
+                if (auto r = catalog.search(key.text, SearchLimit))
                     return Payload(std::move(*r));
                 else
                     return fail(r.error());
@@ -129,6 +145,9 @@ void CatalogCache::deliver(const Key &key, quint64 token, Result<Payload> result
     case What::DefaultSchemas:
         m_defaultSchemas.insert(key.path, std::get<QStringList>(std::move(*result)));
         break;
+    case What::Search:
+        m_found.insert(key.text, std::get<QList<FoundObject>>(std::move(*result)));
+        break;
     }
     emit loaded(key.what, key.path);
 }
@@ -143,6 +162,7 @@ void CatalogCache::invalidate(const ObjectPath &path)
     m_ddl.removeIf([&](const auto &it) { return below(it.key()); });
     m_choices.removeIf([&](const auto &it) { return below(it.key()); });
     m_defaultSchemas.removeIf([&](const auto &it) { return below(it.key()); });
+    m_found.clear(); // results anywhere may have changed
     m_loading.removeIf([&](const auto &it) { return below(it.key().path); });
     emit invalidated(path);
 }

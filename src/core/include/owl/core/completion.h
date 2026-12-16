@@ -113,16 +113,20 @@ public:
     foreignKeys(const CompletionObject &object) const;
     // The user functions of a schema. None by default.
     virtual std::optional<QList<CompletionFunction>> functions(const QString &schema) const;
+    // Tables, views and materialized views of any schema whose name has `text`'s characters in
+    // order (case ignored): the ones outside the default schemas are offered qualified. None by
+    // default.
+    virtual std::optional<QList<CompletionObject>> search(const QString &text) const;
 };
 
 // Something the source didn't have: load it, then complete again.
 struct CompletionNeed
 {
-    enum class What : quint8 { Schemas, DefaultSchemas, Objects, Columns, Functions };
+    enum class What : quint8 { Schemas, DefaultSchemas, Objects, Columns, Functions, Search };
 
     What what = What::Schemas;
     QString schema; // Objects, Columns, Functions
-    QString name; // Columns: the object
+    QString name; // Columns: the object; Search: the text
 
     bool operator==(const CompletionNeed &) const = default;
 };
