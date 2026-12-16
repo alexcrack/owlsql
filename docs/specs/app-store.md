@@ -199,6 +199,7 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
 - Implemented keys: `theme.mode` (`system` | `light` | `dark`), `ui.reduceMotion` (M0),
   `ui.zoom` (percent, 50–200), `grid.pageSize`, `grid.colorByType`, `grid.colors.dark` /
   `grid.colors.light` (type family → color, design-system §3.5), `editor.stopOnError`,
+  `editor.autoComplete`, `editor.keywordCase` (`asTyped` | `upper` | `lower`; sql-editor.md §4),
   `history.retentionDays` (0 = keep forever), `history.skipProd`. The example below shows the planned set.
 - Schema-driven: each key has type, default, description, allowed values, and for the Settings
   dialog a label, a page, choice names and a number range. The dialog and validation are

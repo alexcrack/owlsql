@@ -40,6 +40,7 @@ qt_add_qml_module(owlsql_ui
         qml/QueryTab.qml
         qml/RunGuardDialog.qml
         qml/SqlEditor.qml
+        qml/CompletionPopup.qml
         qml/StagedBar.qml
         qml/ObjectTreeRow.qml
         qml/PasswordDialog.qml

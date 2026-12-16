@@ -443,6 +443,21 @@ Result<void> PgCatalog::resolveColumnOrigins(QList<ColumnInfo> &columns)
 // Types as a column takes them (format_type: qualified when outside the search path), built-in
 // ones first; arrays, pseudo-types and the row types of tables are left out. Index methods from
 // pg_am.
+Result<QStringList> PgCatalog::defaultSchemas(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT s FROM unnest(pg_catalog.current_schemas(false)) "
+                                     "WITH ORDINALITY AS t(s, n) ORDER BY n"));
+    if (!rows)
+        return fail(rows.error());
+    QStringList out;
+    for (const Row &r : *rows)
+        out << text(r.at(0));
+    return out;
+}
+
 Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)

@@ -292,6 +292,7 @@ public:
     virtual Result<QString>    ddl(const ObjectPath&) = 0;   // "CREATE ..." text for the DDL tab
     virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods (coreApi 14)
     virtual Result<QList<FoundObject>> search(const QString& text, int limit); // by name (coreApi 15)
+    virtual Result<QStringList> defaultSchemas(const ObjectPath& database); // completion (coreApi 17)
     virtual Result<QList<ObjectNode>> search(const SearchQuery&) = 0;   // command palette / find
     // ... roles, sequences, types, extensions, triggers, indexes as the editors need them
 };
@@ -410,6 +411,16 @@ public:
 > `ESCAPE '!'`); `catalog::rankFound()` orders results gathered from several queries. PostgreSQL
 > searches the connection's database; MySQL every database; SQLite every attached database. None
 > by default.
+>
+> **`coreApiVersion` 17 (M3, decisions 235, 236):** completion (sql-editor.md §4).
+> `ICatalog::defaultSchemas(databasePath)` lists the schemas unqualified names resolve in, in
+> order: PostgreSQL `current_schemas(false)` (the `search_path` schemas that exist, `pg_catalog`
+> left out) on the connection of that database; empty by default, which the app reads as "the
+> database node itself" (MySQL, SQLite's `main`). `IDialect::needsQuoting(name)` says whether an
+> identifier must be quoted (not plain, a reserved word — `owl::isReservedWord()` — and on
+> PostgreSQL any upper case); `IDialect::completionKeywords(place)` adds the dialect's own
+> keywords to the generic list for a place in a statement (`completion::Start`, `From`,
+> `Condition`, `OrderBy`, `Set`, `Values`…).
 
 ---
 

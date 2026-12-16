@@ -21,7 +21,7 @@ class CatalogCache : public QObject
     Q_OBJECT
 
 public:
-    enum class What : quint8 { Children, Table, Ddl, EditChoices };
+    enum class What : quint8 { Children, Table, Ddl, EditChoices, DefaultSchemas };
     Q_ENUM(What)
 
     // `worker` must outlive the cache.
@@ -32,6 +32,7 @@ public:
     std::optional<TableDef> table(const ObjectPath &path) const;
     std::optional<QString> ddl(const ObjectPath &path) const;
     std::optional<EditChoices> editChoices(const ObjectPath &path) const;
+    std::optional<QStringList> defaultSchemas(const ObjectPath &path) const;
     bool isLoading(What what, const ObjectPath &path) const;
 
     // Starts a load; no-op while the same load is running. Loading what is cached reloads it.
@@ -39,6 +40,7 @@ public:
     void loadTable(const ObjectPath &path) { load(What::Table, path); }
     void loadDdl(const ObjectPath &path) { load(What::Ddl, path); }
     void loadEditChoices(const ObjectPath &path) { load(What::EditChoices, path); }
+    void loadDefaultSchemas(const ObjectPath &path) { load(What::DefaultSchemas, path); }
 
     // Forgets `path` and everything below it (F5 on a node; the root clears everything).
     void invalidate(const ObjectPath &path);
@@ -63,7 +65,7 @@ private:
     {
         return qHashMulti(seed, key.what, key.path);
     }
-    using Payload = std::variant<QList<ObjectNode>, TableDef, QString, EditChoices>;
+    using Payload = std::variant<QList<ObjectNode>, TableDef, QString, EditChoices, QStringList>;
 
     void load(What what, const ObjectPath &path);
     void deliver(const Key &key, quint64 token, Result<Payload> result);
@@ -73,6 +75,7 @@ private:
     QHash<ObjectPath, TableDef> m_tables;
     QHash<ObjectPath, QString> m_ddl;
     QHash<ObjectPath, EditChoices> m_choices;
+    QHash<ObjectPath, QStringList> m_defaultSchemas;
     QHash<Key, quint64> m_loading; // load → token of the request whose answer counts
     quint64 m_nextToken = 1;
 };

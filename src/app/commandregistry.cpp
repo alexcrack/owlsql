@@ -71,6 +71,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("query.runAll", tr("Run All Statements"), query, keys("Ctrl+Shift+Return")),
         command("query.runSelection", tr("Run Selection"), query, keys("Shift+F9")),
         command("query.cancel", tr("Cancel Query"), query),
+        command("editor.complete", tr("Show Completions"), query, keys("Ctrl+Space")),
         command("changes.apply", tr("Apply Changes"), changes, keys("Ctrl+S")),
         command("changes.discard", tr("Discard Changes"), changes),
         command("changes.preview", tr("Preview Changes SQL"), changes),

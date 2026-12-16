@@ -18,6 +18,7 @@ public:
     // keys off. No comments: SQLite has none.
     TableEditFeatures tableEditFeatures() const override;
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    QStringList completionKeywords(QStringView where) const override;
 
 protected:
     // Not VACUUM, ATTACH or DETACH (SQLite refuses them inside a transaction).

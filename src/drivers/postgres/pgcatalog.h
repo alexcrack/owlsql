@@ -34,6 +34,8 @@ public:
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
+    // current_schemas(false): the search_path's schemas that exist.
+    Result<QStringList> defaultSchemas(const ObjectPath &path) override;
 
     // Forgets per-connection facts (the current database); called when the connection reopens.
     void reset()

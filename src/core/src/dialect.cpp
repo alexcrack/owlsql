@@ -803,4 +803,52 @@ Result<DdlPlan> SqlDialect::tableChanges(const TableChange &) const
                 u"Structure editing is not available for this engine yet."_s);
 }
 
+bool isReservedWord(QStringView word)
+{
+    // Reserved in PostgreSQL, MySQL and SQLite alike, or in two of them where a name would read
+    // ambiguously in the third.
+    static const QSet<QString> reserved{
+        u"ALL"_s,          u"ALTER"_s,        u"AND"_s,          u"ANY"_s,
+        u"AS"_s,           u"ASC"_s,          u"BETWEEN"_s,      u"BOTH"_s,
+        u"BY"_s,           u"CASE"_s,         u"CAST"_s,         u"CHECK"_s,
+        u"COLLATE"_s,      u"COLUMN"_s,       u"CONSTRAINT"_s,   u"CREATE"_s,
+        u"CROSS"_s,        u"CURRENT_DATE"_s, u"CURRENT_TIME"_s, u"CURRENT_TIMESTAMP"_s,
+        u"CURRENT_USER"_s, u"DEFAULT"_s,      u"DELETE"_s,       u"DESC"_s,
+        u"DISTINCT"_s,     u"DROP"_s,         u"ELSE"_s,         u"END"_s,
+        u"EXCEPT"_s,       u"EXISTS"_s,       u"FALSE"_s,        u"FETCH"_s,
+        u"FOR"_s,          u"FOREIGN"_s,      u"FROM"_s,         u"FULL"_s,
+        u"GRANT"_s,        u"GROUP"_s,        u"HAVING"_s,       u"IN"_s,
+        u"INNER"_s,        u"INSERT"_s,       u"INTERSECT"_s,    u"INTO"_s,
+        u"IS"_s,           u"JOIN"_s,         u"LEADING"_s,      u"LEFT"_s,
+        u"LIKE"_s,         u"LIMIT"_s,        u"NATURAL"_s,      u"NOT"_s,
+        u"NULL"_s,         u"OFFSET"_s,       u"ON"_s,           u"OR"_s,
+        u"ORDER"_s,        u"OUTER"_s,        u"PRIMARY"_s,      u"REFERENCES"_s,
+        u"RIGHT"_s,        u"SELECT"_s,       u"SET"_s,          u"TABLE"_s,
+        u"THEN"_s,         u"TO"_s,           u"TRUE"_s,         u"UNION"_s,
+        u"UNIQUE"_s,       u"UPDATE"_s,       u"USER"_s,         u"USING"_s,
+        u"VALUES"_s,       u"WHEN"_s,         u"WHERE"_s,        u"WITH"_s,
+    };
+    return reserved.contains(word.toString().toUpper());
+}
+
+bool SqlDialect::needsQuoting(QStringView name) const
+{
+    if (name.isEmpty())
+        return true;
+    const QChar first = name.front();
+    if (!first.isLetter() && first != u'_')
+        return true;
+    for (const QChar c : name) {
+        if (!c.isLetterOrNumber() && c != u'_' && c != u'$')
+            return true;
+    }
+    return isReservedWord(name);
+}
+
+QStringList SqlDialect::completionKeywords(QStringView where) const
+{
+    (void)where;
+    return {};
+}
+
 } // namespace owl

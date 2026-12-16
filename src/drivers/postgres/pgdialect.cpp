@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pgdialect.h"
 
+#include "owl/core/completion.h"
+
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -424,6 +426,38 @@ Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
     if (after.name != before.name)
         add(alter(QStringLiteral("RENAME TO %1").arg(quoteIdentifier(after.name))));
     return plan;
+}
+
+bool PgDialect::needsQuoting(QStringView name) const
+{
+    return SqlDialect::needsQuoting(name)
+        || std::ranges::any_of(name, [](QChar c) { return c.isUpper(); });
+}
+
+QStringList PgDialect::completionKeywords(QStringView where) const
+{
+    namespace c = completion;
+    if (where == c::Start)
+        return {u"SHOW"_s,
+                u"SET"_s,
+                u"VACUUM"_s,
+                u"ANALYZE"_s,
+                u"COPY"_s,
+                u"CREATE SCHEMA"_s,
+                u"CREATE MATERIALIZED VIEW"_s,
+                u"REFRESH MATERIALIZED VIEW"_s,
+                u"TRUNCATE"_s};
+    if (where == c::From)
+        return {u"FULL JOIN"_s, u"OFFSET"_s};
+    if (where == c::Condition)
+        return {u"ILIKE"_s, u"NOT ILIKE"_s, u"SIMILAR TO"_s, u"IS DISTINCT FROM"_s};
+    if (where == c::OrderBy)
+        return {u"NULLS FIRST"_s, u"NULLS LAST"_s, u"OFFSET"_s};
+    if (where == c::Set || where == c::Delete)
+        return {u"RETURNING"_s};
+    if (where == c::Values)
+        return {u"ON CONFLICT"_s, u"RETURNING"_s};
+    return {};
 }
 
 } // namespace owl::postgres
