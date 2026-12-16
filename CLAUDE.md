@@ -5,7 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 OwlSql is a desktop database client (PostgreSQL, MySQL / MariaDB, SQLite) in C++20 and Qt 6.12 / QML.
 Design lives in `docs/`: `architecture.md`, `roadmap.md` (milestones and checkboxes),
 `decisions.md` (every design decision, numbered), and `specs/` (driver API, data grid, SQL editor,
-design system, app store, SSH tunnels). Read the relevant spec before changing a feature.
+design system, app store, SSH tunnels, find in database). Read the relevant spec before changing a
+feature.
 
 ## Build, lint, test
 
