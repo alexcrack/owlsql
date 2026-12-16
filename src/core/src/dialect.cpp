@@ -845,6 +845,11 @@ bool SqlDialect::needsQuoting(QStringView name) const
     return isReservedWord(name);
 }
 
+QList<CompletionFunction> SqlDialect::completionFunctions() const
+{
+    return {};
+}
+
 QStringList SqlDialect::completionKeywords(QStringView where) const
 {
     (void)where;

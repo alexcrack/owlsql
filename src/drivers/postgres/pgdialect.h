@@ -22,6 +22,7 @@ public:
     // Unquoted names fold to lower case: upper case letters need quotes too.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;
+    QList<CompletionFunction> completionFunctions() const override;
 
 protected:
     bool

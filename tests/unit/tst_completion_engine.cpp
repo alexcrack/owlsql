@@ -19,11 +19,14 @@ Q_DECLARE_METATYPE(owl::CompletionResult::Context)
 namespace {
 
 // public: users, orders, active_users (a view); sales: invoices, "Customers". search_path: public.
+// Foreign keys: orders(user_id) → users(id); invoices(id, amount) → orders(id, total).
+// Functions: public.full_name(u users), sales.tax(amount numeric).
 class FakeSource : public owl::CompletionSource
 {
 public:
     bool loaded = true; // false: nothing is cached
     bool columnsLoaded = true;
+    bool functionsLoaded = true;
 
     std::optional<QStringList> schemas() const override
     {
@@ -57,7 +60,7 @@ public:
         if (!columnsLoaded)
             return std::nullopt;
         const auto c = [](const QString &name, const QString &type) {
-            return owl::CompletionColumn{.name = name, .type = type};
+            return owl::CompletionColumn{.name = name, .type = type, .comment = {}};
         };
         if (object.name == u"users")
             return QList{c(u"id"_s, u"integer"_s), c(u"name"_s, u"text"_s),
@@ -70,6 +73,44 @@ public:
         if (object.name == u"invoices")
             return QList{c(u"id"_s, u"integer"_s), c(u"amount"_s, u"numeric"_s)};
         return QList<owl::CompletionColumn>{};
+    }
+    std::optional<QList<owl::CompletionForeignKey>>
+    foreignKeys(const owl::CompletionObject &object) const override
+    {
+        if (!columnsLoaded)
+            return std::nullopt;
+        const auto target = [](const QString &schema, const QString &name) {
+            return owl::CompletionObject{.schema = schema, .name = name, .kind = owl::kind::Table};
+        };
+        if (object.name == u"orders")
+            return QList{owl::CompletionForeignKey{.name = u"orders_user_id_fkey"_s,
+                                                   .columns = {u"user_id"_s},
+                                                   .target = target(u"public"_s, u"users"_s),
+                                                   .targetColumns = {u"id"_s}}};
+        if (object.name == u"invoices")
+            return QList{owl::CompletionForeignKey{.name = u"invoices_order_fkey"_s,
+                                                   .columns = {u"id"_s, u"amount"_s},
+                                                   .target = target(u"public"_s, u"orders"_s),
+                                                   .targetColumns = {u"id"_s, u"total"_s}}};
+        return QList<owl::CompletionForeignKey>{};
+    }
+    std::optional<QList<owl::CompletionFunction>> functions(const QString &schema) const override
+    {
+        if (!functionsLoaded)
+            return std::nullopt;
+        const auto f = [](const QString &name, const QString &arguments, const QString &returns) {
+            return owl::CompletionFunction{.name = name,
+                                           .arguments = arguments,
+                                           .returns = returns,
+                                           .description = u"user function"_s,
+                                           .bare = false,
+                                           .argumentsKnown = true};
+        };
+        if (schema == u"public")
+            return QList{f(u"full_name"_s, u"u users"_s, u"text"_s)};
+        if (schema == u"sales")
+            return QList{f(u"tax"_s, u"amount numeric"_s, u"numeric"_s)};
+        return QList<owl::CompletionFunction>{};
     }
 };
 
@@ -112,10 +153,12 @@ class TestCompletionEngine : public QObject
                               .cursor = cursor,
                               .dialect = dialect ? dialect : &m_pg,
                               .source = &m_source,
-                              .keywordCase = keywordCase});
+                              .keywordCase = keywordCase,
+                              .recent = m_recent});
     }
 
     mutable QString m_text; // keeps the statement alive for the result's views
+    QStringList m_recent;
 
 private slots:
     void contexts_data()
@@ -310,6 +353,114 @@ private slots:
         QVERIFY(item(r, u"CASE"_s)); // keywords meanwhile
         m_source.columnsLoaded = true;
         QVERIFY(complete(u"SELECT | FROM users"_s).missing.isEmpty());
+
+        m_source.functionsLoaded = false;
+        r = complete(u"SELECT | FROM users"_s);
+        QCOMPARE(r.missing,
+                 (QList{CompletionNeed{
+                     .what = CompletionNeed::What::Functions, .schema = u"public"_s, .name = {}}}));
+        QVERIFY(item(r, u"LOWER"_s)); // built-in ones meanwhile
+        m_source.functionsLoaded = true;
+    }
+
+    // Built-in functions (the dialect's functions.json) and the default schemas' own, in the
+    // places an expression goes: below columns, above keywords.
+    void functions()
+    {
+        CompletionResult r = complete(u"SELECT | FROM users"_s);
+        const owl::CompletionItem *lower = item(r, u"LOWER"_s); // nothing typed: upper case
+        QVERIFY(lower);
+        QCOMPARE(lower->kind, owl::CompletionItem::Kind::Function);
+        QCOMPARE(lower->insertText, u"LOWER()"_s);
+        QCOMPARE(lower->cursor, 6); // between the parentheses
+        QCOMPARE(lower->signature, u"LOWER(text) → text"_s);
+        QVERIFY(!lower->description.isEmpty());
+        QCOMPARE(lower->detail, u"text"_s);
+        QVERIFY(item(r, u"name"_s)->score > lower->score);
+        QVERIFY(lower->score > item(r, u"CASE"_s)->score);
+        const owl::CompletionItem *own = item(r, u"full_name"_s);
+        QVERIFY(own);
+        QCOMPARE(own->insertText, u"full_name()"_s);
+        QCOMPARE(own->signature, u"full_name(u users) → text"_s);
+
+        r = complete(u"select cou|"_s);
+        QCOMPARE(r.items.value(0).label, u"count"_s);
+        // No arguments: the cursor after the parentheses; bare ones have none.
+        const CompletionResult nowResult = complete(u"select now|"_s);
+        const owl::CompletionItem *now = item(nowResult, u"now"_s);
+        QVERIFY(now);
+        QCOMPARE(now->insertText, u"now()"_s);
+        QCOMPARE(now->cursor, -1);
+        const CompletionResult todayResult = complete(u"select current_d|"_s);
+        const owl::CompletionItem *today = item(todayResult, u"current_date"_s);
+        QVERIFY(today);
+        QCOMPARE(today->insertText, u"current_date"_s);
+        QCOMPARE(today->signature, u"current_date → date"_s);
+        // "(" already typed: just the name.
+        const CompletionResult typedResult = complete(u"select low|(name) from users"_s);
+        const owl::CompletionItem *typed = item(typedResult, u"lower"_s);
+        QVERIFY(typed);
+        QCOMPARE(typed->insertText, u"lower"_s);
+        QCOMPARE(typed->cursor, -1);
+        // Another schema's after "schema.".
+        QVERIFY(item(complete(u"SELECT sales.| FROM users"_s), u"tax"_s));
+        // MySQL's own list.
+        QVERIFY(item(complete(u"select group_c|"_s, &m_mysql), u"group_concat"_s));
+
+        // Not where a name or a column to assign goes.
+        QVERIFY(!item(complete(u"SELECT * FROM |"_s), u"LOWER"_s));
+        QVERIFY(!item(complete(u"UPDATE users SET |"_s), u"LOWER"_s));
+        QVERIFY(item(complete(u"UPDATE users SET |"_s), u"email"_s));
+        QVERIFY(item(complete(u"UPDATE users SET name = |"_s), u"LOWER"_s));
+        QVERIFY(!item(complete(u"INSERT INTO users (|"_s), u"LOWER"_s));
+    }
+
+    // Right after JOIN … ON: conditions from foreign keys, either way round, then the columns.
+    void joinConditions()
+    {
+        CompletionResult r = complete(u"SELECT * FROM users u JOIN orders o ON |"_s);
+        QCOMPARE(r.context, Context::JoinCondition);
+        const owl::CompletionItem &first = r.items.value(0);
+        QCOMPARE(first.kind, owl::CompletionItem::Kind::Join);
+        QCOMPARE(first.label, u"o.user_id = u.id"_s);
+        QCOMPARE(first.signature, u"orders(user_id) → users(id)"_s);
+        QCOMPARE(first.description, u"Foreign key orders_user_id_fkey"_s);
+        QVERIFY(item(r, u"email"_s)); // columns too
+
+        QCOMPARE(complete(u"SELECT * FROM orders o JOIN users u ON |"_s).items.value(0).label,
+                 u"o.user_id = u.id"_s);
+        QCOMPARE(complete(u"SELECT * FROM users JOIN orders ON |"_s).items.value(0).label,
+                 u"orders.user_id = users.id"_s);
+        // Several columns, and the table joined before the last JOIN.
+        r = complete(u"SELECT * FROM users u JOIN public.orders o ON o.user_id = u.id "
+                     u"LEFT JOIN sales.invoices i ON |"_s);
+        QCOMPARE(r.items.value(0).label, u"i.id = o.id AND i.amount = o.total"_s);
+        QVERIFY(!item(r, u"o.user_id = u.id"_s)); // not a key of the joined table
+        // Typing filters them.
+        QCOMPARE(complete(u"SELECT * FROM users u JOIN orders o ON o.u|"_s).context,
+                 Context::QualifiedMember);
+        QCOMPARE(complete(u"SELECT * FROM users u JOIN orders o ON o.user_id = |"_s).context,
+                 Context::ColumnName);
+        // Not loaded yet: asked for.
+        m_source.columnsLoaded = false;
+        r = complete(u"SELECT * FROM users u JOIN orders o ON |"_s);
+        QVERIFY(r.missing.contains(CompletionNeed{
+            .what = CompletionNeed::What::Columns, .schema = u"public"_s, .name = u"orders"_s}));
+        m_source.columnsLoaded = true;
+    }
+
+    // Items accepted lately rank first among their equals.
+    void recentRanksHigher()
+    {
+        QCOMPARE(complete(u"SELECT | FROM users"_s).items.value(0).label, u"email"_s);
+        owl::CompletionItem name;
+        name.kind = owl::CompletionItem::Kind::Column;
+        name.label = u"name"_s;
+        m_recent = {owl::completionKey(name)};
+        QCOMPARE(complete(u"SELECT | FROM users"_s).items.value(0).label, u"name"_s);
+        // Not above a better match.
+        QCOMPARE(complete(u"SELECT em| FROM users"_s).items.value(0).label, u"email"_s);
+        m_recent.clear();
     }
 };
 

@@ -40,8 +40,8 @@ Popup {
     padding: Theme.space.xxs
     focus: false
     closePolicy: Popup.NoAutoClose
-    width: 380
-    implicitHeight: list.implicitHeight + topPadding + bottomPadding
+    width: 440
+    implicitHeight: content.implicitHeight + topPadding + bottomPadding
 
     Connections {
         target: root.completer
@@ -52,61 +52,127 @@ Popup {
         }
     }
 
-    contentItem: ListView {
-        id: list
+    FontMetrics {
+        id: codeMetrics
 
-        objectName: "completionList"
-        implicitHeight: Math.min(count, 10) * (Theme.size.row)
-        clip: true
-        model: root.completer
-        currentIndex: 0
-        boundsBehavior: Flickable.StopAtBounds
-        highlightMoveDuration: 0
-        ScrollBar.vertical: ScrollBar {}
+        font: Theme.font.code
+    }
 
-        delegate: ItemDelegate {
-            id: row
+    FontMetrics {
+        id: smallMetrics
 
-            required property int index
-            required property string label
-            required property string detail
-            required property string kind
-            required property string iconName
-            required property var matches
+        font: Theme.font.uiSmall
+    }
 
-            width: ListView.view.width
-            height: Theme.size.row
-            focusPolicy: Qt.NoFocus
-            highlighted: ListView.isCurrentItem
-            onClicked: root.chosen(row.index)
+    component CompletionRow: ItemDelegate {
+        id: row
 
-            contentItem: RowLayout {
-                spacing: Theme.space.s
+        required property int index
+        required property string label
+        required property string detail
+        required property string kind
+        required property string iconName
+        required property var matches
+        required property string signature
+        required property string description
 
-                OwlIcon {
-                    name: row.iconName
-                    size: Theme.size.iconSmall
-                    color: row.kind === "keyword" ? Theme.color.textMuted :
-                                                    Theme.color[Theme.objectColorKey(row.iconName)]
-                                                    ?? Theme.color.textSecondary
-                }
+        width: ListView.view.width
+        height: Theme.size.row
+        focusPolicy: Qt.NoFocus
+        highlighted: ListView.isCurrentItem
+        onClicked: root.chosen(row.index)
 
-                Label {
-                    Layout.fillWidth: true
-                    textFormat: Text.StyledText
-                    text: root.emphasized(row.label, row.matches)
-                    font: Theme.font.code
-                    elide: Text.ElideRight
-                }
+        contentItem: RowLayout {
+            spacing: Theme.space.s
 
-                Label {
-                    Layout.maximumWidth: row.width * 0.45
-                    visible: row.detail !== ""
-                    text: row.detail
-                    font: Theme.font.uiSmall
-                    color: Theme.color.textMuted
-                    elide: Text.ElideMiddle
-                }
+            OwlIcon {
+                name: row.iconName
+                size: Theme.size.iconSmall
+                color: row.kind === "keyword" ? Theme.color.textMuted :
+                                                Theme.color[Theme.objectColorKey(row.iconName)]
+                                                ?? Theme.color.textSecondary
+            }
+
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.StyledText
+                text: root.emphasized(row.label, row.matches)
+                font: Theme.font.code
+                elide: Text.ElideRight
+            }
+
+            Label {
+                Layout.maximumWidth: row.width * 0.45
+                visible: row.detail !== ""
+                text: row.detail
+                font: Theme.font.uiSmall
+                color: Theme.color.textMuted
+                elide: Text.ElideMiddle
+            }
+        }
+    }
+
+    contentItem: ColumnLayout {
+        id: content
+
+        spacing: 0
+
+        ListView {
+            id: list
+
+            objectName: "completionList"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(count, 10) * Theme.size.row
+            clip: true
+            model: root.completer
+            currentIndex: 0
+            boundsBehavior: Flickable.StopAtBounds
+            highlightMoveDuration: 0
+            ScrollBar.vertical: ScrollBar {}
+            delegate: CompletionRow {}
+        }
+
+        // The selected item's signature and description (a function's arguments, a column's
+        // table, the foreign key a JOIN condition comes from). Its height stays put while the
+        // selection moves, so the popup doesn't jump.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.space.xxs
+            implicitHeight: 1
+            visible: strip.visible
+            color: Theme.color.borderSubtle
+        }
+
+        ColumnLayout {
+            id: strip
+
+            readonly property CompletionRow current: list.currentItem as CompletionRow
+
+            objectName: "completionDetails"
+            Layout.fillWidth: true
+            Layout.margins: Theme.space.s
+            Layout.preferredHeight: codeMetrics.height + 2 * smallMetrics.height + spacing
+            visible: root.completer.hasDetails
+            spacing: Theme.space.xxs
+
+            Label {
+                objectName: "completionSignature"
+                Layout.fillWidth: true
+                text: strip.current?.signature ?? ""
+                font: Theme.font.code
+                elide: Text.ElideRight
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                text: strip.current?.description ?? ""
+                font: Theme.font.uiSmall
+                color: Theme.color.textSecondary
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignTop
             }
         }
     }

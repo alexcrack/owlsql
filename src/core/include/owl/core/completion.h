@@ -26,7 +26,16 @@ enum class KeywordCase : quint8 {
 
 struct CompletionItem
 {
-    enum class Kind : quint8 { Keyword, Schema, Table, View, MaterializedView, Column };
+    enum class Kind : quint8 {
+        Keyword,
+        Schema,
+        Table,
+        View,
+        MaterializedView,
+        Column,
+        Function,
+        Join, // a JOIN condition from a foreign key
+    };
 
     Kind kind = Kind::Keyword;
     QString label; // shown, and matched against what is typed
@@ -34,7 +43,29 @@ struct CompletionItem
     QString detail; // a column's type, an object's schema…
     int score = 0;
     QList<int> matches; // positions in `label` that match the typed text
+    // The popup's detail strip: "lower(text) → text", "orders.user_id → users.id"…
+    QString signature;
+    QString description;
+    qsizetype cursor = -1; // where the cursor goes in insertText ("lower(|)"); -1: after it
 };
+
+// The key recently accepted items are remembered by (CompletionRequest::recent).
+QString completionKey(const CompletionItem &item);
+
+// A function: a dialect's built-in, or one of the catalog's.
+struct CompletionFunction
+{
+    QString name;
+    QString arguments; // "text, n integer"
+    QString returns;
+    QString description;
+    bool bare = false; // written without parentheses: CURRENT_DATE
+    bool argumentsKnown = true; // false: the catalog doesn't say (MySQL)
+};
+
+// Built-in functions from a JSON file ({"functions": [{"name", "args", "returns", "description",
+// "bare"}]}), usually a driver's resource; empty if it can't be read.
+QList<CompletionFunction> loadCompletionFunctions(const QString &fileName);
 
 // A table, view or materialized view (kind::Table, kind::View, kind::MaterializedView).
 struct CompletionObject
@@ -50,6 +81,16 @@ struct CompletionColumn
 {
     QString name;
     QString type;
+    QString comment;
+};
+
+// A foreign key of a table: its columns reference `target`'s.
+struct CompletionForeignKey
+{
+    QString name;
+    QStringList columns;
+    CompletionObject target;
+    QStringList targetColumns;
 };
 
 // What completion reads: the catalog of the editor's database, as far as it is cached. Each call
@@ -67,15 +108,20 @@ public:
     virtual std::optional<QList<CompletionObject>> objects(const QString &schema) const = 0;
     virtual std::optional<QList<CompletionColumn>> columns(const CompletionObject &object) const
         = 0;
+    // Loaded with the columns (CompletionNeed::What::Columns). None by default.
+    virtual std::optional<QList<CompletionForeignKey>>
+    foreignKeys(const CompletionObject &object) const;
+    // The user functions of a schema. None by default.
+    virtual std::optional<QList<CompletionFunction>> functions(const QString &schema) const;
 };
 
 // Something the source didn't have: load it, then complete again.
 struct CompletionNeed
 {
-    enum class What : quint8 { Schemas, DefaultSchemas, Objects, Columns };
+    enum class What : quint8 { Schemas, DefaultSchemas, Objects, Columns, Functions };
 
     What what = What::Schemas;
-    QString schema; // Objects, Columns
+    QString schema; // Objects, Columns, Functions
     QString name; // Columns: the object
 
     bool operator==(const CompletionNeed &) const = default;
@@ -88,6 +134,7 @@ struct CompletionRequest
     const IDialect *dialect = nullptr;
     const CompletionSource *source = nullptr; // null: keywords only
     KeywordCase keywordCase = KeywordCase::AsTyped;
+    QStringList recent; // completionKey()s of items accepted lately, the latest first
 };
 
 struct CompletionResult
@@ -98,6 +145,7 @@ struct CompletionResult
         ObjectName, // FROM, JOIN, UPDATE, INTO…: schemas, tables, views
         QualifiedMember, // after "x.": columns of table / alias x, or objects of schema x
         ColumnName, // SELECT list, WHERE, ON, GROUP / ORDER BY, HAVING, SET…
+        JoinCondition, // right after JOIN t ON: conditions from foreign keys, then as ColumnName
     };
 
     Context context = Context::None;

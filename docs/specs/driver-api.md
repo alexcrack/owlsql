@@ -421,6 +421,11 @@ public:
 > PostgreSQL any upper case); `IDialect::completionKeywords(place)` adds the dialect's own
 > keywords to the generic list for a place in a statement (`completion::Start`, `From`,
 > `Condition`, `OrderBy`, `Set`, `Values`…).
+>
+> **`coreApiVersion` 18 (M3, decision 237):** `IDialect::completionFunctions()` lists the built-in
+> functions completion offers (`CompletionFunction{name, arguments, returns, description, bare}`),
+> read once from the driver's `functions.json` resource with `owl::loadCompletionFunctions()`.
+> PostgreSQL's function nodes gain a `returns` badge (`pg_get_function_result()`).
 
 ---
 

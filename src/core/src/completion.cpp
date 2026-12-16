@@ -6,7 +6,11 @@
 #include "owl/core/fuzzymatch.h"
 #include "owl/core/sqltokenizer.h"
 
+#include <QFile>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 
 #include <algorithm>
@@ -29,6 +33,13 @@ constexpr int ObjectBonus = 300;
 constexpr int SchemaBonus = 100;
 constexpr int KeywordBonus = 0;
 constexpr int OuterPenalty = 50; // per query level out from the cursor's
+constexpr int JoinBonus = 800; // a JOIN condition from a foreign key, right after ON
+constexpr int FunctionBonus = 200; // below columns, above keywords
+// Accepted lately: the latest gets RecentBonus, each older one RecentStep less, down to
+// RecentFloor.
+constexpr int RecentBonus = 250;
+constexpr int RecentStep = 10;
+constexpr int RecentFloor = 50;
 
 // The clause a token belongs to, as far as completion cares.
 enum class Clause : quint8 {
@@ -131,6 +142,7 @@ struct Frame
     Clause clause = Clause::None; // set by a clause keyword in this frame
     QList<TableRef> refs;
     QStringList ctes; // WITH names declared at this level
+    int joinRef = -1; // the reference of the last JOIN before the cursor, in refs
 };
 
 std::optional<Clause> clauseOf(QStringView word, QStringView previous)
@@ -294,11 +306,21 @@ private:
     void defaultObjects();
     void columnsInScope();
     bool qualifiedMembers();
+    void columnItems(const QString &table, const QList<CompletionColumn> &columns,
+                     const QString &qualifier, const QString &detailSuffix, int bonus);
+    void functions(); // built-in ones and the default schemas'
+    void functionsOf(const QString &schema);
+    void functionItem(const CompletionFunction &f, bool builtIn);
+    void joinConditions();
+    std::optional<QList<CompletionForeignKey>> foreignKeysOf(const CompletionObject &object);
+    void addJoin(const CompletionForeignKey &fk, const QString &from, const QString &fromTable,
+                 const QString &to, const QString &toTable);
     std::optional<CompletionObject> resolve(const TableRef &ref);
     std::optional<QList<CompletionColumn>> columnsOf(const CompletionObject &object);
     void need(CompletionNeed n);
     void add(Kind kind, const QString &label, const QString &insertText, const QString &detail,
              int bonus);
+    void addItem(CompletionItem item); // its score: the bonus
     QString quoted(const QString &name) const;
 
     const CompletionRequest &m_request;
@@ -307,6 +329,7 @@ private:
     QList<Tok> m_tokens; // significant ones
     bool m_quotedWord = false; // the cursor is inside "…
     qsizetype m_before = -1; // the last token before the word at the cursor
+    bool m_parenFollows = false; // "(" right after the word: a function's call is typed
     QStringList m_qualifier; // "a.b." before the word
     QList<Frame> m_frames;
     int m_cursorFrame = 0;
@@ -362,6 +385,12 @@ bool Completer::locateWord()
     }
     for (qsizetype i = 0; i < m_tokens.size() && m_tokens.at(i).end <= m_result.replaceStart; ++i)
         m_before = i;
+    for (const Tok &t : std::as_const(m_tokens)) {
+        if (t.start >= m_result.replaceEnd) {
+            m_parenFollows = t.type == SqlToken::Type::OpenParen;
+            break;
+        }
+    }
     // "schema.table." / "alias." right before the word.
     while (m_before >= 1 && m_tokens.at(m_before).isSymbol(u'.')
            && isName(m_tokens.at(m_before - 1)) && m_qualifier.size() < 3) {
@@ -442,8 +471,12 @@ void Completer::scan()
             cursorSeen = true;
         }
         if (t.type == SqlToken::Type::OpenParen) {
-            m_frames.append(Frame{
-                .parent = frame, .open = int(i), .clause = Clause::None, .refs = {}, .ctes = {}});
+            m_frames.append(Frame{.parent = frame,
+                                  .open = int(i),
+                                  .clause = Clause::None,
+                                  .refs = {},
+                                  .ctes = {},
+                                  .joinRef = -1});
             frame = int(m_frames.size()) - 1;
             continue;
         }
@@ -482,8 +515,11 @@ void Completer::scan()
             continue;
         }
         m_frames[frame].clause = *clause;
+        const qsizetype refsBefore = m_frames.at(frame).refs.size();
         if (references)
             parseReferences(i + 1, frame, *clause == Clause::From || *clause == Clause::Using);
+        if (*clause == Clause::Join && m_frames.at(frame).refs.size() > refsBefore)
+            m_frames[frame].joinRef = int(refsBefore);
     }
     if (!cursorSeen)
         m_cursorFrame = frame;
@@ -536,15 +572,26 @@ QString Completer::quoted(const QString &name) const
 void Completer::add(Kind kind, const QString &label, const QString &insertText,
                     const QString &detail, int bonus)
 {
-    const QString key = QString::number(int(kind)) + u'|' + label + u'|' + insertText;
+    addItem({.kind = kind,
+             .label = label,
+             .insertText = insertText,
+             .detail = detail,
+             .score = bonus,
+             .matches = {},
+             .signature = {},
+             .description = {},
+             .cursor = -1});
+}
+
+void Completer::addItem(CompletionItem item)
+{
+    const QString key
+        = QString::number(int(item.kind)) + u'|' + item.label + u'|' + item.insertText;
     if (m_seen.contains(key))
         return;
-    CompletionItem item{.kind = kind,
-                        .label = label,
-                        .insertText = insertText,
-                        .detail = detail,
-                        .score = bonus,
-                        .matches = {}};
+    const QString &label = item.label;
+    if (const qsizetype recent = m_request.recent.indexOf(completionKey(item)); recent >= 0)
+        item.score += std::max(RecentBonus - RecentStep * int(recent), RecentFloor);
     if (!m_result.typed.isEmpty()) {
         const std::optional<FuzzyMatch> match = fuzzyMatch(m_result.typed, label);
         if (!match)
@@ -646,8 +693,17 @@ void Completer::objectsOf(const QString &schema)
         need({.what = CompletionNeed::What::Objects, .schema = schema, .name = {}});
         return;
     }
-    for (const CompletionObject &o : *objects)
-        add(kindOf(o), o.name, quoted(o.name), o.schema, ObjectBonus);
+    for (const CompletionObject &o : *objects) {
+        addItem({.kind = kindOf(o),
+                 .label = o.name,
+                 .insertText = quoted(o.name),
+                 .detail = o.schema,
+                 .score = ObjectBonus,
+                 .matches = {},
+                 .signature = o.schema.isEmpty() ? o.name : o.schema + u'.' + o.name,
+                 .description = {},
+                 .cursor = -1});
+    }
 }
 
 void Completer::defaultObjects()
@@ -678,6 +734,7 @@ void Completer::columnsInScope()
     struct InScope
     {
         QString label; // alias, else the table's name
+        QString table;
         QList<CompletionColumn> columns;
         int bonus; // the cursor's own query first, then the ones around it
     };
@@ -693,6 +750,7 @@ void Completer::columnsInScope()
             if (const std::optional<CompletionObject> object = resolve(ref)) {
                 if (const auto columns = columnsOf(*object))
                     scope.append({.label = ref.alias.isEmpty() ? object->name : ref.alias,
+                                  .table = object->name,
                                   .columns = *columns,
                                   .bonus = ColumnBonus - OuterPenalty * level});
             }
@@ -708,14 +766,33 @@ void Completer::columnsInScope()
             ++counts[c.name.toLower()];
     }
     for (const InScope &s : std::as_const(scope)) {
-        for (const CompletionColumn &c : s.columns) {
-            const bool ambiguous = counts.value(c.name.toLower()) > 1;
-            const QString insert = ambiguous && !insertColumns
-                ? quoted(s.label) + u'.' + quoted(c.name)
-                : quoted(c.name);
-            const QString detail = scope.size() > 1 ? c.type + u" · "_s + s.label : c.type;
-            add(Kind::Column, c.name, insert, detail, s.bonus);
-        }
+        QList<CompletionColumn> plain;
+        QList<CompletionColumn> ambiguous;
+        for (const CompletionColumn &c : s.columns)
+            (counts.value(c.name.toLower()) > 1 && !insertColumns ? ambiguous : plain) << c;
+        const QString suffix = scope.size() > 1 ? u" · "_s + s.label : QString();
+        columnItems(s.table, plain, {}, suffix, s.bonus);
+        columnItems(s.table, ambiguous, s.label, suffix, s.bonus);
+    }
+}
+
+// Columns of `table`; `qualifier` (an alias) is written before each one when several tables have
+// it.
+void Completer::columnItems(const QString &table, const QList<CompletionColumn> &columns,
+                            const QString &qualifier, const QString &detailSuffix, int bonus)
+{
+    for (const CompletionColumn &c : columns) {
+        const QString insert
+            = qualifier.isEmpty() ? quoted(c.name) : quoted(qualifier) + u'.' + quoted(c.name);
+        addItem({.kind = Kind::Column,
+                 .label = c.name,
+                 .insertText = insert,
+                 .detail = c.type + detailSuffix,
+                 .score = bonus,
+                 .matches = {},
+                 .signature = table + u'.' + c.name + u"  "_s + c.type,
+                 .description = c.comment,
+                 .cursor = -1});
     }
 }
 
@@ -728,20 +805,16 @@ bool Completer::qualifiedMembers()
     if (m_qualifier.size() >= 2) {
         const TableRef ref{.parts = m_qualifier.mid(m_qualifier.size() - 2), .alias = {}};
         if (const auto object = resolve(ref)) {
-            if (const auto columns = columnsOf(*object)) {
-                for (const CompletionColumn &c : *columns)
-                    add(Kind::Column, c.name, quoted(c.name), c.type, ColumnBonus);
-            }
+            if (const auto columns = columnsOf(*object))
+                columnItems(object->name, *columns, {}, {}, ColumnBonus);
         }
         return true;
     }
     const QString &x = m_qualifier.constFirst();
     const auto columnsOfRef = [&](const TableRef &ref) {
         if (const auto object = resolve(ref)) {
-            if (const auto columns = columnsOf(*object)) {
-                for (const CompletionColumn &c : *columns)
-                    add(Kind::Column, c.name, quoted(c.name), c.type, ColumnBonus);
-            }
+            if (const auto columns = columnsOf(*object))
+                columnItems(object->name, *columns, {}, {}, ColumnBonus);
         }
     };
     for (const int f : visibleFrames()) {
@@ -769,11 +842,144 @@ bool Completer::qualifiedMembers()
     for (const QString &schema : *schemas) {
         if (schema.compare(x, Qt::CaseInsensitive) == 0) {
             objectsOf(schema);
+            functionsOf(schema);
             return true;
         }
     }
     columnsOfRef(TableRef{.parts = {x}, .alias = {}});
     return true;
+}
+
+void Completer::functionItem(const CompletionFunction &f, bool builtIn)
+{
+    const QString name
+        = builtIn ? applyCase(f.name, m_result.typed, m_request.keywordCase) : quoted(f.name);
+    QString insert = name;
+    qsizetype cursor = -1;
+    if (!f.bare && !m_parenFollows) {
+        insert += u"()"_s;
+        if (!f.argumentsKnown || !f.arguments.isEmpty())
+            cursor = name.size() + 1; // between the parentheses
+    }
+    QString signature = name;
+    if (!f.bare)
+        signature += u'(' + (f.argumentsKnown ? f.arguments : u"…"_s) + u')';
+    if (!f.returns.isEmpty())
+        signature += u" → "_s + f.returns;
+    addItem({.kind = Kind::Function,
+             .label = name,
+             .insertText = insert,
+             .detail = f.returns,
+             .score = FunctionBonus,
+             .matches = {},
+             .signature = signature,
+             .description = f.description,
+             .cursor = cursor});
+}
+
+void Completer::functionsOf(const QString &schema)
+{
+    const CompletionSource *source = m_request.source;
+    if (!source)
+        return;
+    const std::optional<QList<CompletionFunction>> list = source->functions(schema);
+    if (!list) {
+        need({.what = CompletionNeed::What::Functions, .schema = schema, .name = {}});
+        return;
+    }
+    for (const CompletionFunction &f : *list)
+        functionItem(f, false);
+}
+
+void Completer::functions()
+{
+    if (m_request.dialect) {
+        for (const CompletionFunction &f : m_request.dialect->completionFunctions())
+            functionItem(f, true);
+    }
+    const CompletionSource *source = m_request.source;
+    if (!source)
+        return;
+    if (const std::optional<QStringList> defaults = source->defaultSchemas()) {
+        for (const QString &schema : *defaults)
+            functionsOf(schema);
+    } else {
+        need({.what = CompletionNeed::What::DefaultSchemas, .schema = {}, .name = {}});
+    }
+}
+
+std::optional<QList<CompletionForeignKey>> Completer::foreignKeysOf(const CompletionObject &object)
+{
+    const CompletionSource *source = m_request.source;
+    if (!source)
+        return std::nullopt;
+    std::optional<QList<CompletionForeignKey>> keys = source->foreignKeys(object);
+    if (!keys)
+        need({.what = CompletionNeed::What::Columns, .schema = object.schema, .name = object.name});
+    return keys;
+}
+
+bool sameObject(const CompletionObject &target, const CompletionObject &object)
+{
+    return target.name.compare(object.name, Qt::CaseInsensitive) == 0
+        && (target.schema.isEmpty()
+            || target.schema.compare(object.schema, Qt::CaseInsensitive) == 0);
+}
+
+// "from.col = to.col [AND …]" for a foreign key of `fromTable` referencing `toTable`.
+void Completer::addJoin(const CompletionForeignKey &fk, const QString &from,
+                        const QString &fromTable, const QString &to, const QString &toTable)
+{
+    if (fk.columns.isEmpty() || fk.columns.size() != fk.targetColumns.size())
+        return;
+    QStringList pairs;
+    for (qsizetype i = 0; i < fk.columns.size(); ++i)
+        pairs << from + u'.' + quoted(fk.columns.at(i)) + u" = "_s + to + u'.'
+                + quoted(fk.targetColumns.at(i));
+    const QString condition = pairs.join(u" AND "_s);
+    addItem({.kind = Kind::Join,
+             .label = condition,
+             .insertText = condition,
+             .detail = fk.name,
+             .score = JoinBonus,
+             .matches = {},
+             .signature = fromTable + u'(' + fk.columns.join(u", "_s) + u") → "_s + toTable + u'('
+                 + fk.targetColumns.join(u", "_s) + u')',
+             .description = fk.name.isEmpty() ? QString() : u"Foreign key "_s + fk.name,
+             .cursor = -1});
+}
+
+// Right after "JOIN t [a] ON": t's foreign keys to the tables before it, and theirs to t.
+void Completer::joinConditions()
+{
+    const Frame &frame = m_frames.at(m_cursorFrame);
+    if (frame.joinRef < 0 || frame.joinRef >= frame.refs.size())
+        return;
+    const TableRef &joined = frame.refs.at(frame.joinRef);
+    const std::optional<CompletionObject> joinedObject = resolve(joined);
+    if (!joinedObject)
+        return;
+    const auto qualifier = [this](const TableRef &ref, const CompletionObject &object) {
+        return quoted(ref.alias.isEmpty() ? object.name : ref.alias);
+    };
+    const QString j = qualifier(joined, *joinedObject);
+    const std::optional<QList<CompletionForeignKey>> joinedKeys = foreignKeysOf(*joinedObject);
+    for (qsizetype i = 0; i < frame.joinRef; ++i) {
+        const TableRef &other = frame.refs.at(i);
+        const std::optional<CompletionObject> otherObject = resolve(other);
+        if (!otherObject)
+            continue;
+        const QString o = qualifier(other, *otherObject);
+        for (const CompletionForeignKey &fk : joinedKeys.value_or(QList<CompletionForeignKey>{})) {
+            if (sameObject(fk.target, *otherObject))
+                addJoin(fk, j, joinedObject->name, o, otherObject->name);
+        }
+        const std::optional<QList<CompletionForeignKey>> otherKeys = foreignKeysOf(*otherObject);
+        for (const CompletionForeignKey &fk : otherKeys.value_or(QList<CompletionForeignKey>{})) {
+            if (sameObject(fk.target, *joinedObject))
+                addJoin(fk, o, otherObject->name, j, joinedObject->name);
+        }
+    }
 }
 
 CompletionResult Completer::run()
@@ -855,11 +1061,19 @@ CompletionResult Completer::run()
             }
         } else {
             m_result.context = Context::ColumnName;
+            if (clause == Clause::On && previous->isWord("ON"_L1)) {
+                m_result.context = Context::JoinCondition;
+                joinConditions();
+            }
             columnsInScope();
-            if (clause != Clause::InsertColumns) {
+            // SET |, SET a = 1, |: the column assigned to.
+            const bool assigned
+                = clause == Clause::Set && (previous->isWord("SET"_L1) || previous->isSymbol(u','));
+            if (clause != Clause::InsertColumns && clause != Clause::Using && !assigned) {
                 keywords(c::Operand);
                 if (previous->isWord("SELECT"_L1))
                     keywordList({"DISTINCT"_L1});
+                functions();
             }
         }
     } else if (clause == Clause::Limit && endsOperand(*previous)) {
@@ -884,6 +1098,48 @@ CompletionResult Completer::run()
 }
 
 } // namespace
+
+QString completionKey(const CompletionItem &item)
+{
+    return QString::number(int(item.kind)) + u'|' + item.label.toLower();
+}
+
+std::optional<QList<CompletionForeignKey>>
+CompletionSource::foreignKeys(const CompletionObject &object) const
+{
+    (void)object;
+    return QList<CompletionForeignKey>{};
+}
+
+std::optional<QList<CompletionFunction>> CompletionSource::functions(const QString &schema) const
+{
+    (void)schema;
+    return QList<CompletionFunction>{};
+}
+
+QList<CompletionFunction> loadCompletionFunctions(const QString &fileName)
+{
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QJsonArray list
+        = QJsonDocument::fromJson(file.readAll()).object().value(u"functions").toArray();
+    QList<CompletionFunction> out;
+    out.reserve(list.size());
+    for (const auto &v : list) {
+        const QJsonObject o = v.toObject();
+        const QString name = o.value(u"name").toString();
+        if (name.isEmpty())
+            continue;
+        out.append({.name = name,
+                    .arguments = o.value(u"args").toString(),
+                    .returns = o.value(u"returns").toString(),
+                    .description = o.value(u"description").toString(),
+                    .bare = o.value(u"bare").toBool(),
+                    .argumentsKnown = true});
+    }
+    return out;
+}
 
 CompletionResult complete(const CompletionRequest &request)
 {

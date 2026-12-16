@@ -24,6 +24,9 @@ public:
     std::optional<QStringList> defaultSchemas() const override;
     std::optional<QList<CompletionObject>> objects(const QString &schema) const override;
     std::optional<QList<CompletionColumn>> columns(const CompletionObject &object) const override;
+    std::optional<QList<CompletionForeignKey>>
+    foreignKeys(const CompletionObject &object) const override;
+    std::optional<QList<CompletionFunction>> functions(const QString &schema) const override;
 
     void load(const QList<CompletionNeed> &needs);
     CatalogCache *cache() const { return m_cache; }
@@ -43,9 +46,15 @@ private:
     // The node whose children are a schema's groups; nullopt: not known yet; empty: no such schema.
     std::optional<ObjectPath> containerOf(const QString &schema) const;
     std::optional<QList<Located>> located(const QString &schema) const;
+    // The cached TableDef of an object; nullopt: not loaded yet; a default one: none to load.
+    std::optional<TableDef> tableOf(const CompletionObject &object) const;
+    // A schema's functions group; nullopt: not known yet; empty: it has none.
+    std::optional<ObjectPath> functionsGroup(const QString &schema) const;
     // Loads `path`'s children unless cached, loading or failed before. True when they're cached.
     bool ensureChildren(const ObjectPath &path);
     static QString key(CatalogCache::What what, const ObjectPath &path);
+    // Loads up to `schema`'s groups; true when they're cached.
+    bool loadContainer(const QString &schema);
     void loadObjects(const QString &schema);
 
     QPointer<CatalogCache> m_cache;

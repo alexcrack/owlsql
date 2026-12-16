@@ -26,6 +26,7 @@ public:
     // whole definition (collation, AUTO_INCREMENT, ON UPDATE and comment included).
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
+    QList<CompletionFunction> completionFunctions() const override;
 
 protected:
     QString insertDefaultsSql(const QString &qualifiedTable) const override;

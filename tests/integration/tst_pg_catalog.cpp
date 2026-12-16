@@ -263,6 +263,8 @@ private slots:
                  (QStringList{u"add(a integer, b integer)"_s, u"add(a numeric, b numeric)"_s,
                               u"touch()"_s}));
         QVERIFY(functions->at(0).ref.oid != functions->at(1).ref.oid); // overloads
+        QCOMPARE(functions->at(0).badges.value(u"returns"_s).toString(), u"integer"_s);
+        QCOMPARE(functions->at(2).badges.value(u"returns"_s).toString(), u"trigger"_s);
         QCOMPARE(names(*cat().children(groupPath(group::Procedures))), QStringList{u"noop"_s});
 
         const Result<QList<ObjectNode>> types = cat().children(groupPath(group::Types));

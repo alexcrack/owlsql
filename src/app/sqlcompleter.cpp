@@ -32,6 +32,10 @@ QString kindName(CompletionItem::Kind kind)
         return u"matview"_s;
     case CompletionItem::Kind::Column:
         return u"column"_s;
+    case CompletionItem::Kind::Function:
+        return u"function"_s;
+    case CompletionItem::Kind::Join:
+        return u"join"_s;
     }
     return {};
 }
@@ -51,6 +55,10 @@ QString iconOf(CompletionItem::Kind kind)
         return u"table-shortcut"_s;
     case CompletionItem::Kind::Column:
         return u"table-column"_s;
+    case CompletionItem::Kind::Function:
+        return u"math-function"_s;
+    case CompletionItem::Kind::Join:
+        return u"link"_s;
     }
     return {};
 }
@@ -61,6 +69,14 @@ bool isIdentifierChar(QChar c)
 }
 
 constexpr int maxItems = 200; // the popup scrolls; more than this is noise
+constexpr qsizetype maxRecent = 50;
+
+// Items accepted lately, per session (sql-editor.md §4.3): in memory, shared by its editors.
+QHash<QString, QStringList> &recentPicks()
+{
+    static QHash<QString, QStringList> picks;
+    return picks;
+}
 
 } // namespace
 
@@ -98,6 +114,10 @@ QVariant SqlCompleter::data(const QModelIndex &index, int role) const
         return kindName(item.kind);
     case IconRole:
         return iconOf(item.kind);
+    case SignatureRole:
+        return item.signature;
+    case DescriptionRole:
+        return item.description;
     case MatchesRole: {
         QVariantList out;
         for (const int p : item.matches)
@@ -115,7 +135,16 @@ QHash<int, QByteArray> SqlCompleter::roleNames() const
             {DetailRole, "detail"},
             {KindRole, "kind"},
             {IconRole, "iconName"},
-            {MatchesRole, "matches"}};
+            {MatchesRole, "matches"},
+            {SignatureRole, "signature"},
+            {DescriptionRole, "description"}};
+}
+
+bool SqlCompleter::hasDetails() const
+{
+    return std::ranges::any_of(m_items, [](const CompletionItem &i) {
+        return !i.signature.isEmpty() || !i.description.isEmpty();
+    });
 }
 
 void SqlCompleter::setSession(const QString &sessionId, const QString &database)
@@ -221,7 +250,8 @@ std::optional<CompletionResult> SqlCompleter::run(qsizetype *statementStart)
                                              .cursor = cursor - span.start,
                                              .dialect = m_editor->dialect(),
                                              .source = names,
-                                             .keywordCase = keywordCase()});
+                                             .keywordCase = keywordCase(),
+                                             .recent = recentPicks().value(m_sessionId)});
     if (m_catalogSource && names == m_catalogSource.get() && !result.missing.isEmpty())
         m_catalogSource->load(result.missing);
     return result;
@@ -316,7 +346,8 @@ void SqlCompleter::autoTrigger()
         return;
     using Context = CompletionResult::Context;
     const bool names = result->context == Context::ObjectName
-        || result->context == Context::QualifiedMember || result->context == Context::ColumnName;
+        || result->context == Context::QualifiedMember || result->context == Context::ColumnName
+        || result->context == Context::JoinCondition;
     if (!names || (result->items.isEmpty() && result->missing.isEmpty()))
         return;
     m_explicit = false;
@@ -372,8 +403,21 @@ int SqlCompleter::accept(int row)
     m_accepting = true;
     cursor.insertText(item.insertText);
     m_accepting = false;
+    remember(item);
     close();
+    if (item.cursor >= 0 && item.cursor <= item.insertText.size())
+        return int(cursor.position() - item.insertText.size() + item.cursor);
     return cursor.position();
+}
+
+void SqlCompleter::remember(const CompletionItem &item)
+{
+    QStringList &picks = recentPicks()[m_sessionId];
+    const QString key = completionKey(item);
+    picks.removeAll(key);
+    picks.prepend(key);
+    if (picks.size() > maxRecent)
+        picks.resize(maxRecent);
 }
 
 } // namespace owl::app

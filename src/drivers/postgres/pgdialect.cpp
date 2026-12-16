@@ -460,4 +460,11 @@ QStringList PgDialect::completionKeywords(QStringView where) const
     return {};
 }
 
+QList<CompletionFunction> PgDialect::completionFunctions() const
+{
+    static const QList<CompletionFunction> functions
+        = loadCompletionFunctions(u":/owlsql/drivers/postgres/functions.json"_s);
+    return functions;
+}
+
 } // namespace owl::postgres
