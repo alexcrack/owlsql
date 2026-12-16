@@ -149,7 +149,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] b. Objects (`@`, `ICatalog::search()`) and history (`#`) (#56).
 - [x] Session / workspace restore — query tabs since decision 187; unsaved text flushed on quit,
   per-tab view state, reconnect on show — decision 228 (#63).
-- [x] Restore the object tree's expanded nodes — decision 234.
+- [x] Restore the object tree's expanded nodes — decision 234 (#70).
 - [x] Settings dialog (moved from M0) — decision 223 (#58).
 - [x] SSH tunnels (specs/ssh-tunnels.md, decision 229):
   - [x] a. libssh; tunnel per session with agent / key-file login; PostgreSQL and MySQL through
