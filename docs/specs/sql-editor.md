@@ -6,7 +6,7 @@ Status: **draft**, decisions 091–098 (see `../decisions.md`).
 > statement tint and ▶ marker, run keys), `EditorController` (statement index, current statement,
 > what a run sends), `EditorHighlighter` (§2, incremental with per-block state), `QueryRunner`
 > (sequential runs on the tab's connection) and `QueryTab.qml`. Not yet: folding, bracket matching,
-> auto-close, find / replace, completion, formatting, diagnostics squiggles (§4–§7), the large-script
+> auto-close, find / replace, completion (planned: §4, decision 235), formatting, diagnostics squiggles (§4–§7), the large-script
 > banner and Run SQL file (§3.1).
 > **M1.12b (decisions 191–195):** a result tab per statement with rows plus Messages, server error
 > marks (§6), the placeholder prompt and safety guards before a run, Copy as… on query results.
@@ -122,36 +122,119 @@ decisions 193–194. Each statement with rows gets a result tab; Messages lists 
 
 ## 4. Completion
 
+Status: **planned**, decision 235 (after decisions 017, 093, 094); built in three slices (§4.8).
+
 ### 4.1 Triggers (decision 093)
 - Automatically after `.` and after 2 identifier characters in a context that expects an object
   or column (FROM, JOIN, INTO, UPDATE, SELECT list, WHERE, ON, ORDER/GROUP BY, SET).
-- Ctrl+Space anywhere. Enter/Tab accepts, Esc closes. Typing continues to filter.
+  `editor.autoComplete` (default `true`) turns the automatic popup off.
+- `editor.complete` (Ctrl+Space, a command like any other, so `keybindings.json` can rebind it)
+  anywhere, keyword contexts included.
+- Never inside strings, comments or quoted identifiers that are already closed.
+- Enter / Tab accept, Esc closes, ↑ ↓ PgUp PgDn move. Typing keeps filtering; moving the cursor
+  out of the word, or the editor losing focus, closes the popup.
 
 ### 4.2 Engine (OwlCore `CompletionEngine`, pure C++, unit-tested)
 
 ```
-input: statement text + cursor offset, IDialect, CatalogIndex snapshot
-  1. tokenize current statement (dialect tokenizer)
-  2. build scope: CTE names, FROM/JOIN table refs with aliases, subquery aliases (best effort)
-  3. detect context at cursor:
-       ObjectName      → schemas, tables, views, matviews, functions (set-returning)
-       QualifiedMember → after "x.": columns of alias/table x, or objects of schema x
-       ColumnName      → columns of in-scope tables (+ alias prefix), functions, keywords
-       JoinCondition   → after "JOIN t a ON": FK-derived conditions first (decision 094)
-       Keyword         → dialect keywords valid here
-  4. rank: exact prefix > word-boundary/fuzzy match; in-scope columns > global;
-     recently accepted items boosted
-output: items { label, insertText, kind, detail (type / signature / FK), score }
+input:  the cursor's statement (EditorController's statement index) + the cursor offset in it,
+        the dialect (lexer options, keywords, functions), a CompletionSource
+  1. tokenize the statement (dialect tokenizer); the word under the cursor is the replaced range
+  2. context: walk back from the cursor at the same parenthesis depth to the clause it is in
+  3. scope: table references of that query level, from the whole statement (the SELECT list comes
+     before FROM): FROM / JOIN / UPDATE / INSERT INTO / DELETE FROM items with their aliases,
+     CTE names, subquery aliases (best effort)
+  4. items for the context, from the source; rank them
+output: { replaceStart, replaceEnd, items: [{ label, insertText, kind, detail, score }],
+          missing: [what the source didn't have cached] }
 ```
 
-- **CatalogIndex**: in-memory name index per session/database, fed by the catalog cache.
-  Table names load with the tree; columns load lazily (async) the first time a table appears in
-  scope — the popup updates when they arrive.
-- **Functions**: built-in function list per dialect (shipped as data) + user functions from the
-  catalog; signature hint in the detail pane.
-- **JOIN conditions**: from FK metadata in both directions, e.g. `o.user_id = u.id`;
-  multi-column FKs produce `AND`-joined conditions.
-- Not in v1: snippet items in completion, `*` expansion.
+The engine only reads what the source has cached and lists the rest in `missing`; the app loads
+it and runs the engine again, so the popup fills in as columns arrive (no blocking, no threads in
+the engine). It tokenizes only the cursor's statement.
+
+| Context | Where | Offered |
+|---|---|---|
+| ObjectName | after FROM, JOIN, UPDATE, INTO, DELETE FROM, TABLE | schemas, tables, views, matviews |
+| QualifiedMember | after `x.` | columns of alias / table `x`, or objects of schema `x` |
+| ColumnName | SELECT list, WHERE, ON, GROUP / ORDER BY, HAVING, SET, RETURNING | in-scope columns (with the alias when several tables are in scope), functions, keywords |
+| JoinCondition | right after `JOIN t [a] ON` | conditions from foreign keys first, then as ColumnName |
+| Keyword | statement start, after a complete clause | the clauses that can follow (`FROM`, `WHERE`, `LEFT JOIN`, `GROUP BY`…) |
+
+**Keywords by clause**: a generic table in OwlCore of what may follow each clause (statement
+start → SELECT, INSERT INTO, UPDATE, DELETE FROM, WITH, CREATE, ALTER, DROP…; after FROM items →
+WHERE, JOIN forms, GROUP BY, ORDER BY…) plus each dialect's own (`RETURNING`, `ILIKE`, `LIMIT`,
+`ON CONFLICT`, `ON DUPLICATE KEY UPDATE`…). Not a grammar: a wrong guess offers a keyword too
+many, never blocks typing.
+
+### 4.3 Ranking
+- Prefix match (case ignored) > match at a word start (`_`, case change) > fuzzy match
+  (`fuzzyMatch()`, decision 220, moved from the app layer to OwlCore).
+- By context: in ColumnName, columns of in-scope tables > functions > keywords; in ObjectName,
+  tables of the default schemas > schemas.
+- Items accepted recently (per session, in memory) rank higher.
+- Ties sort by name, locale-independent.
+
+### 4.4 What gets inserted
+- Identifiers are quoted with `dialect.quoteIdentifier()` only when they need it (not a plain
+  identifier, a reserved word, upper case on PostgreSQL); a quote the user already typed is kept.
+- Keywords in the case of `editor.keywordCase`: `asTyped` (default: `sel` → `select`, `SEL` /
+  `Sel` → `SELECT`, upper case when nothing is typed), `upper`, `lower`. The formatter (§5) uses
+  the same setting.
+- Functions insert `name()` with the cursor between the parentheses.
+- A JOIN condition inserts the whole condition: `o.user_id = u.id`; multi-column foreign keys
+  join their pairs with `AND`.
+
+### 4.5 Where names come from (app layer)
+- `CompletionSource` in the app layer reads the tab database's `CatalogCache`
+  (`Session::catalogFor(database)`) — the session's metadata connection, so completion never
+  waits behind the tab's own query. It walks the catalog tree generically (database → schemas or
+  groups → tables, views, matviews; decision 163's shapes), never branching on the engine.
+- Table and view names: the children lists the tree also uses. Columns and foreign keys:
+  `TableDef`, loaded the first time a table appears in scope (`missing` → `loadTable()`).
+- Unqualified names resolve in the **default schemas**: PostgreSQL's `search_path`
+  (`ICatalog::defaultSchemas()`, new in coreApi 17: `current_schemas(false)` on the metadata
+  connection of that database), the current database on MySQL, `main` (and attached databases)
+  on SQLite. Other schemas are reached by typing `schema.`.
+- Keywords and built-in functions (name, signature, return type, one line of description) ship
+  as JSON in each driver plugin, read through `IDialect`; a curated set of the functions people
+  use (about 150 per engine), not the whole manual. User functions come from the catalog:
+  PostgreSQL's function nodes carry their argument list; MySQL's carry the name only, so v1 shows
+  no signature for them.
+- DDL clears the catalog cache (decision 162), so new objects show up without extra work.
+
+### 4.6 Popup
+`CompletionPopup` in `SqlEditor.qml`, at the cursor (above it when there is no room below):
+rows with a kind icon (table, view, column, function, keyword, schema, join), the label with the
+matched characters in bold and the type / return type on the right; under the list, a detail
+strip for the selected item (function signature and description, a column's table and type, the
+foreign key a join comes from). `bgSurface` like other popups; at most 10 rows visible. The popup
+model is a C++ list model behind `EditorController`.
+
+Target: popup in < 50 ms with columns cached (§9).
+
+### 4.7 Not in v1
+Snippet items in completion, `*` expansion, completion of a statement's parameters
+(`:name`), cross-database names on PostgreSQL.
+
+### 4.8 Slices
+- **a.** Engine and popup: contexts, scope with aliases, keywords by clause, schemas, tables,
+  views and columns; triggers, keys and `editor.complete`; quoting and `editor.keywordCase`;
+  `ICatalog::defaultSchemas()`.
+- **b.** Built-in and user functions with signatures, the detail strip; JOIN conditions from
+  foreign keys; recent picks rank higher.
+- **c.** Wider scope: CTE and subquery columns, `INSERT INTO t (…)` column lists, `UPDATE … SET`;
+  tables of other schemas (MySQL: other databases) through `ICatalog::search()`, inserted
+  qualified (`sales.orders`) and ranked below the default schemas.
+
+### 4.9 Tests
+- `tst_completion_engine` (OwlCore): table-driven over a fake source — every context, aliases and
+  CTEs, unfinished statements, quoting, keyword case, ranking, FK conditions, `missing`.
+- `tst_completion` (app): over a SQLite session — loading on demand, the popup model updating
+  when a table's columns arrive, DDL showing new tables.
+- Integration: PostgreSQL `search_path` (`defaultSchemas()`), MySQL current database.
+- `tst_ui_smoke`: the popup in light and dark (screenshots), accept with Enter / Tab, Esc,
+  Ctrl+Space; no QML warnings.
 
 ---
 
@@ -159,7 +242,7 @@ output: items { label, insertText, kind, detail (type / signature / FK), score }
 
 OwlCore `Formatter`, token-based (no full parser), deterministic, idempotent (decision 091).
 
-Options (`settings.json`): `format.keywordCase` (upper | lower | preserve), `format.indent` (2 | 4),
+Options (`settings.json`): `editor.keywordCase` (asTyped | upper | lower, shared with completion §4.4; asTyped keeps the case as written), `format.indent` (2 | 4),
 `format.commaStyle` (trailing | leading), `format.clauseNewline` (true),
 `format.maxColumnsPerLine` (1 = one column per line).
 
