@@ -19,6 +19,16 @@
 #include <optional>
 #include <vector>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
@@ -64,8 +74,8 @@ struct KeyDeleter
 };
 using KeyPtr = std::unique_ptr<ssh_key_struct, KeyDeleter>;
 
-// A session with host, port, user and timeout set; ~/.ssh/config is not read (that is
-// useSshConfig, a later slice).
+// A session with host, port, user and timeout set. libssh doesn't read ~/.ssh/config: OwlSql
+// resolves it before (resolveSshRoute(), ssh-tunnels.md §3.1).
 SessionPtr newSession(const QString &host, quint16 port, const QString &user,
                       std::chrono::seconds timeout)
 {
@@ -123,9 +133,34 @@ int noPassphrase(const char * /*prompt*/, char * /*buffer*/, size_t /*length*/, 
     return -1;
 }
 
-QString hostLabel(const SshOptions &ssh)
+// "bastion", "bastion:2222", "prod (10.0.0.4)" for an alias.
+QString hopLabel(const SshHop &hop)
 {
-    return ssh.port == 22 ? ssh.host : u"%1:%2"_s.arg(ssh.host).arg(ssh.port);
+    const QString address = hop.port == 22 ? hop.host : u"%1:%2"_s.arg(hop.host).arg(hop.port);
+    return hop.alias.isEmpty() || hop.alias == hop.host ? address
+                                                        : u"%1 (%2)"_s.arg(hop.alias, address);
+}
+
+// A blocking TCP connection to 127.0.0.1:port — the previous hop's tunnel — for libssh to run
+// the next hop's session over (SSH_OPTIONS_FD; libssh closes it). SSH_INVALID_SOCKET on failure.
+socket_t connectToLocalPort(quint16 port)
+{
+    const socket_t fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == SSH_INVALID_SOCKET)
+        return fd;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) != 0) {
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+        return SSH_INVALID_SOCKET;
+    }
+    return fd;
 }
 
 } // namespace
@@ -140,10 +175,13 @@ public:
         , m_config(config)
     { }
 
-    Result<quint16> start()
+    // Logs in to `hop`, directly or through the previous hop's tunnel at 127.0.0.1:via.
+    Result<quint16> start(const SshHop &hop, std::optional<quint16> via)
     {
         if (m_session)
             return m_server->serverPort();
+        m_hop = hop;
+        m_via = via;
         Result<void> r = connectAndLogIn();
         if (!r) {
             stop();
@@ -218,15 +256,23 @@ private:
 
     Result<void> connectAndLogIn()
     {
-        const SshOptions &ssh = m_config.ssh;
-        m_session = newSession(ssh.host, ssh.port, ssh.user, m_config.connectTimeout);
+        m_session = newSession(m_hop.host, m_hop.port, m_hop.user, m_config.connectTimeout);
         if (!m_session)
             return fail(sshError(DbError::Category::Other, QObject::tr("SSH: out of memory")));
         ssh_session s = m_session.get();
+        if (m_via) {
+            // The host and port stay the real ones: they are what known_hosts is checked for.
+            socket_t fd = connectToLocalPort(*m_via);
+            if (fd == SSH_INVALID_SOCKET)
+                return fail(sshError(DbError::Category::Connection,
+                                     QObject::tr("SSH: cannot reach %1 through the jump host")
+                                         .arg(hopLabel(m_hop))));
+            ssh_options_set(s, SSH_OPTIONS_FD, &fd);
+        }
         if (ssh_connect(s) != SSH_OK)
             return fail(sshError(
                 DbError::Category::Connection,
-                QObject::tr("SSH: cannot connect to %1: %2").arg(hostLabel(ssh), lastError(s))));
+                QObject::tr("SSH: cannot connect to %1: %2").arg(hopLabel(m_hop), lastError(s))));
         if (Result<void> r = checkHostKey(); !r)
             return r;
         return logIn();
@@ -247,7 +293,7 @@ private:
             ssh_options_set(s, SSH_OPTIONS_KNOWNHOSTS, QFile::encodeName(file).constData());
             state = ssh_session_is_known_server(s);
         }
-        const QString host = hostLabel(m_config.ssh);
+        const QString host = hopLabel(m_hop);
         switch (state) {
         case SSH_KNOWN_HOSTS_OK:
             return {};
@@ -260,7 +306,7 @@ private:
                                      .arg(host, QDir::toNativeSeparators(file))));
         case SSH_KNOWN_HOSTS_UNKNOWN:
         case SSH_KNOWN_HOSTS_NOT_FOUND: {
-            const Result<SshHostKey> key = hostKeyOf(s, m_config.ssh.host, m_config.ssh.port);
+            const Result<SshHostKey> key = hostKeyOf(s, m_hop.host, m_hop.port);
             if (key)
                 m_tunnel->setUnknownHostKey(*key); // for the dialog that asks to trust it
             return fail(sshError(
@@ -279,57 +325,70 @@ private:
     Result<void> logIn()
     {
         ssh_session s = m_session.get();
-        const SshOptions &ssh = m_config.ssh;
         char *name = nullptr;
         ssh_options_get(s, SSH_OPTIONS_USER, &name);
-        const QString who = u"%1@%2"_s.arg(QString::fromUtf8(name), ssh.host);
+        const QString who = u"%1@%2"_s.arg(QString::fromUtf8(name),
+                                           m_hop.alias.isEmpty() ? m_hop.host : m_hop.alias);
         ssh_string_free_char(name);
         const auto refused = [&](const QString &how) {
             return fail(
                 sshError(DbError::Category::Auth,
                          QObject::tr("SSH: authentication failed for %1 (%2)").arg(who, how)));
         };
-        int rc = SSH_AUTH_ERROR;
-        switch (ssh.auth) {
+        switch (m_config.ssh.auth) {
         case SshOptions::Auth::Agent:
-            rc = ssh_userauth_agent(s, nullptr);
-            if (rc != SSH_AUTH_SUCCESS)
+            if (ssh_userauth_agent(s, nullptr) == SSH_AUTH_SUCCESS)
+                return {};
+            // With ~/.ssh/config, its IdentityFile is tried after the agent's keys.
+            if (m_hop.keyFile.isEmpty())
                 return refused(QObject::tr("no key in the SSH agent was accepted"));
-            return {};
+            if (Result<bool> r = logInWithKey(m_hop.keyFile); !r || *r)
+                return r ? Result<void>{} : fail(r.error());
+            return refused(QObject::tr("neither the SSH agent's keys nor %1 were accepted")
+                               .arg(m_hop.keyFile));
         case SshOptions::Auth::Key: {
-            const QString path = expandHome(ssh.keyFile);
-            const QByteArray passphrase = m_config.keyPassphrase.toUtf8();
-            ssh_key raw = nullptr;
-            bool encrypted = false; // libssh asked for a passphrase we don't have
-            if (ssh_pki_import_privkey_file(QFile::encodeName(path).constData(),
-                                            passphrase.isEmpty() ? nullptr : passphrase.constData(),
-                                            &noPassphrase, &encrypted, &raw)
-                != SSH_OK) {
-                QString why = QObject::tr("not a private key");
-                if (!QFileInfo::exists(path))
-                    why = QObject::tr("the file does not exist");
-                else if (encrypted) {
-                    why = QObject::tr("it is protected by a passphrase");
-                    m_tunnel->setNeedsPassphrase(); // the session asks for it and tries again
-                } else if (!passphrase.isEmpty())
-                    why = QObject::tr("wrong passphrase, or not a private key");
-                return fail(sshError(DbError::Category::Auth,
-                                     QObject::tr("SSH: cannot read the key file %1: %2")
-                                         .arg(QDir::toNativeSeparators(path), why)));
-            }
-            const KeyPtr key(raw);
-            rc = ssh_userauth_publickey(s, nullptr, key.get());
-            if (rc != SSH_AUTH_SUCCESS)
+            const Result<bool> r = logInWithKey(m_hop.keyFile);
+            if (!r)
+                return fail(r.error());
+            if (!*r)
                 return refused(QObject::tr("the key was not accepted"));
             return {};
         }
         case SshOptions::Auth::Password:
-            rc = ssh_userauth_password(s, nullptr, m_config.password.toUtf8().constData());
-            if (rc != SSH_AUTH_SUCCESS)
+            if (ssh_userauth_password(s, nullptr, m_config.password.toUtf8().constData())
+                != SSH_AUTH_SUCCESS)
                 return refused(QObject::tr("wrong password"));
             return {};
         }
         return refused(QString());
+    }
+
+    // Offers the key in `file`: whether it was accepted, or why it couldn't be read.
+    Result<bool> logInWithKey(const QString &file)
+    {
+        const QString path = expandHome(file);
+        const QByteArray passphrase = m_config.keyPassphrase.toUtf8();
+        ssh_key raw = nullptr;
+        bool encrypted = false; // libssh asked for a passphrase we don't have
+        if (ssh_pki_import_privkey_file(QFile::encodeName(path).constData(),
+                                        passphrase.isEmpty() ? nullptr : passphrase.constData(),
+                                        &noPassphrase, &encrypted, &raw)
+            != SSH_OK) {
+            QString why = QObject::tr("not a private key");
+            if (!QFileInfo::exists(path)) {
+                why = QObject::tr("the file does not exist");
+            } else if (encrypted) {
+                why = QObject::tr("it is protected by a passphrase");
+                m_tunnel->setNeedsPassphrase(); // the session asks for it and tries again
+            } else if (!passphrase.isEmpty()) {
+                why = QObject::tr("wrong passphrase, or not a private key");
+            }
+            return fail(sshError(DbError::Category::Auth,
+                                 QObject::tr("SSH: cannot read the key file %1: %2")
+                                     .arg(QDir::toNativeSeparators(path), why)));
+        }
+        const KeyPtr key(raw);
+        return ssh_userauth_publickey(m_session.get(), nullptr, key.get()) == SSH_AUTH_SUCCESS;
     }
 
     void accept()
@@ -351,7 +410,7 @@ private:
                 m_tunnel->setForwardError(
                     sshError(DbError::Category::Connection,
                              QObject::tr("SSH: %1 cannot reach %2:%3: %4")
-                                 .arg(m_config.ssh.host, QString::fromUtf8(target))
+                                 .arg(hopLabel(m_hop), QString::fromUtf8(target))
                                  .arg(m_config.targetPort)
                                  .arg(lastError(m_session.get()))));
                 if (channel)
@@ -433,9 +492,9 @@ private:
     // The SSH session dropped: every forwarded connection sees a lost connection.
     void lost()
     {
-        m_tunnel->setForwardError(sshError(
-            DbError::Category::Lost,
-            QObject::tr("SSH: the connection to %1 was lost").arg(hostLabel(m_config.ssh))));
+        m_tunnel->setForwardError(
+            sshError(DbError::Category::Lost,
+                     QObject::tr("SSH: the connection to %1 was lost").arg(hopLabel(m_hop))));
         stop();
     }
 
@@ -482,6 +541,8 @@ private:
 
     SshTunnel *m_tunnel;
     const SshTunnelConfig &m_config;
+    SshHop m_hop;
+    std::optional<quint16> m_via;
     SessionPtr m_session;
     ssh_event m_event = nullptr;
     QTcpServer *m_server = nullptr;
@@ -502,8 +563,16 @@ SshTunnel::SshTunnel(SshTunnelConfig config)
     m_thread->start();
 }
 
+SshTunnel::SshTunnel(SshTunnelConfig config, QList<SshHop> hops)
+    : SshTunnel(std::move(config))
+{
+    m_hops = std::move(hops);
+}
+
 SshTunnel::~SshTunnel()
 {
+    // This hop first: its session runs over the previous hop's tunnel (m_previous, destroyed
+    // after this body).
     QMetaObject::invokeMethod(
         m_engine, [e = m_engine] { e->stop(); }, Qt::BlockingQueuedConnection);
     m_thread->quit();
@@ -514,12 +583,56 @@ SshTunnel::~SshTunnel()
 
 Result<quint16> SshTunnel::start()
 {
+    const QMutexLocker lock(&m_startMutex);
+    if (!m_hops) {
+        SshConfigFile config;
+        if (m_config.ssh.useSshConfig) {
+            const QString file = m_config.sshConfigFile.isEmpty()
+                ? QDir::home().filePath(u".ssh/config"_s)
+                : m_config.sshConfigFile;
+            config = SshConfigFile::load(file);
+        }
+        Result<QList<SshHop>> hops = resolveSshRoute(m_config.ssh, config);
+        if (!hops)
+            return fail(hops.error());
+        m_hops = std::move(*hops);
+    }
+    if (m_hops->size() > 1 && !previous()) {
+        // The hops before the last, forwarding to the last one's SSH port.
+        SshTunnelConfig inner = m_config;
+        inner.targetHost = m_hops->last().host;
+        inner.targetPort = m_hops->last().port;
+        std::unique_ptr<SshTunnel> created(new SshTunnel(inner, m_hops->first(m_hops->size() - 1)));
+        const QMutexLocker flags(&m_mutex);
+        m_previous = std::move(created);
+    }
+    std::optional<quint16> via;
+    if (SshTunnel *before = previous()) {
+        const Result<quint16> port = before->start();
+        if (!port)
+            return fail(port.error());
+        via = *port;
+    }
     std::optional<Result<quint16>> result;
+    const SshHop hop = m_hops->last();
     QMetaObject::invokeMethod(
-        m_engine, [&] { result = m_engine->start(); }, Qt::BlockingQueuedConnection);
+        m_engine, [&] { result = m_engine->start(hop, via); }, Qt::BlockingQueuedConnection);
     if (!result)
         return fail(sshError(DbError::Category::Other, QObject::tr("SSH: the tunnel stopped")));
+    if (!*result) {
+        // The jump host couldn't reach this hop: its words, not "connection closed".
+        if (SshTunnel *before = previous()) {
+            if (std::optional<DbError> why = before->forwardError())
+                return fail(*why);
+        }
+    }
     return *result;
+}
+
+QList<SshHop> SshTunnel::hops() const
+{
+    const QMutexLocker lock(&m_startMutex);
+    return m_hops.value_or(QList<SshHop>{}); // every hop: the inner tunnels have the first ones
 }
 
 int SshTunnel::forwardCount() const
@@ -530,7 +643,7 @@ int SshTunnel::forwardCount() const
     return n;
 }
 
-Result<ConnectionParams> SshTunnel::route(const ConnectionParams &params)
+void SshTunnel::resetFlags()
 {
     {
         const QMutexLocker lock(&m_mutex);
@@ -538,6 +651,25 @@ Result<ConnectionParams> SshTunnel::route(const ConnectionParams &params)
         m_unknownHostKey.reset();
         m_needsPassphrase = false;
     }
+    if (SshTunnel *before = previous())
+        before->resetFlags();
+}
+
+SshTunnel *SshTunnel::previous() const
+{
+    const QMutexLocker lock(&m_mutex);
+    return m_previous.get();
+}
+
+std::optional<DbError> SshTunnel::forwardError() const
+{
+    const QMutexLocker lock(&m_mutex);
+    return m_forwardError;
+}
+
+Result<ConnectionParams> SshTunnel::route(const ConnectionParams &params)
+{
+    resetFlags();
     const Result<quint16> port = start();
     if (!port)
         return fail(port.error());
@@ -562,8 +694,13 @@ void SshTunnel::setUnknownHostKey(const SshHostKey &key)
 
 std::optional<SshHostKey> SshTunnel::unknownHostKey() const
 {
-    const QMutexLocker lock(&m_mutex);
-    return m_unknownHostKey;
+    {
+        const QMutexLocker lock(&m_mutex);
+        if (m_unknownHostKey)
+            return m_unknownHostKey;
+    }
+    const SshTunnel *before = previous();
+    return before ? before->unknownHostKey() : std::nullopt;
 }
 
 void SshTunnel::setNeedsPassphrase()
@@ -574,8 +711,13 @@ void SshTunnel::setNeedsPassphrase()
 
 bool SshTunnel::needsPassphrase() const
 {
-    const QMutexLocker lock(&m_mutex);
-    return m_needsPassphrase;
+    {
+        const QMutexLocker lock(&m_mutex);
+        if (m_needsPassphrase)
+            return true;
+    }
+    const SshTunnel *before = previous();
+    return before && before->needsPassphrase();
 }
 
 void SshTunnel::setForwardError(const DbError &error)

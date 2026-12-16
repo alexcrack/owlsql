@@ -59,7 +59,12 @@ struct SshOptions
     QString user;
     Auth auth = Auth::Agent;
     QString keyFile; // Auth::Key; "~/" is the home folder
-    bool useSshConfig = false; // later: host aliases and ProxyJump from ~/.ssh/config
+    // Read ~/.ssh/config: host is then a Host alias, and HostName, Port, User, IdentityFile and
+    // ProxyJump there apply (ssh-tunnels.md §3.1).
+    bool useSshConfig = false;
+    // Jump hosts, as ssh's ProxyJump: "user@bastion:22,user@inner"; empty: none, or the
+    // configuration's.
+    QString proxyJump;
 
     bool operator==(const SshOptions &) const = default;
 

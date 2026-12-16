@@ -59,7 +59,7 @@ _Last reviewed: 2026-11-26, after M0. Sections marked **(planned)** do not exist
 ## Connections
 
 TCP, Unix sockets / named pipes, SSL/TLS (CA, client certs, verify modes), SSH tunnel (password,
-key, agent; jump hosts later — libssh, decision 229, specs/ssh-tunnels.md), connection URL parsing, `.pgpass` / `.my.cnf`.
+key, agent; `~/.ssh/config` and jump hosts — libssh, decisions 229–233, specs/ssh-tunnels.md), connection URL parsing, `.pgpass` / `.my.cnf`.
 
 ## Tooling
 

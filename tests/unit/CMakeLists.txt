@@ -10,6 +10,7 @@ owl_add_unit_test(tst_commands SOURCES tst_commands.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_palette SOURCES tst_palette.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_snippets SOURCES tst_snippets.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_importers SOURCES tst_importers.cpp LIBS owlsql_app)
+owl_add_unit_test(tst_ssh_config SOURCES tst_ssh_config.cpp LIBS owlsql_app)
 target_compile_definitions(tst_importers PRIVATE
     OWL_IMPORTER_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/importers")
 owl_add_unit_test(tst_appdata SOURCES tst_appdata.cpp LIBS owlsql_app Qt6::Sql)

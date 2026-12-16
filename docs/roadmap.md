@@ -151,13 +151,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   per-tab view state, reconnect on show — decision 228 (#63).
 - [ ] Restore the object tree's expanded nodes.
 - [x] Settings dialog (moved from M0) — decision 223 (#58).
-- [ ] SSH tunnels (specs/ssh-tunnels.md, decision 229):
+- [x] SSH tunnels (specs/ssh-tunnels.md, decision 229):
   - [x] a. libssh; tunnel per session with agent / key-file login; PostgreSQL and MySQL through
     it; the SSH tab; an OpenSSH test container in CI — decision 230 (#66).
   - [x] b. Password and key passphrase (keychain / ask); host key dialog and known_hosts —
     decision 231 (#67).
   - [x] c. Importers map the tools' tunnel settings — decision 232 (#68).
-  - [ ] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump).
+  - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
 - [ ] Find text across database.

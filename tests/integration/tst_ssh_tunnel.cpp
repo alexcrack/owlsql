@@ -108,6 +108,7 @@ class TestSshTunnel : public QObject
     QString m_user;
     QString m_password;
     QString m_dbHost;
+    quint16 m_innerPort = 2222;
     postgres::PgDriver m_pg;
     mysql::MySqlDriver m_mysql;
 
@@ -153,6 +154,23 @@ class TestSshTunnel : public QObject
         return !opened.isEmpty();
     }
 
+    // A tunnel through jump hosts, trusting each unknown host key as the dialog would (one
+    // per attempt); the route, or the last error.
+    static Result<ConnectionParams> routeTrusting(std::shared_ptr<SshTunnel> &tunnel,
+                                                  const SshTunnelConfig &config,
+                                                  const ConnectionParams &params)
+    {
+        for (int attempt = 0;; ++attempt) {
+            tunnel = std::make_shared<SshTunnel>(config);
+            Result<ConnectionParams> routed = tunnel->route(params);
+            const std::optional<SshHostKey> key = tunnel->unknownHostKey();
+            if (routed || !key || attempt == 3)
+                return routed;
+            if (!SshTunnel::trustHostKey(config.knownHostsFile, *key))
+                return routed;
+        }
+    }
+
     test::TestServer pgServer() { return test::testServer("OWL_TEST_PG_URL", u"postgres"_s); }
     test::TestServer mysqlServer() { return test::testServer("OWL_TEST_MYSQL_URL", u"mysql"_s); }
 
@@ -169,6 +187,7 @@ private slots:
         m_user = ssh.user;
         m_password = ssh.password;
         m_dbHost = ssh.dbHost;
+        m_innerPort = ssh.innerPort;
 
         // Trust the server as the host key dialog will (§4).
         const Result<SshHostKey> key
@@ -395,6 +414,116 @@ private slots:
                                              : failed.first().first().value<DbError>().message));
         QCOMPARE(asked.size(), 1);
         QVERIFY(QFile(knownHostsFile).size() > 0);
+    }
+
+    // Jump hosts (§3.2): through the SSH server to itself, as "localhost:2222" from inside its
+    // container — a second login over the first one's forwarded connection, with its own host
+    // key (under its real name, asked for once) and its own channel to the database.
+    void jumpHost()
+    {
+        const test::TestServer server = pgServer();
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        SshTunnelConfig c = configFor(server);
+        c.ssh.host = u"localhost"_s;
+        c.ssh.port = m_innerPort;
+        c.ssh.proxyJump = u"%1@%2:%3"_s.arg(m_user, m_host).arg(m_port);
+
+        // The inner server's key isn't known yet: asked for under its own name.
+        {
+            SshTunnel first(c);
+            const Result<ConnectionParams> routed = first.route(server.params);
+            QVERIFY(!routed);
+            const std::optional<SshHostKey> key = first.unknownHostKey();
+            QVERIFY2(key.has_value(), qPrintable(routed.error().message));
+            QCOMPARE(key.value_or(SshHostKey{}).host, u"localhost"_s);
+            QCOMPARE(key.value_or(SshHostKey{}).port, m_innerPort);
+            QVERIFY(SshTunnel::trustHostKey(c.knownHostsFile, key.value_or(SshHostKey{})));
+        }
+
+        auto tunnel = std::make_shared<SshTunnel>(c);
+        ConnectionWorker worker(&m_pg);
+        DbError error;
+        QVERIFY2(open(worker, server, tunnel, &error), qPrintable(error.toString()));
+        const Outcome one = run(&worker, u"select 40 + 2"_s);
+        QVERIFY2(!one.error, qPrintable(one.error ? one.error->toString() : QString()));
+        QCOMPARE(one.value.toInt(), 42);
+        const QList<SshHop> hops = tunnel->hops();
+        QCOMPARE(hops.size(), 2);
+        QCOMPARE(hops.at(0).host, m_host);
+        QCOMPARE(hops.at(1).host, u"localhost"_s);
+        QCOMPARE(tunnel->forwardCount(), 1);
+    }
+
+    // The same route from ~/.ssh/config: aliases, ProxyJump, and IdentityFile used after the
+    // (empty) agent.
+    void jumpHostFromSshConfig()
+    {
+        const test::TestServer server = pgServer();
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        const QString configFile = m_dir.filePath(u"ssh_config"_s);
+        QFile f(configFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        const QString key = fixtures + u"/id_ed25519"_s;
+        f.write(uR"(Host owl-gw
+    HostName %1
+    Port %2
+    User %3
+    IdentityFile "%4"
+Host owl-inner
+    HostName localhost
+    Port %5
+    User %3
+    IdentityFile "%4"
+    ProxyJump owl-gw
+)"_s.arg(m_host)
+                    .arg(m_port)
+                    .arg(m_user, key)
+                    .arg(m_innerPort)
+                    .toUtf8());
+        f.close();
+
+        const QByteArray agent = qgetenv("SSH_AUTH_SOCK");
+        qunsetenv("SSH_AUTH_SOCK"); // no agent: the keys from the configuration
+        const auto restore = qScopeGuard([&] {
+            if (!agent.isEmpty())
+                qputenv("SSH_AUTH_SOCK", agent);
+        });
+        SshTunnelConfig c = configFor(server);
+        c.ssh = SshOptions{};
+        c.ssh.host = u"owl-inner"_s;
+        c.ssh.useSshConfig = true;
+        c.ssh.auth = SshOptions::Auth::Agent;
+        c.sshConfigFile = configFile;
+        std::shared_ptr<SshTunnel> tunnel;
+        const Result<ConnectionParams> routed = routeTrusting(tunnel, c, server.params);
+        QVERIFY2(routed, qPrintable(routed ? QString() : routed.error().message));
+        QCOMPARE(tunnel->hops().size(), 2);
+        QCOMPARE(tunnel->hops().at(0).alias, u"owl-gw"_s);
+        ConnectionWorker worker(&m_pg);
+        DbError error;
+        QVERIFY2(open(worker, server, tunnel, &error), qPrintable(error.toString()));
+        QCOMPARE(run(&worker, u"select 1"_s).value.toInt(), 1);
+    }
+
+    // A hop that can't be reached is named, whether it's the jump host or the server behind it.
+    void jumpHostProblems()
+    {
+        SshTunnelConfig c = configFor(pgServer());
+        c.ssh.host = u"localhost"_s;
+        c.ssh.port = m_innerPort;
+        c.ssh.proxyJump = u"%1@127.0.0.1:1"_s.arg(m_user);
+        QVERIFY2(startError(c).contains(u"SSH: cannot connect to 127.0.0.1:1"_s),
+                 qPrintable(startError(c)));
+
+        c.ssh.proxyJump = u"%1@%2:%3"_s.arg(m_user, m_host).arg(m_port);
+        c.ssh.port = 1; // nothing listens there, inside the container
+        const QString behind = startError(c);
+        QVERIFY2(behind.contains(u"cannot reach localhost:1"_s), qPrintable(behind));
+
+        c.ssh.proxyJump = u"not a host"_s;
+        QVERIFY(startError(c).contains(u"Not a jump host"_s));
     }
 
     // The SSH server can't reach the database: said in SSH's words, not "connection closed".

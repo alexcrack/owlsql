@@ -72,6 +72,24 @@ Frame {
                                         "Asked on connect if the key has one"));
         passphrase.auth = "key";
         list.push(passphrase);
+        // Where the secret goes, next to it.
+        for (const auth of ["key", "password"]) {
+            const save = sshField("saveSecret", "bool", !Sessions.keychainAvailable ? qsTr(
+                                                                                          "No keychain available — it is asked on connect") :
+                                                                                      auth === "key"
+                                                                                      ? qsTr("Save the passphrase in the system keychain") :
+                                                                                        qsTr("Save the SSH password in the system keychain"),
+                                  false, "");
+            save.auth = auth;
+            list.push(save);
+        }
+        const jumps = sshField("proxyJump", "text", qsTr("Jump hosts"), false,
+                               "user@bastion.example.com:22");
+        jumps.help = qsTr("Optional: SSH servers to go through first, comma-separated, as ssh -J");
+        list.push(jumps);
+        list.push(sshField("useSshConfig", "bool", qsTr(
+                               "Use ~/.ssh/config: host aliases, jump hosts and keys from it"),
+                           false, ""));
         return list;
     }
 
@@ -80,7 +98,7 @@ Frame {
         const auth = draft.ssh?.auth ?? "agent";
         if (field.key === "keyFile")
             return auth === "key";
-        if (field.key === "secret")
+        if (field.key === "secret" || field.key === "saveSecret")
             return auth === field.auth;
         return true;
     }
@@ -587,9 +605,12 @@ Frame {
 
                                             field: modelData
                                             visible: root.isSshShown(modelData)
+                                            enabled: modelData.key !== "saveSecret"
+                                                     || Sessions.keychainAvailable
                                             Layout.fillWidth: true
-                                            Layout.columnSpan: ["file", "password"].includes(
-                                                modelData.type) ? 2 : 1
+                                            Layout.columnSpan: ["file", "password", "bool"].includes(
+                                                modelData.type) || modelData.key === "proxyJump"
+                                            ? 2 : 1
                                             value: sshPane.ssh[modelData.key]
                                             error: root.errors["ssh." + modelData.key] ?? ""
                                             passwordNote: sshPane.ssh.hasStoredSecret ? qsTr(
@@ -602,19 +623,6 @@ Frame {
                                             }
                                         }
                                     }
-                                }
-
-                                CheckBox {
-                                    objectName: "sshSaveSecret"
-                                    visible: (sshPane.ssh.auth ?? "agent") !== "agent"
-                                    enabled: sshPane.on && Sessions.keychainAvailable
-                                    text: !Sessions.keychainAvailable ? qsTr(
-                                                                            "No keychain available — it is asked on connect") :
-                                                                        sshPane.ssh.auth === "key"
-                                                                        ? qsTr("Save the passphrase in the system keychain") :
-                                                                          qsTr("Save the SSH password in the system keychain")
-                                    checked: sshPane.ssh.saveSecret ?? false
-                                    onToggled: root.setSsh("saveSecret", checked)
                                 }
                             }
 

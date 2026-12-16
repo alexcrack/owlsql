@@ -194,8 +194,8 @@ QVariantList SessionManager::form(const QString &driverId) const
 namespace {
 
 // The draft's "ssh" map (the session editor's SSH tab): enabled, host, port, user, auth, keyFile,
-// and the login's secret (the password or the key's passphrase): `secret` as typed (never
-// filled in), `saveSecret` (keychain, else asked), `hasStoredSecret`.
+// useSshConfig, proxyJump, and the login's secret (the password or the key's passphrase): `secret`
+// as typed (never filled in), `saveSecret` (keychain, else asked), `hasStoredSecret`.
 QVariantMap sshDraft(const SessionInfo &info, bool keychain)
 {
     const SshOptions o = info.ssh.value_or(SshOptions{});
@@ -207,6 +207,8 @@ QVariantMap sshDraft(const SessionInfo &info, bool keychain)
             {QStringLiteral("user"), o.user},
             {QStringLiteral("auth"), sshAuthName(o.auth)},
             {QStringLiteral("keyFile"), o.keyFile},
+            {QStringLiteral("useSshConfig"), o.useSshConfig},
+            {QStringLiteral("proxyJump"), o.proxyJump},
             {QStringLiteral("secret"), QString()},
             {QStringLiteral("saveSecret"), mode != SecretMode::Ask && keychain},
             {QStringLiteral("hasStoredSecret"), mode == SecretMode::Keychain}};
@@ -252,6 +254,8 @@ std::optional<SshOptions> sshFromDraft(const QVariantMap &draft)
     o.user = draft.value(QStringLiteral("user")).toString().trimmed();
     o.auth = sshAuthFromName(draft.value(QStringLiteral("auth")).toString());
     o.keyFile = draft.value(QStringLiteral("keyFile")).toString().trimmed();
+    o.useSshConfig = draft.value(QStringLiteral("useSshConfig")).toBool();
+    o.proxyJump = draft.value(QStringLiteral("proxyJump")).toString().trimmed();
     return o;
 }
 
@@ -393,6 +397,8 @@ QVariantMap SessionManager::validate(const QVariantMap &draft) const
             = draft.value(QStringLiteral("ssh")).toMap().value(QStringLiteral("port"), 22).toInt();
         if (port < 1 || port > 65535)
             errors.insert(QStringLiteral("ssh.port"), tr("Between 1 and 65535"));
+        if (const Result<QList<SshDestination>> jumps = parseProxyJump(ssh->proxyJump); !jumps)
+            errors.insert(QStringLiteral("ssh.proxyJump"), jumps.error().message);
     }
     return errors;
 }
