@@ -472,6 +472,71 @@ private slots:
         change.after.columns[1].type = u"BLOB"_s;
         QVERIFY(!dialect.tableChanges(change));
     }
+
+    // Find in database (decision 239): searchable columns per database, binary left out, and
+    // the dialect's conditions run against rows (wildcards, case, characters beyond ASCII).
+    void searchableColumns()
+    {
+        exec(u"ATTACH ':memory:' AS findme"_s);
+        exec(u"CREATE TABLE findme.notes (id INTEGER PRIMARY KEY, body TEXT, data BLOB, raw, "
+             u"meta JSON)"_s);
+        exec(u"CREATE TABLE findme.blobs (b BLOB)"_s);
+        exec(u"CREATE VIEW findme.bodies AS SELECT body FROM notes"_s);
+        exec(u"INSERT INTO findme.notes (body, raw) VALUES ('Alice@Example.com', 42), "
+             u"('50%_off! deal', 'x'), ('\u00c9COLE', NULL)"_s);
+
+        ICatalog &c = m_conn->catalog();
+        const ObjectPath findme = ObjectPath{}.child(ref(kind::Database, u"findme"_s));
+        const Result<QList<SearchTable>> tables = c.searchableColumns(findme);
+        QVERIFY2(tables, qPrintable(tables ? QString() : tables.error().toString()));
+        QStringList seen;
+        for (const SearchTable &t : *tables) {
+            QStringList columns;
+            for (const SearchColumn &col : t.columns)
+                columns << col.name + (col.textLike ? u"*"_s : QString());
+            seen << t.path.last().name + u'(' + columns.join(u',') + u')';
+        }
+        // Text, JSON and untyped columns are searched by default (*); BLOBs never.
+        QCOMPARE(seen,
+                 (QStringList{u"blobs()"_s, u"bodies(body*)"_s, u"notes(id,body*,raw*,meta*)"_s}));
+        QCOMPARE(tables->at(2).path,
+                 findme.child(ref(kind::Group, group::Tables)).child(ref(kind::Table, u"notes"_s)));
+        QCOMPARE(tables->at(1).kind, QString(kind::View));
+
+        // The root lists every attached database's tables.
+        const Result<QList<SearchTable>> all = c.searchableColumns(ObjectPath{});
+        QVERIFY(all);
+        QStringList databases;
+        for (const SearchTable &t : *all)
+            databases << t.path.find(kind::Database);
+        databases.removeDuplicates();
+        QCOMPARE(databases, (QStringList{u"findme"_s, u"main"_s, u"other"_s}));
+
+        const sqlite::SqliteDialect dialect;
+        const auto count = [&](const QString &column, ValueKind kind, const QString &text,
+                               TextMatch match, bool matchCase) {
+            return value(u"SELECT count(*) FROM findme.notes WHERE "_s
+                         + dialect.findTextCondition(column, kind, text, match, matchCase));
+        };
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"alice@example"_s, TextMatch::Contains, false),
+                 u"1"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"alice"_s, TextMatch::Contains, true), u"0"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"Alice"_s, TextMatch::Contains, true), u"1"_s);
+        // '%' and '_' match only themselves.
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"_"_s, TextMatch::Contains, false), u"1"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"50%_o"_s, TextMatch::StartsWith, false),
+                 u"1"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"0%"_s, TextMatch::StartsWith, false), u"0"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"ALICE@EXAMPLE.COM"_s, TextMatch::Exact, false),
+                 u"1"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"ALICE@EXAMPLE.COM"_s, TextMatch::Exact, true),
+                 u"0"_s);
+        QCOMPARE(count(u"body"_s, ValueKind::Text, u"\u00c9C"_s, TextMatch::StartsWith, true),
+                 u"1"_s);
+        QCOMPARE(count(u"raw"_s, ValueKind::Unknown, u"4"_s, TextMatch::Contains, false), u"1"_s);
+        QCOMPARE(count(u"raw"_s, ValueKind::Unknown, u"42"_s, TextMatch::Exact, true), u"1"_s);
+        exec(u"DETACH findme"_s);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestSqliteCatalog)

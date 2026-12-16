@@ -27,6 +27,10 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
+    // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)
+    // or not (utf8mb4_bin), so any column type and character set compares the same way.
+    QString findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                              TextMatch match, bool matchCase) const override;
 
 protected:
     QString insertDefaultsSql(const QString &qualifiedTable) const override;

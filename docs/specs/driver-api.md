@@ -426,6 +426,13 @@ public:
 > functions completion offers (`CompletionFunction{name, arguments, returns, description, bare}`),
 > read once from the driver's `functions.json` resource with `owl::loadCompletionFunctions()`.
 > PostgreSQL's function nodes gain a `returns` badge (`pg_get_function_result()`).
+>
+> **`coreApiVersion` 19 (M3, decision 240):** Find in database (specs/find-in-database.md).
+> `ICatalog::searchableColumns(container)` lists tables, views and materialized views with their
+> searchable columns (`SearchTable`, `SearchColumn{name, type, kind, textLike}`; binary left out)
+> in one catalog query per engine, a `children()` / `table()` walk by default.
+> `IDialect::findTextCondition(column, kind, text, TextMatch, matchCase)` renders one column's
+> match as SQL with literals.
 
 ---
 

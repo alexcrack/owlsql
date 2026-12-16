@@ -63,6 +63,52 @@ class TestSqliteDialect : public QObject
     }
 
 private slots:
+    // Find in database (decision 239): one column's condition, values as literals.
+    void findTextCondition_data()
+    {
+        QTest::addColumn<QString>("column");
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("match");
+        QTest::addColumn<bool>("matchCase");
+        QTest::addColumn<QString>("expected");
+        const auto row
+            = [](const char *name, const QString &column, owl::ValueKind kind, const QString &text,
+                 owl::TextMatch match, bool matchCase, const QString &expected) {
+                  QTest::newRow(name)
+                      << column << int(kind) << text << int(match) << matchCase << expected;
+              };
+        using owl::TextMatch;
+        using owl::ValueKind;
+        row("contains, wildcards escaped", u"note"_s, ValueKind::Text, u"50%_off!"_s,
+            TextMatch::Contains, false, u"\"note\" LIKE '%50!%!_off!!%' ESCAPE '!'"_s);
+        row("contains, case", u"note"_s, ValueKind::Text, u"50%"_s, TextMatch::Contains, true,
+            u"instr(\"note\", '50%') > 0"_s);
+        row("starts with", u"note"_s, ValueKind::Unknown, u"a_"_s, TextMatch::StartsWith, false,
+            u"\"note\" LIKE 'a!_%' ESCAPE '!'"_s);
+        row("starts with, case, code points", u"note"_s, ValueKind::Text, u"\U0001F600é"_s,
+            TextMatch::StartsWith, true, u"substr(\"note\", 1, 2) = '\U0001F600é'"_s);
+        row("exact", u"note"_s, ValueKind::Text, u"A"_s, TextMatch::Exact, false,
+            u"lower(\"note\") = lower('A')"_s);
+        row("exact, case", u"note"_s, ValueKind::Text, u"A"_s, TextMatch::Exact, true,
+            u"\"note\" = 'A'"_s);
+        row("exact, case, not text", u"n"_s, ValueKind::Int, u"42"_s, TextMatch::Exact, true,
+            u"CAST(\"n\" AS TEXT) = '42'"_s);
+    }
+
+    void findTextCondition()
+    {
+        QFETCH(QString, column);
+        QFETCH(int, kind);
+        QFETCH(QString, text);
+        QFETCH(int, match);
+        QFETCH(bool, matchCase);
+        QFETCH(QString, expected);
+        QCOMPARE(m_dialect.findTextCondition(column, static_cast<owl::ValueKind>(kind), text,
+                                             static_cast<owl::TextMatch>(match), matchCase),
+                 expected);
+    }
+
     // Table browsing (specs/data-grid.md §2): the object as this engine's connection names it.
     void browseQueries()
     {

@@ -856,4 +856,33 @@ QStringList SqlDialect::completionKeywords(QStringView where) const
     return {};
 }
 
+QString escapeLike(QStringView text, QChar escape)
+{
+    QString out;
+    out.reserve(text.size());
+    for (const QChar c : text) {
+        if (c == escape || c == u'%' || c == u'_')
+            out += escape;
+        out += c;
+    }
+    return out;
+}
+
+QString SqlDialect::findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                                      TextMatch match, bool matchCase) const
+{
+    (void)kind;
+    const QString c = quoteIdentifier(column);
+    if (match == TextMatch::Exact) {
+        return matchCase
+            ? QStringLiteral("%1 = %2").arg(c, quoteLiteral(Value::text(text)))
+            : QStringLiteral("LOWER(%1) = LOWER(%2)").arg(c, quoteLiteral(Value::text(text)));
+    }
+    const QString pattern = (match == TextMatch::Contains ? QStringLiteral("%") : QString())
+        + escapeLike(text) + QStringLiteral("%");
+    const QString literal = quoteLiteral(Value::text(pattern));
+    return matchCase ? QStringLiteral("%1 LIKE %2 ESCAPE '!'").arg(c, literal)
+                     : QStringLiteral("LOWER(%1) LIKE LOWER(%2) ESCAPE '!'").arg(c, literal);
+}
+
 } // namespace owl

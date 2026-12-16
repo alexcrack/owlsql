@@ -229,6 +229,48 @@ private slots:
         QCOMPARE(m_dialect.quoteLiteral(owl::Value::text(u"it's"_s)), u"'it''s'"_s);
     }
 
+    // Find in database (decision 239): one column's condition, values as literals.
+    void findTextCondition_data()
+    {
+        QTest::addColumn<QString>("column");
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("match");
+        QTest::addColumn<bool>("matchCase");
+        QTest::addColumn<QString>("expected");
+        const auto row
+            = [](const char *name, const QString &column, owl::ValueKind kind, const QString &text,
+                 owl::TextMatch match, bool matchCase, const QString &expected) {
+                  QTest::newRow(name)
+                      << column << int(kind) << text << int(match) << matchCase << expected;
+              };
+        using owl::TextMatch;
+        using owl::ValueKind;
+        row("contains, wildcards escaped", u"note"_s, ValueKind::Text, u"50%_off!"_s,
+            TextMatch::Contains, false, u"\"note\" ILIKE '%50!%!_off!!%' ESCAPE '!'"_s);
+        row("contains, case, cast", u"qty"_s, ValueKind::Int, u"12"_s, TextMatch::Contains, true,
+            u"\"qty\"::text LIKE '%12%' ESCAPE '!'"_s);
+        row("starts with, quote", u"Note"_s, ValueKind::Text, u"it's"_s, TextMatch::StartsWith,
+            false, u"\"Note\" ILIKE 'it''s%' ESCAPE '!'"_s);
+        row("exact, json", u"doc"_s, ValueKind::Json, u"A"_s, TextMatch::Exact, false,
+            u"lower(\"doc\"::text) = lower('A')"_s);
+        row("exact, case, not escaped", u"note"_s, ValueKind::Text, u"a%"_s, TextMatch::Exact, true,
+            u"\"note\" = 'a%'"_s);
+    }
+
+    void findTextCondition()
+    {
+        QFETCH(QString, column);
+        QFETCH(int, kind);
+        QFETCH(QString, text);
+        QFETCH(int, match);
+        QFETCH(bool, matchCase);
+        QFETCH(QString, expected);
+        QCOMPARE(m_dialect.findTextCondition(column, static_cast<owl::ValueKind>(kind), text,
+                                             static_cast<owl::TextMatch>(match), matchCase),
+                 expected);
+    }
+
     // Structure editing (decision 212): one transaction; drops, renames, column changes, adds,
     // comments, then the table's own rename.
     void tableChanges()

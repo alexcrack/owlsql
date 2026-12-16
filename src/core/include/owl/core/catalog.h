@@ -220,6 +220,30 @@ struct FoundObject
     bool operator==(const FoundObject &) const = default;
 };
 
+// A column Find in database can search (decision 239). Binary columns are never listed.
+struct SearchColumn
+{
+    QString name;
+    QString type; // as the engine formats it
+    ValueKind kind = ValueKind::Unknown;
+    // Searched by default: text, enum, JSON, UUID (and SQLite columns without a type); others
+    // (numbers, dates…) only when asked, compared as text.
+    bool textLike = false;
+
+    bool operator==(const SearchColumn &) const = default;
+};
+
+// A table, view or materialized view with its searchable columns, in their table order (none:
+// nothing to search, e.g. only binary columns).
+struct SearchTable
+{
+    ObjectPath path; // as children() hands it out: the object opens like its tree node
+    QString kind; // kind::Table, kind::View, kind::MaterializedView
+    QList<SearchColumn> columns;
+
+    bool operator==(const SearchTable &) const = default;
+};
+
 // Introspection of one connection. Blocking, used on that connection's worker thread only,
 // like IConnection (CatalogCache runs it there). Paths come from children() — callers do not
 // build them by hand, except the root.
@@ -268,6 +292,13 @@ public:
         (void)path;
         return QStringList{};
     }
+    // The tables, views and materialized views below `container` with their searchable
+    // columns, ordered by name, outside system schemas / databases (Find in database, decision
+    // 239): a schema or database path — PostgreSQL a schema, or the connection's database for
+    // all its schemas; MySQL a database, or the root for all; SQLite a database, or the root for
+    // all attached. Engines answer in one catalog query where they can; by default children()
+    // and table() for each object.
+    virtual Result<QList<SearchTable>> searchableColumns(const ObjectPath &container);
     // View and routine APIs join with the editors (M4).
 };
 

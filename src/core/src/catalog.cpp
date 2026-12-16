@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "owl/core/catalog.h"
 
+#include "owl/core/catalogsupport.h"
+
 #include <QHash>
 #include <QHashFunctions>
 
@@ -177,6 +179,65 @@ ObjectNode groupNode(QLatin1StringView group, bool hasChildren)
     n.icon = iconFor(kind::Group, group);
     n.hasChildren = hasChildren;
     return n;
+}
+
+namespace {
+
+bool searchedByDefault(const ColumnDef &c)
+{
+    return c.kind == ValueKind::Text || c.kind == ValueKind::Json || c.kind == ValueKind::Uuid
+        || !c.enumValues.isEmpty();
+}
+
+// Collects the tables, views and materialized views below `path` (schemas, databases and their
+// groups walked; system ones skipped).
+Result<void> collectSearchTables(ICatalog &catalog, const ObjectPath &path, int depth,
+                                 QList<SearchTable> &out)
+{
+    if (depth > 4)
+        return {};
+    Result<QList<ObjectNode>> nodes = catalog.children(path);
+    if (!nodes)
+        return fail(nodes.error());
+    for (const ObjectNode &n : *nodes) {
+        if (n.isSystem)
+            continue;
+        const ObjectPath child = path.child(n.ref);
+        if (n.ref.kind == kind::Table || n.ref.kind == kind::View
+            || n.ref.kind == kind::MaterializedView) {
+            Result<TableDef> def = catalog.table(child);
+            if (!def)
+                return fail(def.error());
+            SearchTable t{.path = child, .kind = n.ref.kind, .columns = {}};
+            for (const ColumnDef &c : def->columns) {
+                if (c.kind == ValueKind::Bytes)
+                    continue;
+                t.columns.append({.name = c.name,
+                                  .type = c.type,
+                                  .kind = c.kind,
+                                  .textLike = searchedByDefault(c)});
+            }
+            out.append(std::move(t));
+        } else if (n.ref.kind == kind::Schema || n.ref.kind == kind::Database
+                   || (n.ref.kind == kind::Group
+                       && (n.ref.name == group::Tables || n.ref.name == group::Views
+                           || n.ref.name == group::MaterializedViews))) {
+            if (Result<void> ok = collectSearchTables(catalog, child, depth + 1, out); !ok)
+                return ok;
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+Result<QList<SearchTable>> ICatalog::searchableColumns(const ObjectPath &container)
+{
+    QList<SearchTable> out;
+    if (Result<void> ok = collectSearchTables(*this, container, 0, out); !ok)
+        return fail(ok.error());
+    catalog::sortSearchTables(out);
+    return out;
 }
 
 } // namespace owl

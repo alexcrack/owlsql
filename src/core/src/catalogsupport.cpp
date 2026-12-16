@@ -2,6 +2,7 @@
 #include "owl/core/catalogsupport.h"
 
 #include <algorithm>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 
@@ -137,6 +138,16 @@ QLatin1StringView groupOf(QLatin1StringView kind)
     if (kind == kind::MaterializedView)
         return group::MaterializedViews;
     return group::Tables;
+}
+
+void sortSearchTables(QList<SearchTable> &tables)
+{
+    const auto key = [](const SearchTable &t) {
+        return std::tuple(t.path.find(kind::Database), t.path.find(kind::Schema),
+                          t.path.last().name);
+    };
+    std::ranges::stable_sort(
+        tables, [&key](const SearchTable &a, const SearchTable &b) { return key(a) < key(b); });
 }
 
 } // namespace owl::catalog

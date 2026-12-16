@@ -177,6 +177,7 @@ private slots:
         if (m_conn && m_conn->isOpen()) {
             exec(u"DROP DATABASE IF EXISTS owl_cat"_s);
             exec(u"DROP DATABASE IF EXISTS owl_cat2"_s);
+            exec(u"DROP DATABASE IF EXISTS owl_find"_s);
             m_conn->close();
         }
     }
@@ -231,6 +232,78 @@ private slots:
 
     // Finding objects by name for the command palette (decision 221): tables and views of every
     // database but the system ones, best first, with the tree's paths.
+    // Find in database (decision 239): a database's tables and views with their searchable
+    // columns in one query (text, ENUM and JSON by default; binary, BIT and spatial never), and
+    // the dialect's conditions run against rows, whatever the column's character set.
+    void searchableColumns()
+    {
+        exec(u"DROP DATABASE IF EXISTS owl_find"_s);
+        exec(u"CREATE DATABASE owl_find CHARACTER SET utf8mb4"_s);
+        exec(u"CREATE TABLE owl_find.notes (id INT, body TEXT, data VARBINARY(8), doc JSON, "
+             u"qty INT, mood ENUM('sad', 'happy'), legacy VARCHAR(20) CHARACTER SET latin1, "
+             u"flags BIT(4))"_s);
+        exec(u"INSERT INTO owl_find.notes VALUES "
+             u"(1, 'Alice@Example.com', X'00', '{\"k\": \"Zed\"}', 12, 'happy', 'Caf\u00e9', "
+             u"b'1010'), "
+             u"(2, '50%_off! deal', NULL, NULL, 7, 'sad', NULL, NULL), "
+             u"(3, '\u00c9COLE', NULL, NULL, NULL, NULL, NULL, NULL)"_s);
+        exec(u"CREATE VIEW owl_find.bodies AS SELECT body FROM owl_find.notes"_s);
+
+        const ObjectPath db = ObjectPath{}.child(ref(kind::Database, u"owl_find"_s));
+        const Result<QList<SearchTable>> tables = cat().searchableColumns(db);
+        QVERIFY2(tables, qPrintable(tables ? QString() : tables.error().toString()));
+        QStringList seen;
+        for (const SearchTable &t : *tables) {
+            QStringList columns;
+            for (const SearchColumn &c : t.columns)
+                columns << c.name + (c.textLike ? u"*"_s : QString());
+            seen << t.kind + u':' + t.path.last().name + u'(' + columns.join(u',') + u')';
+        }
+        QCOMPARE(seen,
+                 (QStringList{u"view:bodies(body*)"_s,
+                              u"table:notes(id,body*,doc*,qty,mood*,legacy*)"_s}));
+        QCOMPARE(tables->at(1).path,
+                 db.child(ref(kind::Group, group::Tables)).child(ref(kind::Table, u"notes"_s)));
+
+        // The root: every non-system database.
+        const Result<QList<SearchTable>> all = cat().searchableColumns(ObjectPath{});
+        QVERIFY(all);
+        QStringList databases;
+        for (const SearchTable &t : *all)
+            databases << t.path.find(kind::Database);
+        QVERIFY(databases.contains(u"owl_find"_s));
+        QVERIFY(databases.contains(u"owl_cat"_s));
+        QVERIFY(!databases.contains(u"mysql"_s));
+
+        const auto count = [this](const QString &column, ValueKind kind, const QString &text,
+                                  TextMatch match, bool matchCase) -> qint64 {
+            Statement s;
+            s.sql = u"SELECT count(*) FROM owl_find.notes WHERE "_s
+                + m_driver.dialect().findTextCondition(column, kind, text, match, matchCase);
+            Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
+            if (!c) {
+                qWarning() << s.sql << c.error().toString();
+                return -1;
+            }
+            Result<RowBatch> batch = (*c)->fetch(1);
+            (*c)->close();
+            return batch && batch->rowCount() > 0 ? batch->at(0, 0).toInt() : -1;
+        };
+        const ValueKind text = ValueKind::Text;
+        QCOMPARE(count(u"body"_s, text, u"alice@example"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(u"body"_s, text, u"alice"_s, TextMatch::Contains, true), 0);
+        QCOMPARE(count(u"body"_s, text, u"_"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(u"body"_s, text, u"50%_o"_s, TextMatch::StartsWith, false), 1);
+        QCOMPARE(count(u"body"_s, text, u"\u00e9cole"_s, TextMatch::Exact, false), 1);
+        QCOMPARE(count(u"body"_s, text, u"\u00e9cole"_s, TextMatch::Exact, true), 0);
+        QCOMPARE(count(u"doc"_s, ValueKind::Json, u"zed"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(u"qty"_s, ValueKind::Int, u"1"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(u"qty"_s, ValueKind::Int, u"7"_s, TextMatch::Exact, true), 1);
+        QCOMPARE(count(u"mood"_s, text, u"HAPPY"_s, TextMatch::Exact, false), 1);
+        QCOMPARE(count(u"legacy"_s, text, u"CAF\u00c9"_s, TextMatch::Exact, false), 1);
+        exec(u"DROP DATABASE owl_find"_s);
+    }
+
     void search()
     {
         const auto inFixture = [this](const QString &typed) {

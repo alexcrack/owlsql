@@ -151,6 +151,62 @@ Result<QList<FoundObject>> SqliteCatalog::search(const QString &typed, int limit
     return out;
 }
 
+Result<QList<SearchTable>> SqliteCatalog::searchableColumns(const ObjectPath &container)
+{
+    QStringList databases;
+    if (const QString asked = container.find(kind::Database); !asked.isEmpty()) {
+        databases << asked;
+    } else {
+        auto dbs = query(m_conn, QStringLiteral("PRAGMA database_list"));
+        if (!dbs)
+            return fail(dbs.error());
+        for (const catalog::Row &db : *dbs)
+            databases << text(db.at(1));
+    }
+    QList<SearchTable> out;
+    for (const QString &database : std::as_const(databases)) {
+        auto rows = query(m_conn,
+                          QStringLiteral("SELECT m.name, m.type, p.name, p.type "
+                                         "FROM %1.sqlite_schema m "
+                                         "LEFT JOIN pragma_table_info(m.name, ?) p "
+                                         "WHERE m.type IN ('table', 'view') "
+                                         "AND m.name NOT LIKE 'sqlite!_%' ESCAPE '!' "
+                                         "ORDER BY m.name, p.cid")
+                              .arg(ident(database)),
+                          {Value::text(database)});
+        if (!rows)
+            return fail(rows.error());
+        for (const catalog::Row &r : *rows) {
+            const QString name = text(r.at(0));
+            if (out.isEmpty() || out.last().path.last().name != name
+                || out.last().path.find(kind::Database) != database) {
+                const QLatin1StringView k = text(r.at(1)) == u"view" ? kind::View : kind::Table;
+                const ObjectPath path
+                    = ObjectPath{}
+                          .child({.kind = kind::Database, .name = database, .oid = {}})
+                          .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                          .child({.kind = k, .name = name, .oid = {}});
+                out.append({.path = path, .kind = k, .columns = {}});
+            }
+            if (r.at(2).isNull())
+                continue;
+            const QString type = text(r.at(3));
+            const ValueKind valueKind = kindForDeclaredType(type);
+            if (valueKind == ValueKind::Bytes)
+                continue;
+            // Columns without a declared type hold anything, usually text.
+            out.last().columns.append({.name = text(r.at(2)),
+                                       .type = type,
+                                       .kind = valueKind,
+                                       .textLike = valueKind == ValueKind::Text
+                                           || valueKind == ValueKind::Json
+                                           || valueKind == ValueKind::Unknown});
+        }
+    }
+    catalog::sortSearchTables(out);
+    return out;
+}
+
 Result<QList<ObjectNode>> SqliteCatalog::children(const ObjectPath &path)
 {
     QList<ObjectNode> out;

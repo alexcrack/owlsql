@@ -1,6 +1,6 @@
 # Find in database (decision 239)
 
-Status: planned (§9, slices a–b).
+Status: in progress (§9): a1 built.
 
 Find where a value is stored without knowing the schema: search every table's columns of one
 database for a piece of text, see which tables and columns hold it, and open a table filtered to
@@ -62,9 +62,9 @@ left out (§8).
   the tab's id, released when the tab closes), so a long search blocks neither the tree, the
   completion lookups nor query tabs, and Stop is the connection's cancel. With
   `singleConnection` sessions it shares the session's one connection, like query tabs.
-- **Which tables.** On that connection: the schema's tables (and materialized views, and views
-  if asked) with each one's columns and kinds, from one catalog query per schema —
-  `ICatalog::searchableColumns(containerPath)` (§6) — not a `TableDef` per table.
+- **Which tables.** On that connection: the tables (and materialized views, and views if asked)
+  with their searchable columns, from one catalog query for the whole database —
+  `ICatalog::searchableColumns(container)` (§6) — not a `TableDef` per table.
 - **One statement per table**, read-only (`ExecOptions::readOnly`), tables one after another:
 
   ```sql
@@ -84,13 +84,15 @@ left out (§8).
 
 ## 4. Columns searched
 
-By `ColumnDef::kind` (value.h):
+The catalog lists each column with its kind and `textLike`, whether it is searched by default;
+binary columns are not listed at all. The other columns are searched with "Also numbers, dates
+and other types", compared as text.
 
-| Searched | Kinds |
-|---|---|
-| Always | `Text` (char, varchar, text, MySQL ENUM / SET), `Json`, `Uuid`, enum types |
-| With "Also numbers, dates and other types" | `Int`, `UInt`, `Double`, `Decimal`, `Bool`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Array`, `Unknown` |
-| Never | `Bytes` (binary), `Null` |
+| | Searched by default (`textLike`) | Never (not listed) |
+|---|---|---|
+| PostgreSQL | string and enum categories (`typcategory` `S`, `E`: text, varchar, char, citext, domains over them, enums), `json`, `jsonb`, `uuid` | `bytea` (and domains over it) |
+| MySQL / MariaDB | char, varchar, the text family, ENUM, SET, JSON (kind `Text` or `Json`) | binary, varbinary, the blob family, BIT, spatial types |
+| SQLite | declared types with text affinity (CHAR, CLOB, TEXT), JSON, and **no declared type** (such columns usually hold text) | BLOB |
 
 Generated columns are searched like others.
 
@@ -104,19 +106,29 @@ condition (coreApi 19). `text`'s `%`, `_` and the escape character are escaped f
 |---|---|---|
 | PostgreSQL | `"c"::text ILIKE '%x%' ESCAPE '!'` (match case: `LIKE`) | `lower("c"::text) = lower('x')` (match case: `"c"::text = 'x'`) |
 | MySQL / MariaDB | `CONVERT(\`c\` USING utf8mb4) COLLATE utf8mb4_general_ci LIKE '%x%' ESCAPE '!'` (match case: `utf8mb4_bin`) | the same collations with `=` |
-| SQLite | `"c" LIKE '%x%' ESCAPE '!'` (ASCII letters only ignore case); match case: `instr("c", 'x') > 0`, `substr("c", 1, n) = 'x'` | `lower("c") = lower('x')` (match case: `"c" = 'x'`) |
+| SQLite | `"c" LIKE '%x%' ESCAPE '!'` (ASCII letters only ignore case); match case: `instr("c", 'x') > 0`, `substr("c", 1, n) = 'x'` (`n` in code points) | `lower("c") = lower('x')` (match case: `"c" = 'x'`; other kinds than text `CAST("c" AS TEXT) = 'x'`, as 42 = '42' is false without a type affinity) |
 
 The `::text` cast is left out for `Text` columns on PostgreSQL (it would hide an index); other
-kinds are always cast. The object tab's filter for a result is the matching columns' conditions
-joined with `OR`.
+kinds are always cast. MySQL converts every column, so a latin1 column, a number or JSON compares
+the same way. `owl::escapeLike()` escapes the text for LIKE. The object tab's filter for a
+result is the matching columns' conditions joined with `OR`.
 
 ## 6. API
 
-- `ICatalog::searchableColumns(const ObjectPath &container)` → the tables, materialized views
-  and views of a schema (PostgreSQL) or database (MySQL, SQLite) with their columns' names, kinds
-  and types: PostgreSQL one `pg_attribute` query, MySQL `information_schema.COLUMNS`, SQLite
-  `pragma_table_info` per table. A default implementation walks `children()` and `table()`.
-- `IDialect::findTextCondition(…)` (§5).
+- `ICatalog::searchableColumns(const ObjectPath &container)` → `QList<SearchTable>`
+  (`path` as the tree's, `kind`, `columns`: `SearchColumn{name, type, kind, textLike}`), ordered
+  by database, schema and name (`catalog::sortSearchTables()`), outside system schemas /
+  databases unless one is asked for by name. The container:
+  - PostgreSQL: a schema, or the connection's database for every schema — one query over
+    `pg_class` / `pg_attribute` / `pg_type`; partitions are left out (their parent covers them).
+  - MySQL: a database, or the root for every database — `information_schema.TABLES` joined with
+    `COLUMNS`.
+  - SQLite: a database, or the root for every attached one — `sqlite_schema` joined with
+    `pragma_table_info()`, one query per database.
+  - Default (other drivers, the fake one): `children()` walked through databases, schemas and
+    the table / view / matview groups, `table()` for each.
+- `IDialect::findTextCondition(column, kind, text, TextMatch, matchCase)` (§5); `SqlDialect`'s
+  standard default is `LOWER(c) LIKE LOWER('%x%') ESCAPE '!'`.
 - coreApi 19.
 - App: `DatabaseSearch` (QObject, the tab's model): form properties, `start()`, `stop()`,
   progress and a results list model; `TableSearchJob`-like work runs as one task on the tab's
@@ -124,14 +136,18 @@ joined with `OR`.
 
 ## 7. Testing
 
-- `tst_find_text` (unit, OwlCore): each dialect's conditions — modes, case, escaping `%` `_`
-  `!` and quotes, the casts per kind.
+- `tst_pg_dialect`, `tst_mysql_dialect`, `tst_sqlite_dialect`: `findTextCondition` — modes,
+  case, escaping `%` `_` `!`, quotes and backslashes, the casts per kind; `tst_core_types`:
+  `escapeLike()`.
+- `tst_sqlite_catalog`: `searchableColumns()` per database and for the root, BLOBs left out,
+  untyped columns searched; the conditions run against rows (wildcards, case, non-ASCII,
+  untyped numbers). `tst_catalog_cache`: the default walk over the fake catalog.
 - `tst_database_search` (app, SQLite session): tables found with their matching columns and
   counts, the row limit, kinds left out, Stop, an error on one table not stopping the rest, the
   filter that opens a result.
-- Integration (PostgreSQL, MySQL): `searchableColumns()`, and a search over a fixture schema
-  finding text in varchar, text, JSON, enum and (with the option) integer columns, case on and
-  off.
+- `tst_pg_catalog`, `tst_mysql_catalog` (PostgreSQL 13 / 18, MySQL / MariaDB): `searchableColumns()`
+  for a schema / database and the whole server, and the conditions run against a fixture table:
+  text, JSON, UUID, enum, char, a latin1 column, integers, case on and off.
 - `tst_ui_smoke`: the Find tab running, with results, in light and dark; opening a result shows
   the object tab with its WHERE filled in; the prod confirmation.
 
@@ -142,8 +158,13 @@ object names and definitions (the palette's `@` does names); binary columns; ful
 
 ## 9. Slices
 
-- **a.** The Find tab over the current database: form, `searchableColumns()`,
-  `findTextCondition()`, one statement per table on its own connection, results with columns
-  and counts, Stop, errors per table, prod confirmation, opening a result filtered; the command.
+- **a.** The Find tab over the current database, in three PRs (decision 240):
+  - **a1.** Core: `ICatalog::searchableColumns()` for the three engines and the default,
+    `IDialect::findTextCondition()`, `escapeLike()`, coreApi 19. No UI.
+  - **a2.** App: `DatabaseSearch` — one statement per table on the tab's own connection, columns
+    by kind, rows per table, progress, Stop, errors per table, the filter for opening a result.
+    No UI.
+  - **a3.** UI: the Find tab and the `database.findText` command; form, results, progress,
+    Stop, the prod confirmation, opening a result filtered.
 - **b.** Scope from the tree (context menu on database, schema, tables group, selected tables),
   schema picker, restoring the tab's form with the workspace, Copy SQL.

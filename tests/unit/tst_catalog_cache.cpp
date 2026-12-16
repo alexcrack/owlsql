@@ -109,6 +109,34 @@ private slots:
         QVERIFY(!cache.editChoices(db));
     }
 
+    // ICatalog's default searchableColumns() (decision 239): children() walked from the root
+    // through databases and table groups, table() for each; errors passed on.
+    void defaultSearchableColumns()
+    {
+        std::unique_ptr<IConnection> conn = m_driver.createConnection();
+        QVERIFY(conn->open({}));
+        const Result<QList<SearchTable>> tables = conn->catalog().searchableColumns(ObjectPath{});
+        QVERIFY(tables);
+        QCOMPARE(tables->size(), 2);
+        const ObjectPath fake = ObjectPath{}.child(
+            {.kind = kind::Database, .name = QStringLiteral("fake"), .oid = {}});
+        QCOMPARE(tables->at(0).path,
+                 fake.child({.kind = kind::Group, .name = group::Tables, .oid = {}})
+                     .child({.kind = kind::Table, .name = QStringLiteral("a"), .oid = {}}));
+        QCOMPARE(tables->at(1).path.last().name, QStringLiteral("b"));
+        QCOMPARE(tables->at(0).kind, QString(kind::Table));
+        QCOMPARE(tables->at(0).columns,
+                 (QList<SearchColumn>{{.name = QStringLiteral("id"),
+                                       .type = QStringLiteral("int"),
+                                       .kind = ValueKind::Unknown,
+                                       .textLike = false}}));
+        QCOMPARE(conn->catalog().searchableColumns(fake)->size(), 2);
+        const ObjectPath failing = ObjectPath{}.child(
+            {.kind = kind::Database, .name = QStringLiteral("fail"), .oid = {}});
+        QVERIFY(!conn->catalog().searchableColumns(failing));
+        conn->close();
+    }
+
     // Completion's search of other schemas, cached by text, cleared with anything else.
     void searchByText()
     {

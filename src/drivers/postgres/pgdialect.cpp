@@ -467,4 +467,22 @@ QList<CompletionFunction> PgDialect::completionFunctions() const
     return functions;
 }
 
+QString PgDialect::findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                                     TextMatch match, bool matchCase) const
+{
+    // Text columns keep their type (an index on them still applies to an exact match).
+    QString c = quoteIdentifier(column);
+    if (kind != ValueKind::Text)
+        c += u"::text"_s;
+    if (match == TextMatch::Exact) {
+        const QString literal = quoteLiteral(Value::text(text));
+        return matchCase ? u"%1 = %2"_s.arg(c, literal)
+                         : u"lower(%1) = lower(%2)"_s.arg(c, literal);
+    }
+    const QString pattern
+        = (match == TextMatch::Contains ? u"%"_s : QString()) + escapeLike(text) + u"%"_s;
+    return u"%1 %2 %3 ESCAPE '!'"_s.arg(c, matchCase ? u"LIKE"_s : u"ILIKE"_s,
+                                        quoteLiteral(Value::text(pattern)));
+}
+
 } // namespace owl::postgres
