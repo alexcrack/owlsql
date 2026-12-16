@@ -68,8 +68,13 @@ public:
     // Reloads a node (F5): drops its cached subtree and loads it again if expanded.
     void refresh(const QModelIndex &index);
     bool isRemembered(const QModelIndex &index) const;
-    // Asks the view to expand every remembered node that is loaded (after a filter is cleared).
+    // Asks the view to expand every remembered node that is loaded (a new view, a cleared
+    // filter), and to select the remembered current row once it is there.
     void restoreExpansion();
+    // The session's row was expanded when the app quit (or is now).
+    bool isSessionRemembered(const QString &sessionId) const;
+    // The view's current row: remembered (UiState "objectTree.current") for the next start.
+    void setCurrent(const QModelIndex &index);
 
     // The catalog path of an object row, and its session.
     ObjectPath pathOf(const QModelIndex &index) const;
@@ -79,6 +84,8 @@ signals:
     // A node whose rows just appeared was expanded before: the view should expand it again.
     void expandRequested(const QModelIndex &index);
     void collapseRequested(const QModelIndex &index);
+    // The row that was current when the app quit is there again: the view should select it.
+    void currentRequested(const QModelIndex &index);
 
 private:
     struct Node;
@@ -100,6 +107,7 @@ private:
     bool isExpanded(const Node *node) const;
     void remember(const Node *node, bool expanded);
     void requestExpansions(Node *parent);
+    void requestCurrent(const Node *parent);
     void watch(CatalogCache *cache, const QString &sessionId);
     void cacheLoaded(CatalogCache *cache, CatalogCache::What what, const ObjectPath &path);
     void cacheFailed(CatalogCache *cache, CatalogCache::What what, const ObjectPath &path,
@@ -112,6 +120,7 @@ private:
     std::unique_ptr<Node> m_root;
     QSet<QString> m_expanded; // keys of sessions and objects the user expanded
     QSet<QString> m_collapsedFolders; // folder ids
+    QString m_pendingCurrent; // key of the remembered current row, until it is shown
     QHash<CatalogCache *, QString> m_caches; // watched caches → their session
 };
 

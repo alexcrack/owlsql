@@ -16,6 +16,7 @@ namespace {
 
 constexpr auto expandedKey = "objectTree.expanded";
 constexpr auto collapsedFoldersKey = "objectTree.collapsedFolders"; // folders start expanded
+constexpr auto currentKey = "objectTree.current";
 // The database made current in each session, by session id: current again after a restart.
 constexpr auto currentDatabasesKey = "objectTree.currentDatabases";
 
@@ -605,6 +606,7 @@ void ObjectTreeModel::fill(Node *node, const QList<ObjectNode> &children)
     if (listed)
         m_sessions->setCurrentDatabase(sessionId, remembered);
     requestExpansions(node);
+    requestCurrent(node);
 }
 
 void ObjectTreeModel::showMessage(Node *node, const QString &text, bool error, bool loading)
@@ -781,9 +783,49 @@ void ObjectTreeModel::refresh(const QModelIndex &index)
         cache->invalidate(node->path); // → cacheInvalidated reloads it
 }
 
+// Asks the view to select the remembered current row if it is among the loaded rows below
+// `parent` (once: then it is the view's again).
+void ObjectTreeModel::requestCurrent(const Node *parent)
+{
+    if (m_pendingCurrent.isEmpty())
+        return;
+    std::function<const Node *(const Node *)> find = [&](const Node *n) -> const Node * {
+        for (const auto &c : n->children) {
+            if (c->key() == m_pendingCurrent)
+                return c.get();
+            if (const Node *found = find(c.get()))
+                return found;
+        }
+        return nullptr;
+    };
+    if (const Node *found = find(parent)) {
+        m_pendingCurrent.clear();
+        emit currentRequested(indexOf(found));
+    }
+}
+
 void ObjectTreeModel::restoreExpansion()
 {
+    // A new view (or a cleared filter) gets the current row back too.
+    if (m_uiState)
+        m_pendingCurrent = m_uiState->value(QLatin1String(currentKey)).toString();
     requestExpansions(m_root.get());
+    requestCurrent(m_root.get());
+}
+
+bool ObjectTreeModel::isSessionRemembered(const QString &sessionId) const
+{
+    return m_expanded.contains(QStringLiteral("s:") + sessionId);
+}
+
+void ObjectTreeModel::setCurrent(const QModelIndex &index)
+{
+    const Node *node = nodeOf(index);
+    if (!index.isValid() || !node || node->type == Node::Type::Message)
+        return;
+    m_pendingCurrent.clear(); // the user moved on
+    if (m_uiState)
+        m_uiState->setValue(QLatin1String(currentKey), node->key());
 }
 
 bool ObjectTreeModel::isRemembered(const QModelIndex &index) const

@@ -201,11 +201,31 @@ private slots:
     // are loaded and handed to the view again.
     void expansionIsRestored()
     {
+        {
+            // The current row is remembered too.
+            ObjectTreeModel before(m_store.get(), m_manager.get(), m_uiState.get());
+            actAsView(&before);
+            m_manager->open(m_sessionId);
+            const QModelIndex shop = before.index(0, 0, before.index(0, 0));
+            QVERIFY(loaded(&before, shop));
+            const QModelIndex main = before.index(0, 0, shop);
+            QVERIFY(loaded(&before, main));
+            const QModelIndex tables = child(&before, main, u"Tables"_s);
+            QVERIFY(tables.isValid());
+            QVERIFY(loaded(&before, tables));
+            before.setCurrent(child(&before, tables, u"orders"_s));
+            m_manager->close(m_sessionId);
+            QTRY_VERIFY(m_manager->state(m_sessionId).isEmpty());
+        }
+
         ObjectTreeModel model(m_store.get(), m_manager.get(), m_uiState.get());
         const QModelIndex session = model.index(0, 0, model.index(0, 0));
         QVERIFY(model.isRemembered(session));
+        QVERIFY(model.isSessionRemembered(m_sessionId));
+        QVERIFY(!model.isSessionRemembered(u"elsewhere"_s));
+        QSignalSpy current(&model, &ObjectTreeModel::currentRequested);
         QSignalSpy requested(&model, &ObjectTreeModel::expandRequested);
-        model.restoreExpansion();
+        model.restoreExpansion(); // what a new view does
         QCOMPARE(m_manager->state(m_sessionId), QString()); // nothing opened
         for (const QList<QVariant> &args : std::as_const(requested))
             QVERIFY(args.at(0).toModelIndex().data(ObjectTreeModel::NodeTypeRole) != u"session"_s);
@@ -222,6 +242,16 @@ private slots:
         for (const QList<QVariant> &args : std::as_const(requested))
             names << nameOf(args.at(0).toModelIndex());
         QVERIFY2(names.contains(u"Tables"_s), qPrintable(names.join(u", ")));
+        // Once its row is loaded, the row current before is asked for, once.
+        QTRY_COMPARE(current.size(), 1);
+        QCOMPARE(nameOf(current.at(0).at(0).toModelIndex()), u"orders"_s);
+        QTest::qWait(50);
+        QCOMPARE(current.size(), 1);
+        // The view's own choice is the one remembered (a cleared filter asks for it again).
+        model.setCurrent(child(&model, tables, u"customer"_s));
+        model.restoreExpansion();
+        QCOMPARE(current.size(), 2);
+        QCOMPARE(nameOf(current.at(1).at(0).toModelIndex()), u"customer"_s);
 
         // Disconnecting drops the catalog rows and collapses the session.
         QSignalSpy collapse(&model, &ObjectTreeModel::collapseRequested);

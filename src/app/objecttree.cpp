@@ -77,6 +77,11 @@ ObjectTree::ObjectTree(SessionStore *store, SessionManager *sessions, UiState *u
                 if (const QModelIndex mapped = m_proxy->mapFromSource(index); mapped.isValid())
                     emit collapseRequested(mapped);
             });
+    connect(m_model.get(), &ObjectTreeModel::currentRequested, this,
+            [this](const QModelIndex &index) {
+                if (const QModelIndex mapped = m_proxy->mapFromSource(index); mapped.isValid())
+                    emit currentRequested(mapped);
+            });
 }
 
 ObjectTree::~ObjectTree()
@@ -146,6 +151,16 @@ void ObjectTree::refresh(const QModelIndex &index)
 void ObjectTree::restoreExpansion()
 {
     m_model->restoreExpansion();
+}
+
+bool ObjectTree::isSessionRemembered(const QString &sessionId) const
+{
+    return m_model->isSessionRemembered(sessionId);
+}
+
+void ObjectTree::setCurrent(const QModelIndex &index)
+{
+    m_model->setCurrent(toSource(index));
 }
 
 QString ObjectTree::sessionOf(const QModelIndex &index) const
