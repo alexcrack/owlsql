@@ -10,7 +10,7 @@ Items that move to another milestone stay unticked with a note pointing to where
 - [x] GitHub Actions matrix: build + tests on Linux / Windows / macOS, format + lint — #2
 - [x] Theme tokens singleton, Light / Dark / System, Inter + JetBrains Mono, Tabler icons — #3
 - [x] `OwlSql.Style` controls (buttons, inputs, tabs, menus, scrollbars, splitters…) + Component Gallery — #4
-- [ ] Styled tree rows → moved to M1.9 (object tree)
+- [ ] Styled tree rows → moved to M1.10 (object tree)
 - [x] App shell: fixed panes (sidebar / tabs / bottom panel), menu bar, status bar, command registry — #5
 - [ ] Settings dialog skeleton → moved to M3 (settings are edited in `settings.json` until then)
 - [x] Local SQLite app store, `settings.json`, `keybindings.json`, single instance — #6
@@ -104,7 +104,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] Windows CI pins aqtinstall to an unreleased commit (Qt 6.12 layout) — switch back to a
   release (> 3.3.0) when available (`.github/workflows/ci.yml` TODO).
 - [x] Merged feature branches remain on GitHub — "Automatically delete head branches" is on; older
-  merged branches still to delete.
+  merged branches are deleted after 1.0.
 - [ ] Crash reporting library — decide before 1.0 (decision 070).
 
 ## M2 — Editing
@@ -166,7 +166,13 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
-- [ ] Find text across database.
+- [ ] Find in database (specs/find-in-database.md, decision 239):
+  - [ ] a. The Find tab over the current database: text, match mode and case, columns by kind,
+    rows per table; `ICatalog::searchableColumns()` and `IDialect::findTextCondition()`
+    (coreApi 19); one statement per table on the tab's own connection; results with matching
+    columns and counts, Stop, errors per table, prod confirmation; open a result filtered.
+  - [ ] b. Scope from the tree's context menu, schema picker, the form restored with the
+    workspace, Copy SQL.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
 - [ ] Views / matviews, functions / procedures / triggers, users / roles / grants,
