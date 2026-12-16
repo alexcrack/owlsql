@@ -17,6 +17,8 @@ qt_add_library(owlcore STATIC
     include/owl/core/catalogcache.h
     include/owl/core/dialect.h
     include/owl/core/sqltokenizer.h
+    include/owl/core/fuzzymatch.h
+    include/owl/core/completion.h
     include/owl/core/driverregistry.h
     include/owl/core/queryjob.h
     include/owl/core/connectionworker.h
@@ -34,6 +36,8 @@ qt_add_library(owlcore STATIC
     src/catalogcache.cpp
     src/dialect.cpp
     src/sqltokenizer.cpp
+    src/fuzzymatch.cpp
+    src/completion.cpp
     src/queryjob.cpp
     src/connectionworker.cpp
 )

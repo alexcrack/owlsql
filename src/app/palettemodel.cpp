@@ -3,8 +3,8 @@
 
 #include "appcontext.h"
 #include "commandregistry.h"
-#include "fuzzymatch.h"
 #include "historystore.h"
+#include "owl/core/fuzzymatch.h"
 #include "sessionmanager.h"
 #include "snippetstore.h"
 

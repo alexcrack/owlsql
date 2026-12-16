@@ -19,6 +19,9 @@ public:
     // Drops, renames, column changes, adds, comments and the table's rename, in one
     // transaction (DDL is transactional). New columns go last: existing ones can't move.
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    // Unquoted names fold to lower case: upper case letters need quotes too.
+    bool needsQuoting(QStringView name) const override;
+    QStringList completionKeywords(QStringView where) const override;
 
 protected:
     bool

@@ -223,6 +223,11 @@ Rectangle {
         editor.focusEditor();
     }
 
+    // editor.complete (Ctrl+Space).
+    function complete() {
+        editor.complete();
+    }
+
     // The view to restore with the tab, and saving what's pending (Main, before quitting).
     function viewState(): var {
         if (!root.shown) // never laid out: its sizes mean nothing
@@ -644,6 +649,8 @@ Rectangle {
                 SplitView.fillHeight: true
                 SplitView.minimumHeight: 80
                 driverId: root.session.driverId ?? ""
+                sessionId: root.sessionId
+                database: runner.database
                 onTextChanged: saveTimer.restart()
                 onCursorPositionChanged: saveTimer.restart()
                 onRunRequested: scope => root.run(scope)

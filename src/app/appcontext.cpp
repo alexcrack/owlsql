@@ -74,6 +74,11 @@ AppContext *AppContext::current()
     return s_current;
 }
 
+AppContext *AppContext::currentIfAny()
+{
+    return s_current;
+}
+
 bool AppContext::initialize(QString *error)
 {
     if (!m_paths.ensureExists())

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sqlitedialect.h"
 
+#include "owl/core/completion.h"
+
 #include <QRegularExpression>
 #include <QSet>
 
@@ -464,6 +466,25 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
         .note = u"Rows break a foreign key after the change, so nothing was applied."_s,
         .failIfRows = true});
     return plan;
+}
+
+QStringList SqliteDialect::completionKeywords(QStringView where) const
+{
+    namespace c = completion;
+    if (where == c::Start)
+        return {u"PRAGMA"_s, u"ATTACH DATABASE"_s, u"DETACH DATABASE"_s,
+                u"VACUUM"_s, u"REPLACE INTO"_s,    u"INSERT OR REPLACE INTO"_s};
+    if (where == c::From)
+        return {u"FULL JOIN"_s, u"OFFSET"_s};
+    if (where == c::Condition)
+        return {u"GLOB"_s};
+    if (where == c::OrderBy)
+        return {u"NULLS FIRST"_s, u"NULLS LAST"_s};
+    if (where == c::Set || where == c::Delete)
+        return {u"RETURNING"_s};
+    if (where == c::Values)
+        return {u"ON CONFLICT"_s, u"RETURNING"_s};
+    return {};
 }
 
 } // namespace owl::sqlite

@@ -27,6 +27,8 @@ target_compile_definitions(tst_driver_registry PRIVATE "OWL_TEST_DRIVER_DIR=\"${
 add_dependencies(tst_driver_registry owl_fake_driver_plugin owl_fake_driver_plugin_badapi)
 owl_add_unit_test(tst_sqlite_dialect SOURCES tst_sqlite_dialect.cpp LIBS owl_sqlite)
 owl_add_unit_test(tst_pg_dialect SOURCES tst_pg_dialect.cpp LIBS owl_postgres)
+owl_add_unit_test(tst_completion_engine SOURCES tst_completion_engine.cpp
+    LIBS owl_postgres owl_mysql)
 owl_add_unit_test(tst_pg_values SOURCES tst_pg_values.cpp LIBS owl_postgres)
 owl_add_unit_test(tst_mysql_dialect SOURCES tst_mysql_dialect.cpp LIBS owl_mysql)
 owl_add_unit_test(tst_mysql_values SOURCES tst_mysql_values.cpp LIBS owl_mysql)
@@ -37,6 +39,8 @@ owl_add_unit_test(tst_sessions SOURCES tst_sessions.cpp LIBS owlsql_app owl_test
 owl_add_unit_test(tst_session_manager SOURCES tst_session_manager.cpp
     LIBS owlsql_app owl_sqlite owl_postgres owl_test_fakedriver)
 owl_add_unit_test(tst_object_tree SOURCES tst_object_tree.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)
+owl_add_unit_test(tst_completion SOURCES tst_completion.cpp
+    LIBS owlsql_app owl_sqlite Qt6::Sql Qt6::Quick KF6::SyntaxHighlighting)
 owl_add_unit_test(tst_result_editing SOURCES tst_result_editing.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_table_browser SOURCES tst_table_browser.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)
 owl_add_unit_test(tst_json_tree SOURCES tst_json_tree.cpp LIBS owlsql_app)

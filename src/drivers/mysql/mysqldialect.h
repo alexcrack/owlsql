@@ -25,6 +25,7 @@ public:
     // FIRST / AFTER where a column moves, the table's COMMENT and RENAME TO. CHANGE restates the
     // whole definition (collation, AUTO_INCREMENT, ON UPDATE and comment included).
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    QStringList completionKeywords(QStringView where) const override;
 
 protected:
     QString insertDefaultsSql(const QString &qualifiedTable) const override;

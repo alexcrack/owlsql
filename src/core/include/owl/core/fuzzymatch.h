@@ -6,7 +6,7 @@
 
 #include <optional>
 
-namespace owl::app {
+namespace owl {
 
 // A fuzzy match of typed text in a title (decision 220): the typed characters in order, case
 // ignored, not necessarily adjacent. "tbp" matches "Toggle Bottom Panel".
@@ -23,4 +23,4 @@ struct FuzzyMatch
 // order. An empty pattern matches with score 0. Spaces in the pattern are ignored.
 std::optional<FuzzyMatch> fuzzyMatch(QStringView pattern, QStringView text);
 
-} // namespace owl::app
+} // namespace owl

@@ -260,6 +260,14 @@ public:
         (void)limit;
         return QList<FoundObject>{};
     }
+    // Where unqualified names are looked up in the database at `path` (a database node), in
+    // order — PostgreSQL's search_path — for completion (decision 235). None by default: the
+    // database itself.
+    virtual Result<QStringList> defaultSchemas(const ObjectPath &path)
+    {
+        (void)path;
+        return QStringList{};
+    }
     // View and routine APIs join with the editors (M4).
 };
 

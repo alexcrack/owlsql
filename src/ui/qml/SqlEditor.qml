@@ -21,6 +21,10 @@ Item {
     // A scroll to restore once the text is laid out (the tab reopened, decision 228); -1: none.
     property real pendingScroll: -1
     property string driverId
+    // Completion's names (sql-editor.md §4): this session's catalog for `database` (empty: the
+    // session's own); without a session, keywords only.
+    property string sessionId
+    property string database
     readonly property EditorController controller: editorController
     readonly property bool hasSelection: area.selectionEnd > area.selectionStart
     readonly property string selectedText: area.selectedText
@@ -61,6 +65,18 @@ Item {
         area.forceActiveFocus();
     }
 
+    // Ctrl+Space (editor.complete): what can be typed here.
+    function complete() {
+        area.forceActiveFocus();
+        editorController.completer.complete();
+    }
+
+    function acceptCompletion(row: int) {
+        const position = editorController.completer.accept(row);
+        if (position >= 0)
+            area.cursorPosition = position;
+    }
+
     // Replaces the selection (or inserts at the cursor) with `text`, as typing would: one undo
     // step, the cursor after it (a snippet, decision 224).
     function insertText(text: string) {
@@ -93,6 +109,28 @@ Item {
         driverId: root.driverId
         dark: Theme.dark
         cursorPosition: area.cursorPosition
+        sessionId: root.sessionId
+        database: root.database
+    }
+
+    CompletionPopup {
+        id: completion
+
+        // Below the word being completed, or above it when there is no room below.
+        readonly property rect word: editorController.completer.active && area.length >= 0
+                                     ? area.positionToRectangle(
+                                           editorController.completer.position) : Qt.rect(0, 0, 0,
+                                                                                          0)
+        readonly property point at: area.mapToItem(root, word.x, word.y)
+        readonly property bool below: at.y + word.height + height <= root.height || at.y < height
+
+        completer: editorController.completer
+        parent: root
+        visible: editorController.completer.active && editorController.completer.count > 0
+                 && area.activeFocus
+        x: Math.max(0, Math.min(at.x - Theme.space.s, root.width - width))
+        y: below ? at.y + word.height : at.y - height
+        onChosen: row => root.acceptCompletion(row)
     }
 
     Rectangle {
@@ -283,9 +321,45 @@ Item {
             Accessible.name: qsTr("SQL editor")
             background: null
 
+            onActiveFocusChanged: {
+                if (!activeFocus)
+                    editorController.completer.close();
+            }
+
             Keys.onPressed: event => {
                 const ctrl = event.modifiers & Qt.ControlModifier;
                 const shift = event.modifiers & Qt.ShiftModifier;
+                if (completion.visible && !ctrl) {
+                    const pageSize = 9;
+                    switch (event.key) {
+                    case Qt.Key_Down:
+                        completion.move(1);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_Up:
+                        completion.move(-1);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_PageDown:
+                        completion.move(pageSize);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_PageUp:
+                        completion.move(-pageSize);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_Return:
+                    case Qt.Key_Enter:
+                    case Qt.Key_Tab:
+                        root.acceptCompletion(completion.currentIndex);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_Escape:
+                        editorController.completer.close();
+                        event.accepted = true;
+                        return;
+                    }
+                }
                 if (event.key === Qt.Key_F9) {
                     root.runRequested(shift ? "selection" : "all");
                     event.accepted = true;

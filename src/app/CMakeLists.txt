@@ -16,7 +16,6 @@ qt_add_qml_module(owlsql_app
         binaryvalue.h binaryvalue.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
-        fuzzymatch.h fuzzymatch.cpp
         importers/connectionimporter.h importers/connectionimporter.cpp
         importers/builtinimporters.h importers/builtinimporters.cpp
         importers/dbeaverimporter.h importers/dbeaverimporter.cpp
@@ -26,6 +25,8 @@ qt_add_qml_module(owlsql_app
         objectsearch.h objectsearch.cpp
         palettemodel.h palettemodel.cpp
         editorcontroller.h editorcontroller.cpp
+        sqlcompleter.h sqlcompleter.cpp
+        completionsource.h completionsource.cpp
         editorhighlighter.h editorhighlighter.cpp
         historymodel.h historymodel.cpp
         historystore.h historystore.cpp

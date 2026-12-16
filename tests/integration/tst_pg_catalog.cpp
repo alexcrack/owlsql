@@ -226,6 +226,22 @@ private slots:
                               u"functions"_s, u"procedures"_s, u"types"_s}));
     }
 
+    // Completion's unqualified names (sql-editor.md §4): the schemas of the search_path that
+    // exist, in order; pg_catalog left out (it is implicit).
+    void defaultSchemas()
+    {
+        const Result<QStringList> before = cat().defaultSchemas(dbPath());
+        QVERIFY2(before, qPrintable(before ? QString() : before.error().toString()));
+        QVERIFY2(before->contains(u"public"_s), qPrintable(before->join(u", ")));
+        QVERIFY(!before->contains(u"pg_catalog"_s));
+        exec(u"SET search_path TO owl_cat, missing_schema, public"_s);
+        const Result<QStringList> after = cat().defaultSchemas(dbPath());
+        exec(u"RESET search_path"_s);
+        QVERIFY(after);
+        QCOMPARE(*after, (QStringList{u"owl_cat"_s, u"public"_s}));
+        QVERIFY(!cat().defaultSchemas(ObjectPath{}.child(ref(kind::Database, u"owl_elsewhere"_s))));
+    }
+
     void schemaGroups()
     {
         const Result<QList<ObjectNode>> tables = cat().children(groupPath(group::Tables));

@@ -18,6 +18,7 @@
 #include "sessionstore.h"
 #include "settings.h"
 #include "snippetstore.h"
+#include "sqlcompleter.h"
 #include "tablebrowser.h"
 #include "tablestructure.h"
 #include "thememanager.h"
@@ -1432,6 +1433,115 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
                                           Q_ARG(int, window->property("currentTab").toInt()),
                                           Q_ARG(QVariant, true)));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    void completion_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Completion in a query tab (sql-editor.md §4): typing "o." opens the popup with the alias's
+    // columns, typing filters, ↓ ↑ and Enter accept; Ctrl+Space offers keywords; Esc closes it.
+    void completion()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        static QString liteId;
+        if (liteId.isEmpty()) {
+            const QString file = m_dataDir.filePath(u"complete.db"_s);
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"complete"_s);
+                db.setDatabaseName(file);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec(u"CREATE TABLE customer (id INTEGER PRIMARY KEY, email TEXT)"_s));
+                QVERIFY(q.exec(u"CREATE TABLE orders (id INTEGER PRIMARY KEY, "
+                               u"customer_id INTEGER, total NUMERIC, placed DATE)"_s));
+            }
+            QSqlDatabase::removeDatabase(u"complete"_s);
+            QVariantMap d = sessions->newDraft(u"sqlite"_s, QString());
+            d.insert(u"name"_s, u"complete-lite"_s);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            liteId = sessions->save(d).value(u"id"_s).toString();
+            QVERIFY(!liteId.isEmpty());
+        }
+        sessions->open(liteId);
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
+        QTRY_VERIFY(findItem(window->contentItem(), u"queryTab"_s));
+        QQuickItem *queryTab = findItem(window->contentItem(), u"queryTab"_s);
+        QQuickItem *editor = findItem(queryTab, u"sqlEditor"_s);
+        QQuickItem *area = findItem(queryTab, u"sqlEditorArea"_s);
+        QVERIFY(editor && area);
+        auto *popup = editor->findChild<QObject *>(u"completionPopup"_s);
+        QVERIFY(popup);
+        const QString start = u"SELECT *\n  FROM orders o\n WHERE "_s;
+        area->setProperty("text", start);
+        area->setProperty("cursorPosition", int(start.size()));
+        area->forceActiveFocus();
+        QTest::qWait(300);
+        const auto typeText = [window](const QString &text) {
+            for (const QChar c : text)
+                QTest::keyClick(window, c.toLatin1());
+        };
+
+        typeText(u"o."_s);
+        QTRY_VERIFY(popup->property("visible").toBool());
+        typeText(u"to"_s);
+        auto *controller = editor->property("controller").value<owl::app::EditorController *>();
+        QVERIFY(controller);
+        owl::app::SqlCompleter *completer = controller->completer();
+        QTRY_COMPARE(completer->index(0).data(owl::app::SqlCompleter::LabelRole).toString(),
+                     u"total"_s);
+        QTest::qWait(150);
+        saveShot(window, u"completion-"_s + theme);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(area->property("text").toString(), start + u"o.total"_s);
+        QVERIFY(!popup->property("visible").toBool());
+
+        // Ctrl+Space after an operand: what can follow it.
+        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY(popup->property("visible").toBool());
+        QStringList keywords;
+        for (int r = 0; r < completer->rowCount(); ++r)
+            keywords << completer->index(r).data(owl::app::SqlCompleter::LabelRole).toString();
+        QVERIFY2(keywords.contains(u"IS NULL"_s), qPrintable(keywords.join(u", ")));
+        QTest::qWait(150);
+        saveShot(window, u"completion-keywords-"_s + theme);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QCOMPARE(area->property("text").toString(), start + u"o.total "_s);
+
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                          Q_ARG(int, window->property("currentTab").toInt()),
+                                          Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        QTRY_VERIFY(sessions->state(liteId).isEmpty());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

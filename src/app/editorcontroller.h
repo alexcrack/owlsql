@@ -2,6 +2,7 @@
 #pragma once
 
 #include "owl/core/dialect.h"
+#include "sqlcompleter.h"
 
 #include <QObject>
 #include <QPointer>
@@ -44,6 +45,11 @@ class EditorController : public QObject
     Q_PROPERTY(int errorEnd READ errorEnd NOTIFY errorChanged FINAL)
     Q_PROPERTY(int errorLine READ errorLine NOTIFY errorChanged FINAL)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged FINAL)
+    // Completion (sql-editor.md §4): names from this session's catalog for `database` (empty:
+    // the session's own); without a session, keywords only.
+    Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY sessionIdChanged FINAL)
+    Q_PROPERTY(QString database READ database WRITE setDatabase NOTIFY databaseChanged FINAL)
+    Q_PROPERTY(owl::app::SqlCompleter *completer READ completer CONSTANT FINAL)
 
 public:
     explicit EditorController(QObject *parent = nullptr);
@@ -68,6 +74,11 @@ public:
     int errorEnd() const;
     int errorLine() const;
     QString errorMessage() const { return m_errorMessage; }
+    QString sessionId() const { return m_sessionId; }
+    void setSessionId(const QString &id);
+    QString database() const { return m_database; }
+    void setDatabase(const QString &database);
+    SqlCompleter *completer() const { return m_completer; }
 
     // Marks the statement [statementStart, statementEnd) as failed at `position` (-1: no place).
     Q_INVOKABLE void markError(int position, int statementStart, int statementEnd,
@@ -78,6 +89,13 @@ public:
     void setDocument(QTextDocument *document);
     void setDialect(const IDialect *dialect);
     EditorHighlighter *highlighter() const { return m_highlighter.get(); }
+    QTextDocument *document() const { return m_document; }
+    const IDialect *dialect() const;
+    // The statement completion works in at `position` of `text` (the document's): the one around
+    // it, or the one it ends (the cursor after "FROM "), or the empty one after a ';'. Uses the
+    // statement index — refreshed first unless the document is large, where the last one is
+    // close enough.
+    StatementSpan statementAround(const QString &text, int position);
 
     // The statement at `position`: inside one or touching its end (the cursor just after the
     // ';'); in between, the one before or after when no blank line separates them. -1: none.
@@ -97,6 +115,8 @@ signals:
     void currentStatementChanged();
     void statementsChanged();
     void errorChanged();
+    void sessionIdChanged();
+    void databaseChanged();
 
 private:
     void contentsChanged();
@@ -105,7 +125,6 @@ private:
     void reindexInBackground(); // after edits: off the main thread
     void applyIndex(const QString &text, const QList<StatementSpan> &spans, int revision);
     void updateCurrent();
-    const IDialect *dialect() const;
 
     QPointer<QQuickTextDocument> m_textDocument;
     QPointer<QTextDocument> m_document;
@@ -116,6 +135,9 @@ private:
     QString m_errorMessage;
     std::unique_ptr<EditorHighlighter> m_highlighter;
     QString m_driverId;
+    QString m_sessionId;
+    QString m_database;
+    SqlCompleter *m_completer; // a child
     const IDialect *m_dialect = nullptr; // set directly (tests)
     int m_cursor = 0;
     bool m_stale = true;

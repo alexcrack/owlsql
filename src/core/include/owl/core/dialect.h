@@ -197,6 +197,13 @@ public:
     // reorder the engine can't do…).
     virtual TableEditFeatures tableEditFeatures() const = 0;
     virtual Result<DdlPlan> tableChanges(const TableChange &change) const = 0;
+    // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
+    // plain identifier, a reserved word (PostgreSQL: upper case letters too).
+    virtual bool needsQuoting(QStringView name) const = 0;
+    // The keywords this engine adds where completion offers keywords (RETURNING, ILIKE, ON
+    // DUPLICATE KEY UPDATE…): `where` is one of completion.h's keyword places ("start", "from",
+    // "condition", …).
+    virtual QStringList completionKeywords(QStringView where) const = 0;
 };
 
 // Shared implementation driven by lexer options; engines subclass it and override what differs.
@@ -221,6 +228,9 @@ public:
     QList<SqlToken> tokenize(QStringView sql) const override;
     TableEditFeatures tableEditFeatures() const override { return {}; }
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
+    bool needsQuoting(QStringView name) const override;
+    QStringList completionKeywords(QStringView where) const override;
 
 protected:
     // Whether qualifiedName() includes a path part of this kind (database, schema).
@@ -241,5 +251,8 @@ private:
 };
 
 QString statementClassName(StatementClass c);
+// Words SQL reserves in all three engines (SELECT, FROM, ORDER, USER…): never an alias, and
+// quoted when used as a name.
+bool isReservedWord(QStringView word);
 
 } // namespace owl

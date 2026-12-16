@@ -144,11 +144,11 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 ## M3 — Productivity
 - [ ] Context-aware completion (specs/sql-editor.md §4, decision 235):
   - [ ] a. Engine and popup: contexts, aliases, keywords by clause, schemas / tables / views /
-    columns; triggers, keys, Ctrl+Space; quoting and `editor.keywordCase`; PostgreSQL
-    `search_path` (`ICatalog::defaultSchemas()`).
+    columns, INSERT column lists and UPDATE SET; triggers, keys, Ctrl+Space; quoting and
+    `editor.keywordCase`; PostgreSQL `search_path` (`ICatalog::defaultSchemas()`; decision 236).
   - [ ] b. Functions with signatures and the detail strip; JOIN conditions from foreign keys;
     recent picks first.
-  - [ ] c. CTE / subquery columns, INSERT column lists, UPDATE SET; other schemas' tables.
+  - [ ] c. CTE / subquery columns; other schemas' tables.
 - [x] Command palette (decisions 220, 221):
   - [x] a. Actions: Ctrl+K / Ctrl+Shift+P, fuzzy matching, only commands that can run now,
     recent picks; new commands for changes, grid edits and transactions; F4 bound (#55).

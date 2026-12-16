@@ -5,6 +5,7 @@
 #include "editorhighlighter.h"
 #include "owl/core/driver.h"
 #include "owl/core/driverregistry.h"
+#include "sqlcompleter.h"
 
 #include <QCoreApplication>
 #include <QRegularExpression>
@@ -30,6 +31,7 @@ bool hasBlankLine(QStringView text)
 EditorController::EditorController(QObject *parent)
     : QObject(parent)
     , m_highlighter(std::make_unique<EditorHighlighter>())
+    , m_completer(new SqlCompleter(this))
 {
     m_indexTimer.setSingleShot(true);
     m_indexTimer.setInterval(indexDelayMs);
@@ -118,7 +120,55 @@ void EditorController::setCursorPosition(int position)
         return;
     m_cursor = position;
     updateCurrent();
+    m_completer->cursorMoved();
     emit cursorPositionChanged();
+}
+
+void EditorController::setSessionId(const QString &id)
+{
+    if (id == m_sessionId)
+        return;
+    m_sessionId = id;
+    m_completer->setSession(m_sessionId, m_database);
+    emit sessionIdChanged();
+}
+
+void EditorController::setDatabase(const QString &database)
+{
+    if (database == m_database)
+        return;
+    m_database = database;
+    m_completer->setSession(m_sessionId, m_database);
+    emit databaseChanged();
+}
+
+StatementSpan EditorController::statementAround(const QString &text, int position)
+{
+    constexpr qsizetype reindexBelow
+        = qsizetype{256} * 1024; // larger: the last index (§9's typing target)
+    if (text.size() < reindexBelow)
+        reindex();
+    const qsizetype cursor = std::clamp<qsizetype>(position, 0, text.size());
+    const StatementSpan *before = nullptr;
+    for (const StatementSpan &s : std::as_const(m_spans)) {
+        if (s.start > cursor)
+            break;
+        before = &s;
+    }
+    qsizetype start = 0;
+    if (before) {
+        const qsizetype end = before->start + before->length;
+        if (cursor <= end && end <= text.size())
+            return *before;
+        start = before->start;
+        // Past its end: still in it unless a ';' came between.
+        const qsizetype semicolon = text.lastIndexOf(u';', cursor - 1);
+        if (semicolon >= end - 1 && semicolon >= start)
+            start = semicolon + 1;
+    } else if (const qsizetype semicolon = text.lastIndexOf(u';', cursor - 1); semicolon >= 0) {
+        start = semicolon + 1;
+    }
+    return {.start = start, .length = cursor - start};
 }
 
 int EditorController::statementCount() const
@@ -267,6 +317,7 @@ int EditorController::lineAt(int position) const
 
 void EditorController::contentsChange(int position, int removed, int added)
 {
+    m_completer->contentsChange(position, removed, added);
     if (!hasError() || (removed == 0 && added == 0))
         return;
     // Edits inside the failed statement (or touching its ends) clear the mark.

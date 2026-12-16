@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "fuzzymatch.h"
+#include "owl/core/fuzzymatch.h"
 
 #include <QString>
 
@@ -7,7 +7,7 @@
 #include <limits>
 #include <vector>
 
-namespace owl::app {
+namespace owl {
 
 namespace {
 
@@ -115,4 +115,4 @@ std::optional<FuzzyMatch> fuzzyMatch(QStringView pattern, QStringView text)
     return match;
 }
 
-} // namespace owl::app
+} // namespace owl

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mysqldialect.h"
 
+#include "owl/core/completion.h"
+
 #include <QRegularExpression>
 #include <QSet>
 
@@ -605,6 +607,19 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
     step.note = notes.join(u' ');
     plan.steps.append(step);
     return plan;
+}
+
+QStringList MySqlDialect::completionKeywords(QStringView where) const
+{
+    namespace c = completion;
+    if (where == c::Start)
+        return {u"SHOW TABLES"_s,  u"SHOW DATABASES"_s,    u"DESCRIBE"_s,      u"USE"_s,
+                u"REPLACE INTO"_s, u"START TRANSACTION"_s, u"TRUNCATE TABLE"_s};
+    if (where == c::Condition)
+        return {u"REGEXP"_s};
+    if (where == c::Values)
+        return {u"ON DUPLICATE KEY UPDATE"_s};
+    return {};
 }
 
 } // namespace owl::mysql

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The command palette (decision 220): fuzzy matching and the palette's model.
 #include "commandregistry.h"
-#include "fuzzymatch.h"
 #include "historystore.h"
 #include "objectsearch.h"
+#include "owl/core/fuzzymatch.h"
 #include "palettemodel.h"
 #include "snippetstore.h"
 
@@ -12,9 +12,9 @@
 #include <QTest>
 
 using namespace Qt::StringLiterals;
+using owl::fuzzyMatch;
 using owl::ObjectPath;
 using owl::app::CommandRegistry;
-using owl::app::fuzzyMatch;
 using owl::app::HistoryStore;
 using owl::app::ObjectSearch;
 using owl::app::PaletteModel;
@@ -46,10 +46,9 @@ class TestPalette : public QObject
     }
 
     // The match, or score -1 and no positions when there is none (no unchecked optional access).
-    static owl::app::FuzzyMatch matched(QStringView pattern, QStringView text)
+    static owl::FuzzyMatch matched(QStringView pattern, QStringView text)
     {
-        return fuzzyMatch(pattern, text)
-            .value_or(owl::app::FuzzyMatch{.score = -1, .positions = {}});
+        return fuzzyMatch(pattern, text).value_or(owl::FuzzyMatch{.score = -1, .positions = {}});
     }
 
     // A table or view as a session's catalog finds it: [database, schema, group, object].

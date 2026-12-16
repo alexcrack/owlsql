@@ -135,6 +135,9 @@ ApplicationWindow {
         case "query.cancel":
             currentQueryTab()?.cancel();
             break;
+        case "editor.complete":
+            currentQueryTab()?.complete();
+            break;
         case "palette.open":
             palette.driverId = currentQueryTab()?.session.driverId ?? "";
             palette.show(window, "");
@@ -760,6 +763,12 @@ ApplicationWindow {
         id: runStatementAction
 
         command: "query.runStatement"
+        enabled: tabsModel.get(window.currentTab)?.kind === "query"
+    }
+    CommandAction {
+        id: completeAction
+
+        command: "editor.complete"
         enabled: tabsModel.get(window.currentTab)?.kind === "query"
     }
     CommandAction {

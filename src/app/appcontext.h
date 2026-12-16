@@ -44,6 +44,8 @@ public:
     bool initialize(QString *error);
 
     static AppContext *current();
+    // The same, or null without one (C++ used outside the app: tests).
+    static AppContext *currentIfAny();
 
     const AppPaths &paths() const { return m_paths; }
     Settings *settings() const { return m_settings; }
