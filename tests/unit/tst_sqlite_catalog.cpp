@@ -537,6 +537,28 @@ private slots:
         QCOMPARE(count(u"raw"_s, ValueKind::Unknown, u"42"_s, TextMatch::Exact, true), u"1"_s);
         exec(u"DETACH findme"_s);
     }
+
+    // A view whose table was dropped can't report its columns: it is listed without any, and
+    // the others still come (the joined listing query fails, each object is read on its own).
+    void searchableColumnsWithBrokenView()
+    {
+        exec(u"ATTACH ':memory:' AS broken"_s);
+        exec(u"CREATE TABLE broken.gone (x TEXT)"_s);
+        exec(u"CREATE TABLE broken.kept (t TEXT, n INTEGER)"_s);
+        exec(u"CREATE VIEW broken.v AS SELECT x FROM gone"_s);
+        exec(u"PRAGMA legacy_alter_table = ON"_s);
+        exec(u"DROP TABLE broken.gone"_s);
+        exec(u"PRAGMA legacy_alter_table = OFF"_s);
+        const Result<QList<SearchTable>> tables = m_conn->catalog().searchableColumns(
+            ObjectPath{}.child(ref(kind::Database, u"broken"_s)));
+        QVERIFY2(tables, qPrintable(tables ? QString() : tables.error().toString()));
+        QCOMPARE(tables->size(), 2);
+        QCOMPARE(tables->at(0).path.last().name, u"kept"_s);
+        QCOMPARE(tables->at(0).columns.size(), 2);
+        QCOMPARE(tables->at(1).path.last().name, u"v"_s);
+        QVERIFY(tables->at(1).columns.isEmpty());
+        exec(u"DETACH broken"_s);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestSqliteCatalog)

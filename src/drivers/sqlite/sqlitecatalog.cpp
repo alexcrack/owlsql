@@ -164,6 +164,31 @@ Result<QList<SearchTable>> SqliteCatalog::searchableColumns(const ObjectPath &co
             databases << text(db.at(1));
     }
     QList<SearchTable> out;
+    const auto addTable
+        = [&out](const QString &database, const QString &name, const QString &type) {
+              const QLatin1StringView k = type == u"view" ? kind::View : kind::Table;
+              const ObjectPath path
+                  = ObjectPath{}
+                        .child({.kind = kind::Database, .name = database, .oid = {}})
+                        .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                        .child({.kind = k, .name = name, .oid = {}});
+              out.append({.path = path, .kind = k, .columns = {}});
+          };
+    const auto addColumn = [&out](const QString &name, const QString &type) {
+        const ValueKind valueKind = kindForDeclaredType(type);
+        if (valueKind == ValueKind::Bytes)
+            return;
+        // Columns without a declared type hold anything, usually text.
+        out.last().columns.append({.name = name,
+                                   .type = type,
+                                   .kind = valueKind,
+                                   .textLike = valueKind == ValueKind::Text
+                                       || valueKind == ValueKind::Json
+                                       || valueKind == ValueKind::Unknown});
+    };
+    const QString objects = QStringLiteral("FROM %1.sqlite_schema m "
+                                           "WHERE m.type IN ('table', 'view') "
+                                           "AND m.name NOT LIKE 'sqlite!_%' ESCAPE '!' ");
     for (const QString &database : std::as_const(databases)) {
         auto rows = query(m_conn,
                           QStringLiteral("SELECT m.name, m.type, p.name, p.type "
@@ -174,33 +199,33 @@ Result<QList<SearchTable>> SqliteCatalog::searchableColumns(const ObjectPath &co
                                          "ORDER BY m.name, p.cid")
                               .arg(ident(database)),
                           {Value::text(database)});
-        if (!rows)
-            return fail(rows.error());
-        for (const catalog::Row &r : *rows) {
-            const QString name = text(r.at(0));
-            if (out.isEmpty() || out.last().path.last().name != name
-                || out.last().path.find(kind::Database) != database) {
-                const QLatin1StringView k = text(r.at(1)) == u"view" ? kind::View : kind::Table;
-                const ObjectPath path
-                    = ObjectPath{}
-                          .child({.kind = kind::Database, .name = database, .oid = {}})
-                          .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
-                          .child({.kind = k, .name = name, .oid = {}});
-                out.append({.path = path, .kind = k, .columns = {}});
+        if (rows) {
+            for (const catalog::Row &r : *rows) {
+                const QString name = text(r.at(0));
+                if (out.isEmpty() || out.last().path.last().name != name
+                    || out.last().path.find(kind::Database) != database)
+                    addTable(database, name, text(r.at(1)));
+                if (!r.at(2).isNull())
+                    addColumn(text(r.at(2)), text(r.at(3)));
             }
-            if (r.at(2).isNull())
+            continue;
+        }
+        // An object whose columns can't be read (a view over a dropped table) fails the join:
+        // read each one's columns on its own, and list those without any.
+        const QString list = u"SELECT m.name, m.type "_s + objects + u"ORDER BY m.name"_s;
+        auto names = query(m_conn, list.arg(ident(database)));
+        if (!names)
+            return fail(names.error());
+        for (const catalog::Row &n : *names) {
+            addTable(database, text(n.at(0)), text(n.at(1)));
+            auto columns = query(m_conn,
+                                 QStringLiteral("SELECT name, type FROM pragma_table_info(?, ?) "
+                                                "ORDER BY cid"),
+                                 {n.at(0), Value::text(database)});
+            if (!columns)
                 continue;
-            const QString type = text(r.at(3));
-            const ValueKind valueKind = kindForDeclaredType(type);
-            if (valueKind == ValueKind::Bytes)
-                continue;
-            // Columns without a declared type hold anything, usually text.
-            out.last().columns.append({.name = text(r.at(2)),
-                                       .type = type,
-                                       .kind = valueKind,
-                                       .textLike = valueKind == ValueKind::Text
-                                           || valueKind == ValueKind::Json
-                                           || valueKind == ValueKind::Unknown});
+            for (const catalog::Row &c : *columns)
+                addColumn(text(c.at(0)), text(c.at(1)));
         }
     }
     catalog::sortSearchTables(out);

@@ -4,6 +4,7 @@
 // through the meta connection (decision 043).
 #include "appdatabase.h"
 #include "completionsource.h"
+#include "databasesearch.h"
 #include "mysqldriver.h"
 #include "objecttreemodel.h"
 #include "owl/core/completion.h"
@@ -679,7 +680,118 @@ class TestSessionServers : public QObject
                 : u"DROP DATABASE IF EXISTS owl_cmp"_s);
     }
 
+    // Find in database (slice a2) over a saved session: the tab's own connection, text, JSON
+    // and (when asked) integer columns, binary left out, and the filter that opens a result.
+    // PostgreSQL searches every schema of the database; MySQL the tab's database.
+    void searchesDatabase(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
+    {
+        const bool pg = driver->id() == u"postgres";
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(server.params));
+        exec(*admin,
+             pg ? u"DROP SCHEMA IF EXISTS owl_dbsearch CASCADE"_s
+                : u"DROP DATABASE IF EXISTS owl_dbsearch"_s);
+        exec(*admin, pg ? u"CREATE SCHEMA owl_dbsearch"_s : u"CREATE DATABASE owl_dbsearch"_s);
+        exec(*admin,
+             u"CREATE TABLE owl_dbsearch.notes (id INTEGER, body TEXT, doc %1, qty INTEGER, "
+             u"data %2)"_s.arg(pg ? u"jsonb"_s : u"JSON"_s, pg ? u"bytea"_s : u"VARBINARY(8)"_s));
+        exec(*admin,
+             u"INSERT INTO owl_dbsearch.notes VALUES (1, 'Zebracorn one', NULL, 7731, NULL), "
+             u"(2, 'two', '{\"k\": \"zebracorn\"}', 2, NULL), (3, 'three', NULL, 3, NULL)"_s);
+        exec(*admin, u"CREATE TABLE owl_dbsearch.plain (t TEXT)"_s);
+        exec(*admin, u"INSERT INTO owl_dbsearch.plain VALUES ('nothing here')"_s);
+        exec(*admin, u"CREATE TABLE owl_dbsearch.bin (b %1)"_s.arg(pg ? u"bytea"_s : u"BLOB"_s));
+
+        QTemporaryDir dir;
+        AppDatabase db(u"search-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+
+        DatabaseSearch search(&manager);
+        search.setSessionId(info.id);
+        search.setTabId(u"find-1"_s);
+        if (!pg)
+            search.setDatabase(u"owl_dbsearch"_s);
+        search.setText(u"ZEBRACORN"_s);
+        // Rows in owl_dbsearch only: other tests use the same server at the same time.
+        const auto found = [&search] {
+            QStringList out;
+            for (int r = 0; r < search.rowCount(); ++r) {
+                const QModelIndex i = search.index(r);
+                const ObjectPath path
+                    = ObjectPath::fromVariant(i.data(DatabaseSearch::PathRole).toList());
+                if (path.find(kind::Schema) != u"owl_dbsearch"
+                    && path.find(kind::Database) != u"owl_dbsearch")
+                    continue;
+                out << i.data(DatabaseSearch::TableRole).toString() + u": "_s
+                        + i.data(DatabaseSearch::ColumnsRole).toStringList().join(u',') + u' '
+                        + QString::number(i.data(DatabaseSearch::RowsRole).toInt())
+                        + i.data(DatabaseSearch::ErrorRole).toString();
+            }
+            return out;
+        };
+        const QString notes = pg ? u"owl_dbsearch.notes"_s : u"notes"_s;
+        search.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
+        QCOMPARE(search.state(), DatabaseSearch::State::Finished);
+        QCOMPARE(found(), QStringList{notes + u": body,doc 2"_s});
+        if (!pg)
+            QCOMPARE(search.tablesTotal(), 2); // notes, plain: bin has nothing to search
+
+        // The filter finds the same rows.
+        int row = -1;
+        for (int r = 0; r < search.rowCount(); ++r) {
+            if (search.index(r).data(DatabaseSearch::TableRole).toString() == notes)
+                row = r;
+        }
+        QVERIFY(row >= 0);
+        const QString filter = search.openResult(row).value(u"filter"_s).toString();
+        QCOMPARE(rowsOf(*admin,
+                        u"SELECT id FROM owl_dbsearch.notes WHERE "_s + filter + u" ORDER BY id"_s),
+                 (QStringList{u"1"_s, u"2"_s}));
+
+        // Integers only with allTypes.
+        search.setText(u"773"_s);
+        search.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
+        QCOMPARE(found(), QStringList{});
+        search.setAllTypes(true);
+        search.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
+        QCOMPARE(found(), QStringList{notes + u": qty 1"_s});
+
+        Session *session = manager.session(info.id);
+        QVERIFY(session && session->tabWorker(u"find-1"_s));
+        search.release();
+        QVERIFY(!session->tabWorker(u"find-1"_s));
+        manager.close(info.id);
+        exec(*admin,
+             pg ? u"DROP SCHEMA IF EXISTS owl_dbsearch CASCADE"_s
+                : u"DROP DATABASE IF EXISTS owl_dbsearch"_s);
+    }
+
 private slots:
+    void searchesPostgres()
+    {
+        need(m_pg);
+        searchesDatabase(m_pg, std::make_shared<postgres::PgDriver>());
+    }
+
+    void searchesMySql()
+    {
+        need(m_mysql);
+        searchesDatabase(m_mysql, std::make_shared<mysql::MySqlDriver>());
+    }
+
     void completionFindsOtherSchemasPostgres()
     {
         need(m_pg);

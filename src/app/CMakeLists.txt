@@ -27,6 +27,7 @@ qt_add_qml_module(owlsql_app
         editorcontroller.h editorcontroller.cpp
         sqlcompleter.h sqlcompleter.cpp
         completionsource.h completionsource.cpp
+        databasesearch.h databasesearch.cpp
         editorhighlighter.h editorhighlighter.cpp
         historymodel.h historymodel.cpp
         historystore.h historystore.cpp
