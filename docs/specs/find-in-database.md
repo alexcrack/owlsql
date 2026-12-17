@@ -1,6 +1,6 @@
 # Find in database (decision 239)
 
-Status: in progress (§9): a1 and a2 built.
+Status: in progress (§9): slice a built (a1–a3).
 
 Find where a value is stored without knowing the schema: search every table's columns of one
 database for a piece of text, see which tables and columns hold it, and open a table filtered to
@@ -12,12 +12,16 @@ left out (§8).
 
 - Command `database.findText`, **Find in Database…** (Ctrl+Alt+F; Ctrl+Shift+F is the SQL
   formatter's, sql-editor.md §3), in the Query menu and the command palette. It searches the
-  session and database of the current tab, else of the tree's current row; with neither, it is
-  disabled.
+  session and database of the current tab (a query tab's database, the database in an object or
+  structure tab's path, a Find tab's own), else of the tree's current row; without a database
+  there, the one last expanded in the tree (`Sessions.currentDatabase()`), else the session's. With
+  neither a tab nor a tree row on a session, it is disabled. A database only counts for engines
+  with several per session (`Capability::MultipleDatabases`): SQLite's `main` is not a file.
 - Slice b: the tree's context menu on a database, schema, the tables group or selected tables
   opens it with that scope.
-- It opens a **Find tab** (a workspace tab kind, `"find"`) titled `Find: <text>` with the
-  `search` icon; several can be open, each with its own search.
+- It opens a **Find tab** (a workspace tab kind, `"find"`, `FindTab.qml`) titled `Find`, then
+  `Find: <text>` once a search starts, with the `search` icon and the focus in the text field;
+  several can be open, each with its own search and connection.
 
 ## 2. The Find tab
 
@@ -37,25 +41,28 @@ left out (§8).
 
 - **Find**: the text (required). **Match**: Contains (default), Exact, Starts with. **Match
   case** off by default.
-- **In**: the session and database (fixed for the tab), the schemas — all non-system ones by
-  default, or picked from a list (PostgreSQL; slice b). MySQL searches the tab's database (all
+- **In**: the session and database (fixed for the tab; "not connected" while it isn't), the
+  schemas — all non-system ones (picking them is slice b). MySQL searches the tab's database (all
   non-system ones when the session has none), SQLite every attached database.
 - **Rows per table**: how many matching rows are counted per table (default 100; a table with
   more shows `100+`). It bounds each table's work, not the result.
 - **Also numbers, dates and other types**: adds those columns, compared as text (§4).
 - **Include views**: views are searched too (off: they can be expensive); materialized views
   always are.
-- **Find** (Enter in the text field) starts; **Stop** cancels the running statement and the rest.
-  A new Find replaces the results.
+- **Find** (Enter in the text field) starts — connecting the session first if needed; **Stop**
+  cancels the running statement and the rest. A new Find replaces the results.
 - Results: only tables with matches or errors, in the order they finish; columns that matched;
-  the row count. Progress above them: tables done of total, how many with matches; when done,
-  `Searched 120 tables in 4.2 s · 5 with matches`. Tables without searchable columns are skipped
-  and counted in the summary.
-- **Open** (double-click, Enter, or the row's menu): the table's object tab with its WHERE box
-  set to the matching columns' conditions (§5); an object tab already open for that table gets
-  the filter. **Copy SQL** copies the SELECT that finds the rows.
-- The form's values are kept per tab and restored with the workspace; results are not — a
-  restored tab shows the form and "Run the search again" (slice b).
+  the row count, or the table's error in red (its tooltip has all of it). Progress above them: a
+  bar and tables done of total, how many with matches; when done,
+  `Searched 120 tables in 4.2 s · 5 with matches · 2 with nothing to search` (milliseconds under a
+  second). Tables without searchable columns are skipped and counted in the summary. With no
+  results: "Find text in every table" before a search, "Nothing found" after one.
+- **Open** (double-click, Enter, or the row's menu, Open Matching Rows): the table's object tab
+  with its WHERE box set to the matching columns' conditions (§5); an object tab already open for
+  that table gets the filter. **Copy SQL** copies the SELECT that finds the rows (slice b).
+- Closing the tab stops its search and closes its connection. Find tabs are not reopened with
+  the workspace yet; in slice b the form's values are kept per tab and restored, results are
+  not — a restored tab shows the form and "Run the search again".
 
 ## 3. How it runs
 
@@ -89,8 +96,9 @@ left out (§8).
   and the search goes on. A lost connection (`DbError::Category::Lost` / `Connection`) or the
   connection closing (session disconnected) stops it with the error above the results.
 - **Prod sessions** (safety level, decisions 015, 063) ask after the listing, when the number
-  of tables is known: "Search 120 tables of owl_playground on *prod-db*? Each table is read in
-  full." with Search / Cancel. Nothing is read before Search.
+  of tables is known: "Search 120 tables of owl_playground on “prod-db”? Each table is read in
+  full." (without a database name: "Search 120 tables on “prod-db”? …") with Search / Cancel.
+  Nothing is read before Search; Cancel stops the search.
 - The form's values are read when a search starts: editing them while it runs changes neither
   that search nor how its results open.
 
@@ -179,8 +187,12 @@ result is the matching columns' conditions joined with `OR`.
 - `tst_pg_catalog`, `tst_mysql_catalog` (PostgreSQL 13 / 18, MySQL / MariaDB): `searchableColumns()`
   for a schema / database and the whole server, and the conditions run against a fixture table:
   text, JSON, UUID, enum, char, a latin1 column, integers, case on and off.
-- `tst_ui_smoke`: the Find tab running, with results, in light and dark; opening a result shows
-  the object tab with its WHERE filled in; the prod confirmation.
+- `tst_ui_smoke` (`findInDatabase`, light and dark): the command from a query tab opens a Find
+  tab on its session; a search with views lists the tables with matches, `100+` and a failing
+  view's error, and titles the tab; opening a result shows the object tab with its WHERE filled
+  in and the matching rows; closing the tab closes its connection; a prod session connects, then
+  asks before searching. `tst_database_search`: a single-database engine ignores the tab's
+  database.
 
 ## 8. Not in v1
 

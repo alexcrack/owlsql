@@ -4,6 +4,7 @@
 #include "appcontext.h"
 #include "binaryvalue.h"
 #include "commandregistry.h"
+#include "databasesearch.h"
 #include "editorcontroller.h"
 #include "historymodel.h"
 #include "iconprovider.h"
@@ -13,6 +14,7 @@
 #include "objecttree.h"
 #include "objecttreemodel.h"
 #include "resultmodel.h"
+#include "session.h"
 #include "sessionlistmodel.h"
 #include "sessionmanager.h"
 #include "sessionstore.h"
@@ -1561,6 +1563,192 @@ private slots:
     }
 
     // Layout survives a restart: UiState writes to owlsql.db and the shell restores from it.
+    void findInDatabase_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Find in Database (specs/find-in-database.md §2): the command opens a Find tab on the current
+    // tab's session; a search lists the tables with matches and a failing view's error; opening a
+    // result shows its object tab with the WHERE filled in; a prod session asks first; closing the
+    // tab closes its connection.
+    void findInDatabase()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        auto *commands = owl::app::CommandRegistry::instance();
+        static QString liteId;
+        static QString prodId;
+        if (liteId.isEmpty()) {
+            const QString file = m_dataDir.filePath(u"find.db"_s);
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"find"_s);
+                db.setDatabaseName(file);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                for (
+                    const QString &sql : {
+                        u"CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT, notes TEXT)"_s,
+                        u"INSERT INTO customers VALUES (1, 'alice@example.com', NULL), "
+                        u"(2, 'bob@example.com', 'friend of Alice'), (3, 'carol@example.com', '')"_s,
+                        u"CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_email TEXT)"_s,
+                        u"INSERT INTO orders VALUES (1, 'alice@example.com'), (2, 'x')"_s,
+                        u"CREATE TABLE event_log (id INTEGER PRIMARY KEY, message TEXT)"_s,
+                        u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n "
+                        u"WHERE i < 150) INSERT INTO event_log SELECT i, 'alice login ' || i "
+                        u"FROM n"_s,
+                        u"CREATE TABLE images (id INTEGER PRIMARY KEY, data BLOB)"_s,
+                        // Fails when read: abs() of the smallest integer overflows.
+                        u"CREATE VIEW broken AS SELECT notes FROM customers "
+                        u"WHERE abs(-9223372036854775807 - 1) > 0"_s,
+                    })
+                    QVERIFY2(q.exec(sql), qPrintable(sql));
+            }
+            QSqlDatabase::removeDatabase(u"find"_s);
+            const auto add = [&](const QString &name, const QString &level) {
+                QVariantMap d = sessions->newDraft(u"sqlite"_s);
+                d.insert(u"name"_s, name);
+                d.insert(u"level"_s, level);
+                QVariantMap v = d.value(u"values"_s).toMap();
+                v.insert(u"database"_s, file);
+                d.insert(u"values"_s, v);
+                return sessions->save(d).value(u"id"_s).toString();
+            };
+            liteId = add(u"find-lite"_s, u"dev"_s);
+            prodId = add(u"find-prod"_s, u"prod"_s);
+            QVERIFY(!liteId.isEmpty() && !prodId.isEmpty());
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const int tabsBefore = window->property("tabCount").toInt();
+
+        // From a query tab on the session: a Find tab on the same session.
+        QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
+        QTRY_VERIFY(findItem(window->contentItem(), u"queryTab"_s));
+        QVERIFY(commands->isEnabled(u"database.findText"_s));
+        commands->trigger(u"database.findText"_s);
+        QTRY_VERIFY(findItem(window->contentItem(), u"findTab"_s));
+        QQuickItem *findTab = findItem(window->contentItem(), u"findTab"_s);
+        QCOMPARE(findTab->property("sessionId").toString(), liteId);
+        auto *search = findTab->property("searchModel").value<QAbstractItemModel *>();
+        QVERIFY(search);
+        QTest::qWait(150);
+        saveShot(window, u"find-empty-"_s + theme);
+
+        // Typed text, views included: three tables with matches and the failing view.
+        QQuickItem *field = findItem(findTab, u"findText"_s);
+        QVERIFY(field);
+        field->setProperty("text", u"alice"_s);
+        QCOMPARE(search->property("text").toString(), u"alice"_s);
+        search->setProperty("includeViews", true);
+        QVERIFY(QMetaObject::invokeMethod(findTab, "find"));
+        QTRY_COMPARE(search->property("state").toInt(),
+                     static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+        QCOMPARE(search->property("tablesMatched").toInt(), 3);
+        QCOMPARE(search->rowCount(), 4);
+        QCOMPARE(window->property("title").toString(), u"Find: alice — OwlSql"_s);
+        const QHash<int, QByteArray> roles = search->roleNames();
+        const auto role = [&](const QByteArray &name) {
+            return roles.key(name);
+        };
+        int customers = -1;
+        for (int row = 0; row < search->rowCount(); ++row) {
+            const QModelIndex index = search->index(row, 0);
+            const QString table = index.data(role("table")).toString();
+            if (table == u"customers"_s)
+                customers = row;
+            if (table == u"broken"_s)
+                QVERIFY(!index.data(role("error")).toString().isEmpty());
+            if (table == u"event_log"_s) {
+                QCOMPARE(index.data(role("rows")).toInt(), 100);
+                QVERIFY(index.data(role("more")).toBool());
+            }
+        }
+        QVERIFY(customers >= 0);
+        QCOMPARE(search->index(customers, 0).data(role("columns")).toStringList(),
+                 (QStringList{u"email"_s, u"notes"_s}));
+        QTest::qWait(150);
+        saveShot(window, u"find-results-"_s + theme);
+
+        // Opening a result: the object tab, its WHERE set to the matching columns' conditions.
+        const int findIndex = window->property("currentTab").toInt();
+        QVERIFY(QMetaObject::invokeMethod(findTab, "open", Q_ARG(int, customers)));
+        QTRY_VERIFY(findItem(window->contentItem(), u"objectTab"_s));
+        QQuickItem *where = findItem(window->contentItem(), u"whereField"_s);
+        QVERIFY(where);
+        QTRY_VERIFY(where->property("text").toString().contains(u"\"email\""_s));
+        QVERIFY(where->property("text").toString().contains(u" OR "_s));
+        QQuickItem *grid = findItem(window->contentItem(), u"dataGridTable"_s);
+        QVERIFY(grid);
+        QTRY_COMPARE(grid->property("rows").toInt(), 2);
+        QTest::qWait(250);
+        saveShot(window, u"find-opened-"_s + theme);
+
+        // Closing the Find tab closes its connection.
+        auto *session = sessions->session(liteId);
+        QVERIFY(session);
+        const QString tabId = findTab->property("tabId").toString();
+        QVERIFY(session->tabWorker(tabId));
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, findIndex),
+                                          Q_ARG(QVariant, true)));
+        QVERIFY(!session->tabWorker(tabId));
+
+        // A prod session: the search waits for confirmation after listing the tables.
+        QVERIFY(QMetaObject::invokeMethod(window, "openFind", Q_ARG(QString, prodId),
+                                          Q_ARG(QString, QString())));
+        QTRY_VERIFY(findItem(window->contentItem(), u"findTab"_s)
+                    && findItem(window->contentItem(), u"findTab"_s)->isVisible());
+        QQuickItem *prodTab = nullptr;
+        {
+            QList<QQuickItem *> tabs;
+            findItems(window->contentItem(), u"findTab"_s, tabs);
+            for (QQuickItem *t : tabs) {
+                if (t->property("sessionId").toString() == prodId)
+                    prodTab = t;
+            }
+        }
+        QVERIFY(prodTab);
+        auto *prodSearch = prodTab->property("searchModel").value<QAbstractItemModel *>();
+        QVERIFY(prodSearch);
+        prodSearch->setProperty("text", u"alice"_s);
+        QVERIFY(QMetaObject::invokeMethod(prodTab, "find")); // connects first
+        auto *confirm = prodTab->findChild<QObject *>(u"findConfirmDialog"_s);
+        QVERIFY(confirm);
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        QVERIFY(confirm->property("text").toString().contains(u"find-prod"_s));
+        QCOMPARE(prodSearch->rowCount(), 0);
+        QTest::qWait(150);
+        saveShot(window, u"find-prod-confirm-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "accept"));
+        QTRY_COMPARE(prodSearch->property("state").toInt(),
+                     static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+        QCOMPARE(prodSearch->property("tablesMatched").toInt(), 3);
+
+        while (window->property("tabCount").toInt() > tabsBefore)
+            QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                              Q_ARG(int, window->property("tabCount").toInt() - 1),
+                                              Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        sessions->close(prodId);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
     void layoutIsRestoredAfterRestart()
     {
         {
