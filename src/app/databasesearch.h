@@ -53,6 +53,9 @@ class DatabaseSearch : public QAbstractListModel
     // The scopes searched; empty: all of them.
     Q_PROPERTY(QStringList selectedScopes READ selectedScopes WRITE setSelectedScopes NOTIFY
                    formChanged FINAL)
+    // Only these tables, views or materialized views (their ObjectPaths, as QVariantLists: the
+    // tree's Find in Table…); empty: all. When set, selectedScopes and includeViews don't apply.
+    Q_PROPERTY(QVariantList tables READ tables WRITE setTables NOTIFY formChanged FINAL)
     Q_PROPERTY(State state READ state NOTIFY progressChanged FINAL)
     Q_PROPERTY(bool running READ isRunning NOTIFY progressChanged FINAL)
     // Tables to search (those with searchable columns), searched so far, with matches, and left
@@ -115,6 +118,8 @@ public:
     QString scopeKind() const { return m_scopeKind; }
     QStringList selectedScopes() const { return m_form.scopes; }
     void setSelectedScopes(const QStringList &scopes);
+    QVariantList tables() const;
+    void setTables(const QVariantList &tables);
 
     State state() const { return m_state; }
     bool isRunning() const;
@@ -167,6 +172,7 @@ private:
         bool includeViews = false;
         int rowsPerTable = DefaultRowsPerTable;
         QStringList scopes; // selected; empty: all
+        QList<ObjectPath> tables; // only these; empty: all
     };
     // A table to search, or searched: its searched columns and what they found.
     struct Item
@@ -186,6 +192,8 @@ private:
     void setScopes(const QStringList &scopes, const QString &kind);
     const IDialect *dialect() const;
     QString condition(const SearchColumn &column) const;
+    // Whether the listing keeps `table`: the tables, else views and scopes as the form says.
+    bool wanted(const SearchTable &table) const;
     void listed(quint64 generation, const Result<QList<SearchTable>> &tables);
     void next();
     void rows(const RowBatch &batch);

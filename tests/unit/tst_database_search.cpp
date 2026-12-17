@@ -440,6 +440,45 @@ private slots:
         QCOMPARE(s->selectedScopes(), QStringList());
     }
 
+    // Find in Table…: only the tree's table (its path has the group the catalog's may not), views
+    // too whatever includeViews says; the selected scopes don't apply.
+    void tables()
+    {
+        m_manager->open(m_attachedId);
+        QTRY_COMPARE(m_manager->state(m_attachedId), u"connected"_s);
+        const auto treePath = [](const QString &database, const QString &group, const QString &name,
+                                 const QLatin1StringView k) -> QVariant {
+            return ObjectPath{}
+                .child({.kind = kind::Database, .name = database, .oid = {}})
+                .child({.kind = kind::Group, .name = group, .oid = {}})
+                .child({.kind = k, .name = name, .oid = {}})
+                .toVariant();
+        };
+        const auto s = search(u"alice"_s, m_attachedId);
+        s->setSelectedScopes({u"archive"_s});
+        s->setTables({treePath(u"main"_s, u"tables"_s, u"customers"_s, kind::Table)});
+        QCOMPARE(s->tables().size(), 1);
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(results(*s), QStringList{u"customers: email,notes 2"_s});
+        QCOMPARE(s->tablesTotal(), 1);
+        QCOMPARE(s->tablesSkipped(), 0);
+
+        s->setTables({treePath(u"main"_s, u"views"_s, u"v_alice"_s, kind::View)});
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(results(*s), QStringList{u"v_alice: email 1"_s});
+
+        // Same name, other database: not the table.
+        s->setTables({treePath(u"archive"_s, u"tables"_s, u"customers"_s, kind::Table)});
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(s->tablesTotal(), 0);
+
+        s->setDatabase(u"other"_s);
+        QCOMPARE(s->tables(), QVariantList());
+    }
+
     // A tree path's database ("main") is not a file to open: SQLite's tab connection stays on
     // the session's file.
     void singleDatabaseIgnoresDatabase()

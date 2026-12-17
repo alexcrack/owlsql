@@ -19,6 +19,10 @@ Rectangle {
     signal structureRequested(string sessionId, var path, string name)
     // New Table… (decision 216): `tables` is the path of the Tables group it goes in.
     signal newTableRequested(string sessionId, var tables)
+    // Find in Database… / Find in Table… (specs/find-in-database.md §1): `database` empty for the
+    // session's; `options` {scope, includeViews, table}: the schema or SQLite database picked
+    // (empty: all), views included, the one table's path (null: all).
+    signal findRequested(string sessionId, string database, var options)
 
     // The session of the tree's current row (empty: none).
     property string currentSession
@@ -64,6 +68,51 @@ Rectangle {
         const index = tree.currentIndex();
         if (index.valid)
             ObjectTree.refresh(index);
+    }
+
+    // What Find in Database… / Find in Table… search from tree row `index`: {database, options}
+    // (see findRequested), or null where neither is offered.
+    function findTargetOf(index: var): var {
+        const node = ObjectTree.nodeInfo(index);
+        const options = {
+            scope: "",
+            includeViews: false,
+            table: null
+        };
+        if (node.nodeType === "session")
+            return {
+                database: "",
+                options: options
+            };
+        if (node.nodeType !== "object")
+            return null;
+        const path = node.path;
+        const last = path[path.length - 1];
+        if (last?.kind === "group") {
+            if (!["tables", "views", "matviews"].includes(last.name))
+                return null;
+            options.includeViews = last.name === "views";
+        } else if (["table", "view", "matview"].includes(last?.kind ?? "")) {
+            options.table = path;
+        } else if (!["database", "schema"].includes(last?.kind ?? "")) {
+            return null;
+        }
+        // SQLite's databases are attached ones, searched on the one connection: scopes.
+        const multiple = Sessions.info(node.sessionId).multipleDatabases === true;
+        const database = path.find(p => p.kind === "database")?.name ?? "";
+        const schema = path.find(p => p.kind === "schema")?.name ?? "";
+        options.scope = schema !== "" ? schema : multiple ? "" : database;
+        return {
+            database: multiple ? database : "",
+            options: options
+        };
+    }
+
+    // The tree's Find in Database… / Find in Table… on row `index`.
+    function findAt(index: var) {
+        const target = findTargetOf(index);
+        if (target)
+            root.findRequested(ObjectTree.sessionOf(index), target.database, target.options);
     }
 
     function focusFilter() {
@@ -286,6 +335,9 @@ Rectangle {
             return [];
         }
 
+        // What Find in Database… / Find in Table… searches from this row, or null.
+        readonly property var findTarget: index ? root.findTargetOf(index) : null
+
         function show(item: ObjectTreeRow, position: point) {
             row = item;
             index = tree.index(item.row, 0);
@@ -318,6 +370,14 @@ Rectangle {
             enabled: contextMenu.isOpen
             text: qsTr("New Table…")
             onTriggered: root.newTableRequested(contextMenu.sessionId, contextMenu.tablesPath)
+        }
+        MenuItem {
+            objectName: "findMenuItem"
+            visible: contextMenu.findTarget !== null
+            height: visible ? implicitHeight : 0
+            text: contextMenu.findTarget?.options.table ? qsTr("Find in Table…") : Commands.title(
+                                                              "database.findText")
+            onTriggered: root.findAt(contextMenu.index)
         }
         MenuItem {
             visible: contextMenu.onSession || contextMenu.onObject

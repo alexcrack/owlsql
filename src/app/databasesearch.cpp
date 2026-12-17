@@ -9,6 +9,8 @@
 
 #include <QSet>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
@@ -35,6 +37,13 @@ QString scopeOf(const ObjectPath &path)
     return schema.isEmpty() ? path.find(kind::Database) : schema;
 }
 
+// A table's path compared by its scope and name: the tree's path and the catalog's may differ in
+// the group between them.
+bool sameTable(const ObjectPath &a, const ObjectPath &b)
+{
+    return !a.isRoot() && !b.isRoot() && a.last().name == b.last().name && scopeOf(a) == scopeOf(b);
+}
+
 } // namespace
 
 DatabaseSearch::DatabaseSearch(QObject *parent)
@@ -59,6 +68,7 @@ void DatabaseSearch::setSessionId(const QString &id)
     m_sessionId = id;
     setScopes({}, {});
     setSelectedScopes({});
+    setTables({});
     emit sessionIdChanged();
 }
 
@@ -81,6 +91,7 @@ void DatabaseSearch::setDatabase(const QString &database)
     m_database = database;
     setScopes({}, {});
     setSelectedScopes({});
+    setTables({});
     emit databaseChanged();
 }
 
@@ -138,6 +149,30 @@ void DatabaseSearch::setSelectedScopes(const QStringList &scopes)
     if (scopes == m_form.scopes)
         return;
     m_form.scopes = scopes;
+    emit formChanged();
+}
+
+QVariantList DatabaseSearch::tables() const
+{
+    QVariantList out;
+    out.reserve(m_form.tables.size());
+    for (const ObjectPath &path : m_form.tables)
+        out.append(QVariant(path.toVariant())); // one item, not its parts
+    return out;
+}
+
+void DatabaseSearch::setTables(const QVariantList &tables)
+{
+    QList<ObjectPath> paths;
+    paths.reserve(tables.size());
+    for (const QVariant &table : tables) {
+        ObjectPath path = ObjectPath::fromVariant(table);
+        if (!path.isRoot())
+            paths << std::move(path);
+    }
+    if (paths == m_form.tables)
+        return;
+    m_form.tables = std::move(paths);
     emit formChanged();
 }
 
@@ -385,6 +420,17 @@ void DatabaseSearch::loadScopes()
     });
 }
 
+bool DatabaseSearch::wanted(const SearchTable &table) const
+{
+    // The tables asked for by name (Find in Table…): views too, whatever the scopes.
+    if (!m_run.tables.isEmpty())
+        return std::ranges::any_of(
+            m_run.tables, [&](const ObjectPath &path) { return sameTable(path, table.path); });
+    if (table.kind == kind::View && !m_run.includeViews)
+        return false;
+    return m_run.scopes.isEmpty() || m_run.scopes.contains(scopeOf(table.path));
+}
+
 void DatabaseSearch::listed(quint64 generation, const Result<QList<SearchTable>> &tables)
 {
     if (generation != m_generation || m_state != State::Listing)
@@ -394,9 +440,7 @@ void DatabaseSearch::listed(quint64 generation, const Result<QList<SearchTable>>
         return;
     }
     for (const SearchTable &table : *tables) {
-        if (table.kind == kind::View && !m_run.includeViews)
-            continue;
-        if (!m_run.scopes.isEmpty() && !m_run.scopes.contains(scopeOf(table.path)))
+        if (!wanted(table))
             continue;
         Item item{.table = table, .columns = {}, .matched = {}, .rows = 0, .error = {}};
         for (qsizetype i = 0; i < table.columns.size(); ++i) {

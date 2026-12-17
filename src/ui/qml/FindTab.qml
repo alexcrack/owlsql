@@ -72,6 +72,27 @@ Rectangle {
             search.selectedScopes = picked.length === search.scopes.length ? [] : picked;
     }
 
+    // The tree's Find in Database… / Find in Table… (Sidebar.findRequested): {scope,
+    // includeViews, table}.
+    function applyOptions(options: var) {
+        if (options.scope)
+            search.selectedScopes = [options.scope];
+        if (options.includeViews)
+            search.includeViews = true;
+        if (options.table)
+            search.tables = [options.table];
+    }
+
+    // The one table searched (Find in Table…): "schema.table" or "table"; empty: all of them.
+    function tableName(): string {
+        const path = search.tables[0];
+        if (!path)
+            return "";
+        const schema = path.find(p => p.kind === "schema")?.name ?? "";
+        const name = path[path.length - 1].name;
+        return schema !== "" ? schema + "." + name : name;
+    }
+
     function focusText() {
         findField.forceActiveFocus();
         findField.selectAll();
@@ -256,7 +277,7 @@ Rectangle {
                                                                                           qsTr("All databases")
 
                         objectName: "findScopes"
-                        visible: search.scopes.length > 1
+                        visible: search.scopes.length > 1 && search.tables.length === 0
                         small: true
                         text: (search.selectedScopes.length === 0 ? allText :
                                                                     search.selectedScopes.join(
@@ -320,6 +341,31 @@ Rectangle {
                     }
 
                     Label {
+                        visible: search.tables.length > 0
+                        text: "›"
+                        color: Theme.color.textMuted
+                    }
+
+                    // Find in Table…: the one table, until widened to the whole database.
+                    Label {
+                        objectName: "findTable"
+                        visible: search.tables.length > 0
+                        text: root.tableName()
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: 280
+                    }
+
+                    ToolButton {
+                        objectName: "findWholeDatabase"
+                        visible: search.tables.length > 0
+                        enabled: !search.running
+                        icon.name: "x"
+                        ToolTip.text: qsTr("Search the whole database")
+                        Accessible.name: ToolTip.text
+                        onClicked: search.tables = []
+                    }
+
+                    Label {
                         visible: !root.connected
                         text: root.sessionState === "connecting" ? qsTr("connecting…") : qsTr(
                                                                        "not connected")
@@ -369,6 +415,7 @@ Rectangle {
                     CheckBox {
                         objectName: "findIncludeViews"
                         text: qsTr("Include views")
+                        enabled: search.tables.length === 0
                         checked: search.includeViews
                         onToggled: search.includeViews = checked
                     }
