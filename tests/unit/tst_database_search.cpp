@@ -371,6 +371,18 @@ private slots:
     }
 
     // A search uses the tab's own connection, closed by release().
+    // A tree path's database ("main") is not a file to open: SQLite's tab connection stays on
+    // the session's file.
+    void singleDatabaseIgnoresDatabase()
+    {
+        const auto s = search(u"alice"_s);
+        s->setDatabase(u"main"_s);
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(s->state(), DatabaseSearch::State::Finished);
+        QCOMPARE(s->tablesMatched(), 3);
+    }
+
     void ownConnection()
     {
         const auto s = search(u"alice"_s);

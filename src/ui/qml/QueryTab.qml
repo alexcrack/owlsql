@@ -37,6 +37,8 @@ Rectangle {
     // The grid the window's grid commands act on (decision 220).
     readonly property var activeGrid: gridLoader.item
     readonly property bool isProd: session.level === "prod"
+    // The database the statements run in (empty: the session's).
+    readonly property string database: runner.database
     // A passing message from the grid (paste results), shown in the staged bar for a while.
     property string notice
     // The tab's transaction (decision 211), shown in the status bar: manual commit by default on

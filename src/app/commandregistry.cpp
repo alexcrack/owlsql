@@ -72,6 +72,8 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("query.runSelection", tr("Run Selection"), query, keys("Shift+F9")),
         command("query.cancel", tr("Cancel Query"), query),
         command("editor.complete", tr("Show Completions"), query, keys("Ctrl+Space")),
+        // Ctrl+Shift+F is the SQL formatter's (sql-editor.md §3).
+        command("database.findText", tr("Find in Database…"), query, keys("Ctrl+Alt+F")),
         command("changes.apply", tr("Apply Changes"), changes, keys("Ctrl+S")),
         command("changes.discard", tr("Discard Changes"), changes),
         command("changes.preview", tr("Preview Changes SQL"), changes),

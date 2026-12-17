@@ -123,6 +123,13 @@ ApplicationWindow {
         case "query.new":
             newQuery(Sessions.activeSession);
             break;
+        case "database.findText":
+        {
+            const scope = findScope();
+            if (scope)
+                openFind(scope.sessionId, scope.database);
+            break;
+        }
         case "query.runStatement":
             currentQueryTab()?.run("current");
             break;
@@ -249,6 +256,46 @@ ApplicationWindow {
         currentTab = tabsModel.count - 1;
         saveTabs();
         Qt.callLater(() => currentQueryTab()?.focusEditor());
+    }
+
+    // Find in Database's scope (specs/find-in-database.md §1): the session and database of the
+    // current tab, else of the tree's current row; null with neither.
+    function findScope(): var {
+        const tab = tabsModel.get(currentTab);
+        if (tab && tab.sessionId !== "") {
+            let database = "";
+            if (tab.kind === "query")
+                database = currentTabItem?.database ?? "";
+            else if (tab.kind === "find")
+                database = tab.path;
+            else if (tab.path !== "")
+                database = JSON.parse(tab.path).find(p => p.kind === "database")?.name ?? "";
+            return {
+                sessionId: tab.sessionId,
+                database: database || Sessions.currentDatabase(tab.sessionId)
+            };
+        }
+        return sidebar.currentScope();
+    }
+
+    // A Find tab (decision 242) on `database` (empty: the session's), with a connection of its
+    // own under a new id; several can be open.
+    property int findTabs: 0
+
+    function openFind(sessionId: string, database: string) {
+        if (sessionId === "" || Sessions.info(sessionId).id === undefined)
+            return;
+        findTabs += 1;
+        tabsModel.append({
+                             kind: "find",
+                             title: qsTr("Find"),
+                             icon: "search",
+                             sessionId: sessionId,
+                             path: database,
+                             bufferId: "find:" + Date.now() + ":" + findTabs
+                         });
+        currentTab = tabsModel.count - 1;
+        Qt.callLater(() => currentTabItem?.focusText());
     }
 
     function showWelcome() {
@@ -460,7 +507,7 @@ ApplicationWindow {
         let current = currentTab;
         for (let i = 0; i < tabsModel.count; ++i) {
             const tab = tabsModel.get(i);
-            if (isNewTable(tab)) { // not created: nothing to reopen
+            if (isNewTable(tab) || tab.kind === "find") { // nothing to reopen (yet)
                 if (i < currentTab)
                     current -= 1;
                 else if (i === currentTab)
@@ -525,6 +572,8 @@ ApplicationWindow {
             }
             queryTab?.release(); // closes its connection
             Buffers.remove(tab.bufferId);
+        } else if (tab.kind === "find") {
+            ((tabRepeater.itemAt(index) as Loader)?.item ?? null)?.release(); // its connection
         } else if ((tab.kind === "object" || tab.kind === "structure") && !confirmed) {
             const loader = tabRepeater.itemAt(index) as Loader;
             const changes = loader?.item?.changeCount ?? 0;
@@ -816,6 +865,13 @@ ApplicationWindow {
         enabled: tabsModel.get(window.currentTab)?.kind === "query"
     }
     CommandAction {
+        id: findInDatabaseAction
+
+        command: "database.findText"
+        enabled: (tabsModel.get(window.currentTab)?.sessionId ?? "") !== ""
+                 || sidebar.currentSession !== ""
+    }
+    CommandAction {
         id: manageSnippetsAction
 
         command: "snippet.manage"
@@ -983,6 +1039,10 @@ ApplicationWindow {
             }
             MenuSeparator {}
             MenuItem {
+                action: findInDatabaseAction
+            }
+            MenuSeparator {}
+            MenuItem {
                 action: insertSnippetAction
             }
             MenuItem {
@@ -1081,10 +1141,31 @@ ApplicationWindow {
                             anchors.fill: parent
                             required property string viewState
 
-                            active: kind === "object" || kind === "query" || kind === "structure"
+                            active: kind === "object" || kind === "query" || kind === "structure" || kind
+                                    === "find"
+
                             visible: index === window.currentTab
                             sourceComponent: kind === "query" ? queryTab : kind === "structure"
-                                                                ? structureTab : objectTab
+                                                                ? structureTab : kind === "find"
+                                                                  ? findTab : objectTab
+
+                            Component {
+                                id: findTab
+
+                                FindTab {
+                                    objectName: "findTab"
+                                    sessionId: tabLoader.sessionId
+                                    database: tabLoader.path
+                                    tabId: tabLoader.bufferId
+                                    onSearched: text => tabsModel.setProperty(tabLoader.index,
+                                                                              "title", qsTr(
+                                                                                  "Find: %1").arg(
+                                                                                  text))
+                                    onOpenRequested: (path, title, icon, filter)
+                                                     => window.openObject(sessionId, path, title,
+                                                                          icon, filter)
+                                }
+                            }
 
                             Component {
                                 id: objectTab

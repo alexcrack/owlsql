@@ -240,7 +240,11 @@ void DatabaseSearch::start()
         finish(State::Failed, tr("Not connected."));
         return;
     }
-    ConnectionWorker *worker = s->workerForTab(m_tabId, m_database);
+    // A database only means a connection of its own where a session has several (SQLite's
+    // "main" from a tree path is no file to open).
+    const bool multiple = s->driver()->capabilities().has(Capability::MultipleDatabases);
+    const QString database = multiple ? m_database : QString();
+    ConnectionWorker *worker = s->workerForTab(m_tabId, database);
     if (!worker) {
         finish(State::Failed, tr("Not connected."));
         return;
@@ -258,7 +262,7 @@ void DatabaseSearch::start()
     }
     // Engines that switch databases within a connection (MySQL) search the tab's database;
     // the others search what the connection reaches: all schemas, all attached databases.
-    const QString databaseName = m_database.isEmpty() ? s->info().params.database : m_database;
+    const QString databaseName = database.isEmpty() ? s->info().params.database : database;
     ObjectPath container;
     if (s->driver()->capabilities().has(Capability::DatabaseSwitchInSession)
         && !databaseName.isEmpty())

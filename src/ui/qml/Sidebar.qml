@@ -20,6 +20,22 @@ Rectangle {
     // New Table… (decision 216): `tables` is the path of the Tables group it goes in.
     signal newTableRequested(string sessionId, var tables)
 
+    // The session of the tree's current row (empty: none).
+    property string currentSession
+
+    // Find in Database's scope from the tree's current row: {sessionId, database}, or null.
+    function currentScope(): var {
+        const index = tree.currentIndex();
+        const sessionId = index.valid ? ObjectTree.sessionOf(index) : "";
+        if (sessionId === "")
+            return null;
+        const database = ObjectTree.pathOf(index).find(p => p.kind === "database")?.name ?? "";
+        return {
+            sessionId: sessionId,
+            database: database || Sessions.currentDatabase(sessionId)
+        };
+    }
+
     // Opens a table / view, or toggles anything else.
     function activate(index: var) {
         if (!index.valid)
@@ -171,6 +187,7 @@ Rectangle {
 
                 // Choosing a row of an open session makes it the active one (status bar, prod frame).
                 function onCurrentChanged(current: var, previous: var) {
+                    root.currentSession = ObjectTree.sessionOf(current);
                     if (tree.restoring)
                         return; // the row current at quit, selected again
                     ObjectTree.setCurrent(current);
