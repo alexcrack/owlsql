@@ -379,13 +379,13 @@ private slots:
         // The database: every non-system schema, partitions left out, views and matviews in.
         const Result<QList<SearchTable>> all = cat().searchableColumns(dbPath());
         QVERIFY(all);
-        QStringList fixture;
+        QStringList owlCat;
         for (const SearchTable &t : *all) {
             if (t.path.find(kind::Schema) == u"owl_cat")
-                fixture << t.kind + u':' + t.path.last().name;
+                owlCat << t.kind + u':' + t.path.last().name;
             QVERIFY(t.path.find(kind::Schema) != u"pg_catalog");
         }
-        QCOMPARE(fixture,
+        QCOMPARE(owlCat,
                  (QStringList{u"view:big_orders"_s, u"table:customer"_s, u"table:events"_s,
                               u"matview:order_totals"_s, u"table:orders"_s}));
 
