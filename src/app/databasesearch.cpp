@@ -7,6 +7,8 @@
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QSet>
+
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
@@ -24,6 +26,13 @@ TextMatch textMatch(DatabaseSearch::Match match)
         break;
     }
     return TextMatch::Contains;
+}
+
+// The schema a table is in, else its database (SQLite's attached ones): what scopes name.
+QString scopeOf(const ObjectPath &path)
+{
+    const QString schema = path.find(kind::Schema);
+    return schema.isEmpty() ? path.find(kind::Database) : schema;
 }
 
 } // namespace
@@ -48,6 +57,8 @@ void DatabaseSearch::setSessionId(const QString &id)
         return;
     stop();
     m_sessionId = id;
+    setScopes({}, {});
+    setSelectedScopes({});
     emit sessionIdChanged();
 }
 
@@ -68,6 +79,8 @@ void DatabaseSearch::setDatabase(const QString &database)
     if (Session *s = session())
         s->releaseTab(m_tabId);
     m_database = database;
+    setScopes({}, {});
+    setSelectedScopes({});
     emit databaseChanged();
 }
 
@@ -120,6 +133,23 @@ void DatabaseSearch::setRowsPerTable(int rows)
     emit formChanged();
 }
 
+void DatabaseSearch::setSelectedScopes(const QStringList &scopes)
+{
+    if (scopes == m_form.scopes)
+        return;
+    m_form.scopes = scopes;
+    emit formChanged();
+}
+
+void DatabaseSearch::setScopes(const QStringList &scopes, const QString &kind)
+{
+    if (scopes == m_scopes && kind == m_scopeKind)
+        return;
+    m_scopes = scopes;
+    m_scopeKind = kind;
+    emit scopesChanged();
+}
+
 bool DatabaseSearch::isRunning() const
 {
     return m_state == State::Listing || m_state == State::Confirming || m_state == State::Searching;
@@ -156,9 +186,12 @@ QVariant DatabaseSearch::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
     case TableRole: {
+        // Schemas always; SQLite's attached databases when more than one was searched.
         const QString schema = item.table.path.find(kind::Schema);
         const QString name = item.table.path.last().name;
-        return schema.isEmpty() ? name : schema + u'.' + name;
+        if (!schema.isEmpty())
+            return QString(schema + u'.' + name);
+        return m_qualify ? QString(item.table.path.find(kind::Database) + u'.' + name) : name;
     }
     case PathRole:
         return item.table.path.toVariant();
@@ -240,33 +273,17 @@ void DatabaseSearch::start()
         finish(State::Failed, tr("Not connected."));
         return;
     }
-    // A database only means a connection of its own where a session has several (SQLite's
-    // "main" from a tree path is no file to open).
-    const bool multiple = s->driver()->capabilities().has(Capability::MultipleDatabases);
-    const QString database = multiple ? m_database : QString();
-    ConnectionWorker *worker = s->workerForTab(m_tabId, database);
+    ConnectionWorker *worker = tabConnection(s);
     if (!worker) {
         finish(State::Failed, tr("Not connected."));
         return;
     }
-    if (m_worker != worker) {
-        if (m_worker)
-            m_worker->disconnect(this);
-        m_worker = worker;
-        // Closed under the search (disconnected, the tab released): it can't go on.
-        connect(worker, &QObject::destroyed, this, [this] {
-            m_job = nullptr; // the worker's child: deleted with it
-            if (isRunning())
-                finish(State::Failed, tr("The connection was closed."));
-        });
-    }
     // Engines that switch databases within a connection (MySQL) search the tab's database;
     // the others search what the connection reaches: all schemas, all attached databases.
-    const QString databaseName = database.isEmpty() ? s->info().params.database : database;
+    const QString database = databaseName(*s);
     ObjectPath container;
-    if (s->driver()->capabilities().has(Capability::DatabaseSwitchInSession)
-        && !databaseName.isEmpty())
-        container = container.child({.kind = kind::Database, .name = databaseName, .oid = {}});
+    if (s->driver()->capabilities().has(Capability::DatabaseSwitchInSession) && !database.isEmpty())
+        container = container.child({.kind = kind::Database, .name = database, .oid = {}});
 
     setState(State::Listing);
     // The answer is posted to the worker, which lives on this thread; the QPointer drops it if
@@ -287,6 +304,87 @@ void DatabaseSearch::start()
     });
 }
 
+QString DatabaseSearch::databaseName(const Session &s) const
+{
+    // A database only means a connection of its own where a session has several (SQLite's
+    // "main" from a tree path is no file to open).
+    if (!s.driver() || !s.driver()->capabilities().has(Capability::MultipleDatabases))
+        return {};
+    return m_database.isEmpty() ? s.info().params.database : m_database;
+}
+
+ConnectionWorker *DatabaseSearch::tabConnection(Session *s)
+{
+    const bool multiple = s->driver()->capabilities().has(Capability::MultipleDatabases);
+    ConnectionWorker *worker = s->workerForTab(m_tabId, multiple ? m_database : QString());
+    if (!worker || m_worker == worker)
+        return worker;
+    if (m_worker)
+        m_worker->disconnect(this);
+    m_worker = worker;
+    // Closed under the search (disconnected, the tab released): it can't go on.
+    connect(worker, &QObject::destroyed, this, [this] {
+        m_job = nullptr; // the worker's child: deleted with it
+        if (isRunning())
+            finish(State::Failed, tr("The connection was closed."));
+    });
+    return worker;
+}
+
+void DatabaseSearch::loadScopes()
+{
+    Session *s = session();
+    if (!s || s->state() != Session::State::Connected || !s->driver())
+        return;
+    const Capabilities caps = s->driver()->capabilities();
+    if (caps.has(Capability::DatabaseSwitchInSession)) {
+        setScopes({}, {}); // MySQL: the tab's one database
+        return;
+    }
+    ConnectionWorker *worker = tabConnection(s);
+    if (!worker)
+        return;
+    // PostgreSQL: the schemas of the connection's database (the root lists the server's
+    // databases, the connection's marked "current"); others: the root's databases.
+    const bool schemas = caps.has(Capability::MultipleDatabases);
+    const QString database = databaseName(*s);
+    const quint64 generation = ++m_scopesGeneration;
+    QPointer<DatabaseSearch> self(this);
+    worker->runTask([self, worker, generation, schemas, database](IConnection *connection) {
+        QStringList names;
+        if (connection) {
+            ICatalog &catalog = connection->catalog();
+            const Result<QList<ObjectNode>> roots = catalog.children({});
+            ObjectPath container;
+            for (const ObjectNode &n : roots ? *roots : QList<ObjectNode>{}) {
+                if (n.ref.kind != kind::Database)
+                    continue;
+                if (!schemas) {
+                    if (!n.isSystem)
+                        names << n.ref.name;
+                } else if (n.ref.name == database
+                           || (database.isEmpty() && n.badges.value(u"current"_s).toBool())) {
+                    container = ObjectPath{}.child(n.ref);
+                }
+            }
+            if (schemas && !container.isRoot()) {
+                const Result<QList<ObjectNode>> children = catalog.children(container);
+                for (const ObjectNode &n : children ? *children : QList<ObjectNode>{}) {
+                    if (n.ref.kind == kind::Schema && !n.isSystem)
+                        names << n.ref.name;
+                }
+            }
+        }
+        QMetaObject::invokeMethod(
+            worker,
+            [self, generation, schemas, names = std::move(names)] {
+                if (self && generation == self->m_scopesGeneration)
+                    self->setScopes(names, schemas ? u"schema"_s : u"database"_s);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
 void DatabaseSearch::listed(quint64 generation, const Result<QList<SearchTable>> &tables)
 {
     if (generation != m_generation || m_state != State::Listing)
@@ -297,6 +395,8 @@ void DatabaseSearch::listed(quint64 generation, const Result<QList<SearchTable>>
     }
     for (const SearchTable &table : *tables) {
         if (table.kind == kind::View && !m_run.includeViews)
+            continue;
+        if (!m_run.scopes.isEmpty() && !m_run.scopes.contains(scopeOf(table.path)))
             continue;
         Item item{.table = table, .columns = {}, .matched = {}, .rows = 0, .error = {}};
         for (qsizetype i = 0; i < table.columns.size(); ++i) {
@@ -311,6 +411,10 @@ void DatabaseSearch::listed(quint64 generation, const Result<QList<SearchTable>>
         m_queue.append(std::move(item));
     }
     m_total = static_cast<int>(m_queue.size());
+    QSet<QString> scopes;
+    for (const Item &item : std::as_const(m_queue))
+        scopes.insert(scopeOf(item.table.path));
+    m_qualify = scopes.size() > 1;
     const Session *s = session();
     if (s && s->info().safetyLevel == SafetyLevel::Prod && m_total > 0) {
         setState(State::Confirming);

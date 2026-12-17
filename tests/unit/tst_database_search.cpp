@@ -36,6 +36,7 @@ class TestDatabaseSearch : public QObject
     std::unique_ptr<SessionManager> m_manager;
     QString m_sessionId;
     QString m_prodId;
+    QString m_attachedId; // the shop file with archive.db attached
 
     void execInTarget(const QStringList &statements)
     {
@@ -66,11 +67,12 @@ class TestDatabaseSearch : public QObject
         return out;
     }
 
-    QString saveSession(const QString &name, const QString &level)
+    QString saveSession(const QString &name, const QString &level, const QString &startup = {})
     {
         QVariantMap d = m_manager->newDraft(u"sqlite"_s);
         d.insert(u"name"_s, name);
         d.insert(u"level"_s, level);
+        d.insert(u"startupScript"_s, startup);
         QVariantMap values = d.value(u"values"_s).toMap();
         values.insert(u"database"_s, m_dbFile);
         d.insert(u"values"_s, values);
@@ -142,6 +144,19 @@ private slots:
         m_prodId = saveSession(u"shop prod"_s, u"prod"_s);
         QVERIFY(!m_sessionId.isEmpty());
         QVERIFY(!m_prodId.isEmpty());
+        const QString archive = m_dir.filePath(u"archive.db"_s);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"archive"_s);
+            db.setDatabaseName(archive);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(u"CREATE TABLE old_customers (email TEXT)"_s));
+            QVERIFY(q.exec(u"INSERT INTO old_customers VALUES ('alice@old.example.com'), ('x')"_s));
+        }
+        QSqlDatabase::removeDatabase(u"archive"_s);
+        m_attachedId = saveSession(u"shop attached"_s, u"dev"_s,
+                                   u"ATTACH DATABASE '%1' AS archive"_s.arg(archive));
+        QVERIFY(!m_attachedId.isEmpty());
     }
 
     void init()
@@ -154,6 +169,7 @@ private slots:
     {
         m_manager->close(m_sessionId);
         m_manager->close(m_prodId);
+        m_manager->close(m_attachedId);
     }
 
     // Text columns by default: tables with matches in name order, the columns that matched, the
@@ -371,6 +387,59 @@ private slots:
     }
 
     // A search uses the tab's own connection, closed by release().
+    // SQLite's attached databases are the scopes; a session with one database has just "main".
+    void scopes()
+    {
+        const auto plain = search(u"alice"_s);
+        plain->loadScopes();
+        QTRY_COMPARE(plain->scopes(), QStringList{u"main"_s});
+        QCOMPARE(plain->scopeKind(), u"database"_s);
+
+        m_manager->open(m_attachedId);
+        QTRY_COMPARE(m_manager->state(m_attachedId), u"connected"_s);
+        const auto attached = search(u"alice"_s, m_attachedId);
+        QSignalSpy changed(attached.get(), &DatabaseSearch::scopesChanged);
+        attached->loadScopes();
+        QTRY_COMPARE(attached->scopes(), (QStringList{u"main"_s, u"archive"_s}));
+        QCOMPARE(changed.size(), 1);
+
+        // Not connected: nothing to list.
+        m_manager->close(m_attachedId);
+        const auto closed = search(u"alice"_s, m_attachedId);
+        closed->loadScopes();
+        QTest::qWait(50);
+        QCOMPARE(closed->scopes(), QStringList());
+    }
+
+    // Only the selected scopes are searched; with several searched, results name their database.
+    void selectedScopes()
+    {
+        m_manager->open(m_attachedId);
+        QTRY_COMPARE(m_manager->state(m_attachedId), u"connected"_s);
+        const auto s = search(u"alice"_s, m_attachedId);
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(
+            results(*s),
+            (QStringList{u"archive.old_customers: email 1"_s, u"main.customers: email,notes 2"_s,
+                         u"main.logs: msg 30"_s, u"main.orders: customer_email 1"_s}));
+
+        s->setSelectedScopes({u"archive"_s});
+        s->start();
+        QVERIFY(done(*s));
+        QCOMPARE(results(*s), QStringList{u"old_customers: email 1"_s});
+        QCOMPARE(s->tablesTotal(), 1);
+        QCOMPARE(s->tablesSkipped(), 0); // left out by scope, not skipped
+
+        // Opening a result in an attached database finds its rows.
+        const QVariantMap open = s->openResult(0);
+        QCOMPARE(open.value(u"title"_s).toString(), u"old_customers"_s);
+
+        // Another database clears the selection.
+        s->setDatabase(u"other"_s);
+        QCOMPARE(s->selectedScopes(), QStringList());
+    }
+
     // A tree path's database ("main") is not a file to open: SQLite's tab connection stays on
     // the session's file.
     void singleDatabaseIgnoresDatabase()

@@ -44,6 +44,15 @@ class DatabaseSearch : public QAbstractListModel
     Q_PROPERTY(bool allTypes READ allTypes WRITE setAllTypes NOTIFY formChanged FINAL)
     Q_PROPERTY(bool includeViews READ includeViews WRITE setIncludeViews NOTIFY formChanged FINAL)
     Q_PROPERTY(int rowsPerTable READ rowsPerTable WRITE setRowsPerTable NOTIFY formChanged FINAL)
+    // What the search can be narrowed to (loadScopes()): PostgreSQL's schemas of the tab's
+    // database, SQLite's attached databases; none for MySQL (one database per tab). System ones
+    // are left out.
+    Q_PROPERTY(QStringList scopes READ scopes NOTIFY scopesChanged FINAL)
+    // What scopes are: "schema", "database", or empty (nothing to choose).
+    Q_PROPERTY(QString scopeKind READ scopeKind NOTIFY scopesChanged FINAL)
+    // The scopes searched; empty: all of them.
+    Q_PROPERTY(QStringList selectedScopes READ selectedScopes WRITE setSelectedScopes NOTIFY
+                   formChanged FINAL)
     Q_PROPERTY(State state READ state NOTIFY progressChanged FINAL)
     Q_PROPERTY(bool running READ isRunning NOTIFY progressChanged FINAL)
     // Tables to search (those with searchable columns), searched so far, with matches, and left
@@ -102,6 +111,10 @@ public:
     void setIncludeViews(bool on);
     int rowsPerTable() const { return m_form.rowsPerTable; }
     void setRowsPerTable(int rows); // at least 1
+    QStringList scopes() const { return m_scopes; }
+    QString scopeKind() const { return m_scopeKind; }
+    QStringList selectedScopes() const { return m_form.scopes; }
+    void setSelectedScopes(const QStringList &scopes);
 
     State state() const { return m_state; }
     bool isRunning() const;
@@ -118,6 +131,8 @@ public:
 
     // Starts a search with the form's values, replacing the results (and a running search).
     Q_INVOKABLE void start();
+    // Lists the scopes on the tab's connection (opening it); scopesChanged when they arrive.
+    Q_INVOKABLE void loadScopes();
     // A prod session's search, waiting after the listing: runs it.
     Q_INVOKABLE void confirm();
     // Cancels the running statement and drops the tables not searched yet.
@@ -138,6 +153,7 @@ signals:
     void databaseChanged();
     void formChanged();
     void progressChanged();
+    void scopesChanged();
     // A prod session's search lists `tables` tables and waits for confirm() or stop().
     void confirmationNeeded(int tables);
 
@@ -150,6 +166,7 @@ private:
         bool allTypes = false;
         bool includeViews = false;
         int rowsPerTable = DefaultRowsPerTable;
+        QStringList scopes; // selected; empty: all
     };
     // A table to search, or searched: its searched columns and what they found.
     struct Item
@@ -162,6 +179,11 @@ private:
     };
 
     Session *session() const;
+    // The tab's connection (opened on first use), watched for closing under a search.
+    ConnectionWorker *tabConnection(Session *s);
+    // The tab's database: the one set, else the session's ("" for engines with one per session).
+    QString databaseName(const Session &s) const;
+    void setScopes(const QStringList &scopes, const QString &kind);
     const IDialect *dialect() const;
     QString condition(const SearchColumn &column) const;
     void listed(quint64 generation, const Result<QList<SearchTable>> &tables);
@@ -186,6 +208,10 @@ private:
     QElapsedTimer m_timer;
     qint64 m_finalElapsed = -1;
     quint64 m_generation = 0;
+    quint64 m_scopesGeneration = 0;
+    QStringList m_scopes;
+    QString m_scopeKind;
+    bool m_qualify = false; // results name their database (several SQLite ones searched)
     QList<Item> m_queue; // tables still to search
     Item m_current; // the table being searched
     QList<Item> m_results; // tables with matches or errors, in the order they finished

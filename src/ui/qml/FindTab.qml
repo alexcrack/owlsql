@@ -59,6 +59,19 @@ Rectangle {
         search.release();
     }
 
+    // The schema picker (specs §2): an empty selection searches all of them.
+    function scopeChecked(name: string): bool {
+        return search.selectedScopes.length === 0 || search.selectedScopes.includes(name);
+    }
+
+    // Checks or unchecks one; at least one stays checked.
+    function setScope(name: string, on: bool) {
+        const before = search.selectedScopes.length === 0 ? search.scopes : search.selectedScopes;
+        const picked = search.scopes.filter(n => n === name ? on : before.includes(n));
+        if (picked.length > 0)
+            search.selectedScopes = picked.length === search.scopes.length ? [] : picked;
+    }
+
     function focusText() {
         findField.forceActiveFocus();
         findField.selectAll();
@@ -96,6 +109,8 @@ Rectangle {
     }
 
     color: Theme.color.bgCanvas
+    Component.onCompleted: if (connected)
+                               search.loadScopes()
 
     DatabaseSearch {
         id: search
@@ -123,6 +138,8 @@ Rectangle {
                 return;
             root.session = Sessions.info(sessionId);
             root.sessionState = Sessions.state(sessionId);
+            if (root.sessionState === "connected")
+                search.loadScopes();
             if (!root.pendingStart)
                 return;
             if (root.sessionState === "connected") {
@@ -222,6 +239,84 @@ Rectangle {
                                                          root.database) : root.session.name ?? ""
                         elide: Text.ElideRight
                         Layout.maximumWidth: 360
+                    }
+
+                    Label {
+                        visible: scopeButton.visible
+                        text: "›"
+                        color: Theme.color.textMuted
+                    }
+
+                    // The schemas (PostgreSQL) or attached databases (SQLite) searched.
+                    Button {
+                        id: scopeButton
+
+                        readonly property string allText: search.scopeKind === "schema" ? qsTr(
+                                                                                              "All schemas") :
+                                                                                          qsTr("All databases")
+
+                        objectName: "findScopes"
+                        visible: search.scopes.length > 1
+                        small: true
+                        text: (search.selectedScopes.length === 0 ? allText :
+                                                                    search.selectedScopes.join(
+                                                                        ", ")) + "  ▾"
+                        enabled: !search.running
+                        Layout.maximumWidth: 280
+                        Accessible.name: search.scopeKind === "schema" ? qsTr("Schemas") : qsTr(
+                                                                             "Databases")
+                        onClicked: scopePopup.open()
+
+                        Popup {
+                            id: scopePopup
+
+                            objectName: "findScopePopup"
+                            y: scopeButton.height + 2
+                            width: 240
+                            padding: Theme.space.s
+                            onAboutToShow: search.loadScopes()
+
+                            contentItem: ColumnLayout {
+                                spacing: 0
+
+                                CheckBox {
+                                    objectName: "findAllScopes"
+                                    text: scopeButton.allText
+                                    checkState: search.selectedScopes.length === 0 ? Qt.Checked :
+                                                                                     Qt.PartiallyChecked
+                                    nextCheckState: () => Qt.Checked
+                                    onClicked: search.selectedScopes = []
+                                }
+
+                                MenuSeparator {
+                                    Layout.fillWidth: true
+                                }
+
+                                ListView {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(contentHeight, 320)
+                                    clip: true
+                                    model: search.scopes
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: ScrollBar {}
+
+                                    delegate: CheckBox {
+                                        id: scopeBox
+
+                                        required property string modelData
+
+                                        width: ListView.view.width
+                                        text: modelData
+                                        checked: root.scopeChecked(modelData)
+                                        onToggled: {
+                                            root.setScope(modelData, checked);
+                                            checked = Qt.binding(() => root.scopeChecked(
+                                                                           scopeBox.modelData));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Label {
