@@ -167,13 +167,14 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
 - [ ] Find in database (specs/find-in-database.md, decision 239):
-  - [ ] a. The Find tab over the current database (decision 240):
+  - [x] a. The Find tab over the current database (decision 240):
     - [x] a1. Core: `ICatalog::searchableColumns()` per engine, `IDialect::findTextCondition()`
       (coreApi 19) — #76.
     - [x] a2. App: `DatabaseSearch`, one statement per table on the tab's own connection; rows
       per table, progress, Stop, errors per table; the filter for opening a result (decision
       241) — #77.
-    - [ ] a3. UI: the Find tab and command; results, prod confirmation, open a result filtered.
+    - [x] a3. UI: the Find tab and command; results, prod confirmation, open a result filtered
+      (decision 242) — #78.
   - [ ] b. Scope from the tree's context menu, schema picker, the form restored with the
     workspace, Copy SQL.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
