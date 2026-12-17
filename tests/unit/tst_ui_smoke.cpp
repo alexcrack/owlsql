@@ -1583,8 +1583,19 @@ private slots:
         auto *commands = owl::app::CommandRegistry::instance();
         static QString liteId;
         static QString prodId;
+        static QString attachedId;
         if (liteId.isEmpty()) {
             const QString file = m_dataDir.filePath(u"find.db"_s);
+            const QString archive = m_dataDir.filePath(u"find-archive.db"_s);
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"findArchive"_s);
+                db.setDatabaseName(archive);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec(u"CREATE TABLE old_customers (email TEXT)"_s));
+                QVERIFY(q.exec(u"INSERT INTO old_customers VALUES ('alice@old.example.com')"_s));
+            }
+            QSqlDatabase::removeDatabase(u"findArchive"_s);
             {
                 QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"find"_s);
                 db.setDatabaseName(file);
@@ -1609,18 +1620,22 @@ private slots:
                     QVERIFY2(q.exec(sql), qPrintable(sql));
             }
             QSqlDatabase::removeDatabase(u"find"_s);
-            const auto add = [&](const QString &name, const QString &level) {
-                QVariantMap d = sessions->newDraft(u"sqlite"_s);
-                d.insert(u"name"_s, name);
-                d.insert(u"level"_s, level);
-                QVariantMap v = d.value(u"values"_s).toMap();
-                v.insert(u"database"_s, file);
-                d.insert(u"values"_s, v);
-                return sessions->save(d).value(u"id"_s).toString();
-            };
+            const auto add
+                = [&](const QString &name, const QString &level, const QString &startup = {}) {
+                      QVariantMap d = sessions->newDraft(u"sqlite"_s);
+                      d.insert(u"name"_s, name);
+                      d.insert(u"level"_s, level);
+                      d.insert(u"startupScript"_s, startup);
+                      QVariantMap v = d.value(u"values"_s).toMap();
+                      v.insert(u"database"_s, file);
+                      d.insert(u"values"_s, v);
+                      return sessions->save(d).value(u"id"_s).toString();
+                  };
             liteId = add(u"find-lite"_s, u"dev"_s);
             prodId = add(u"find-prod"_s, u"prod"_s);
-            QVERIFY(!liteId.isEmpty() && !prodId.isEmpty());
+            attachedId = add(u"find-attached"_s, u"dev"_s,
+                             u"ATTACH DATABASE '%1' AS archive"_s.arg(archive));
+            QVERIFY(!liteId.isEmpty() && !prodId.isEmpty() && !attachedId.isEmpty());
         }
 
         QQmlApplicationEngine engine;
@@ -1740,12 +1755,55 @@ private slots:
                      static_cast<int>(owl::app::DatabaseSearch::State::Finished));
         QCOMPARE(prodSearch->property("tablesMatched").toInt(), 3);
 
+        // Attached databases: the picker lists them; one picked, only it is searched.
+        sessions->open(attachedId);
+        QTRY_COMPARE(sessions->state(attachedId), u"connected"_s);
+        QVERIFY(QMetaObject::invokeMethod(window, "openFind", Q_ARG(QString, attachedId),
+                                          Q_ARG(QString, QString())));
+        QQuickItem *scopedTab = nullptr;
+        QTRY_VERIFY([&] {
+            QList<QQuickItem *> tabs;
+            findItems(window->contentItem(), u"findTab"_s, tabs);
+            for (QQuickItem *t : tabs) {
+                if (t->property("sessionId").toString() == attachedId)
+                    scopedTab = t;
+            }
+            return scopedTab != nullptr;
+        }());
+        auto *scoped = scopedTab->property("searchModel").value<QAbstractItemModel *>();
+        QTRY_COMPARE(scoped->property("scopes").toStringList(),
+                     (QStringList{u"main"_s, u"archive"_s}));
+        QQuickItem *scopes = findItem(scopedTab, u"findScopes"_s);
+        QVERIFY(scopes);
+        QTRY_VERIFY(scopes->isVisible());
+        QVERIFY(scopes->property("text").toString().startsWith(u"All databases"_s));
+        QVERIFY(QMetaObject::invokeMethod(scopedTab, "setScope", Q_ARG(QString, u"main"_s),
+                                          Q_ARG(bool, false)));
+        QCOMPARE(scoped->property("selectedScopes").toStringList(), QStringList{u"archive"_s});
+        QVERIFY(QMetaObject::invokeMethod(scopedTab, "setScope", Q_ARG(QString, u"archive"_s),
+                                          Q_ARG(bool, false))); // the last one stays
+        QCOMPARE(scoped->property("selectedScopes").toStringList(), QStringList{u"archive"_s});
+        scoped->setProperty("text", u"alice"_s);
+        QVERIFY(QMetaObject::invokeMethod(scopedTab, "find"));
+        QTRY_COMPARE(scoped->property("state").toInt(),
+                     static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+        QCOMPARE(scoped->rowCount(), 1);
+        QVERIFY(QMetaObject::invokeMethod(scopes, "clicked"));
+        auto *scopePopup = scopedTab->findChild<QObject *>(u"findScopePopup"_s);
+        QVERIFY(scopePopup);
+        QTRY_VERIFY(scopePopup->property("opened").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"find-scopes-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(scopePopup, "close"));
+        QTRY_VERIFY(!scopePopup->property("visible").toBool());
+
         while (window->property("tabCount").toInt() > tabsBefore)
             QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
                                               Q_ARG(int, window->property("tabCount").toInt() - 1),
                                               Q_ARG(QVariant, true)));
         sessions->close(liteId);
         sessions->close(prodId);
+        sessions->close(attachedId);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

@@ -769,6 +769,29 @@ class TestSessionServers : public QObject
         QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
         QCOMPARE(found(), QStringList{notes + u": qty 1"_s});
 
+        // Scopes: PostgreSQL's schemas of the connection's database (system ones left out), a
+        // search narrowed to one of them; none on MySQL (one database per tab).
+        search.loadScopes();
+        if (pg) {
+            QTRY_VERIFY_WITH_TIMEOUT(search.scopes().contains(u"owl_dbsearch"_s), 15000);
+            QCOMPARE(search.scopeKind(), u"schema"_s);
+            QVERIFY(search.scopes().contains(u"public"_s));
+            QVERIFY(!search.scopes().contains(u"pg_catalog"_s));
+            QVERIFY(!search.scopes().contains(u"information_schema"_s));
+            search.setSelectedScopes({u"owl_dbsearch"_s});
+            search.start();
+            QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
+            QCOMPARE(found(), QStringList{notes + u": qty 1"_s});
+            QCOMPARE(search.rowCount(), 1); // nothing from other schemas
+            search.setSelectedScopes({u"public"_s});
+            search.start();
+            QTRY_VERIFY_WITH_TIMEOUT(!search.isRunning(), 30000);
+            QCOMPARE(found(), QStringList{});
+        } else {
+            QTest::qWait(100);
+            QCOMPARE(search.scopes(), QStringList());
+        }
+
         Session *session = manager.session(info.id);
         QVERIFY(session && session->tabWorker(u"find-1"_s));
         search.release();

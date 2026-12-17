@@ -1,6 +1,6 @@
 # Find in database (decision 239)
 
-Status: in progress (§9): slice a built (a1–a3).
+Status: in progress (§9): slice a built (a1–a3), b1 built.
 
 Find where a value is stored without knowing the schema: search every table's columns of one
 database for a piece of text, see which tables and columns hold it, and open a table filtered to
@@ -17,8 +17,10 @@ left out (§8).
   there, the one last expanded in the tree (`Sessions.currentDatabase()`), else the session's. With
   neither a tab nor a tree row on a session, it is disabled. A database only counts for engines
   with several per session (`Capability::MultipleDatabases`): SQLite's `main` is not a file.
-- Slice b: the tree's context menu on a database, schema, the tables group or selected tables
-  opens it with that scope.
+- Slice b2: the tree's context menu on a session, database, schema, the Tables or Views group
+  (**Find in Database…**) or a table, view or materialized view (**Find in Table…**) opens it with
+  that scope: the schema picked, views included from the Views group, or that one table. The tree
+  selects one row at a time, so "selected tables" is the one under the menu.
 - It opens a **Find tab** (a workspace tab kind, `"find"`, `FindTab.qml`) titled `Find`, then
   `Find: <text>` once a search starts, with the `search` icon and the focus in the text field;
   several can be open, each with its own search and connection.
@@ -41,9 +43,16 @@ left out (§8).
 
 - **Find**: the text (required). **Match**: Contains (default), Exact, Starts with. **Match
   case** off by default.
-- **In**: the session and database (fixed for the tab; "not connected" while it isn't), the
-  schemas — all non-system ones (picking them is slice b). MySQL searches the tab's database (all
-  non-system ones when the session has none), SQLite every attached database.
+- **In**: the session and database (fixed for the tab; "not connected" while it isn't), then a
+  picker of the **schemas** (PostgreSQL) or **attached databases** (SQLite) searched: a button
+  showing `All schemas` / `All databases` or the picked names, opening a checklist with an
+  "All …" box (checked, or partly when some are picked; clicking it picks all) and one box per
+  scope. At least one stays checked; picking every one is the same as all. System schemas aren't
+  listed (and never searched unless asked for by name, §6). The list is read on the tab's
+  connection when the session connects and again each time the checklist opens. Shown only with
+  more than one to choose from; MySQL has none: it searches the tab's database (all non-system
+  ones when the session has none). With several SQLite databases searched, results name theirs
+  (`archive.old_customers`).
 - **Rows per table**: how many matching rows are counted per table (default 100; a table with
   more shows `100+`). It bounds each table's work, not the result.
 - **Also numbers, dates and other types**: adds those columns, compared as text (§4).
@@ -158,11 +167,18 @@ result is the matching columns' conditions joined with `OR`.
 - App: `DatabaseSearch` (`src/app/databasesearch.h`, a `QAbstractListModel`, QML element):
   - binding: `sessionId`, `tabId`, `database` (empty: the session's);
   - form: `text`, `matchMode` (`Contains`, `Exact`, `StartsWith`), `matchCase`, `allTypes`,
-    `includeViews`, `rowsPerTable` (default 100);
+    `includeViews`, `rowsPerTable` (default 100), `selectedScopes` (empty: all);
+  - scopes: `loadScopes()` lists `scopes` on the tab's connection — PostgreSQL: the schemas of
+    its database (`children()` of the database node), `scopeKind` `"schema"`; others without
+    `DatabaseSwitchInSession` (SQLite): the root's databases, `"database"`; MySQL: none. System
+    ones are left out. A table's scope is its path's schema, else its database; the listing
+    drops tables outside `selectedScopes` (not counted as skipped). Changing the session or
+    database clears both;
   - progress: `state` (`Idle`, `Listing`, `Confirming`, `Searching`, `Finished`, `Stopped`,
     `Failed`), `running`, `tablesTotal` / `tablesDone` / `tablesMatched` / `tablesSkipped`,
     `elapsedMs`, `error`;
-  - rows: one per table with matches or an error — `table` (`schema.table` or `table`), `path`,
+  - rows: one per table with matches or an error — `table` (`schema.table`, `database.table`
+    when several SQLite databases were searched, or `table`), `path`,
     `kind`, `icon`, `columns` (those that matched), `rows`, `more`, `error`;
   - `start()`, `confirm()` (after `confirmationNeeded(tables)` on a prod session), `stop()`,
     `release()` (closes the tab's connection), `openResult(row)` → `{path, title, icon, filter}`;
@@ -181,9 +197,12 @@ result is the matching columns' conditions joined with `OR`.
   counts, tables skipped, the row limit, match modes and case, columns by kind, views, a failing
   view not stopping the rest, the filter that opens a result (it finds the same rows), the form
   read at start, Stop, not starting without text or a connection, the session closing under a
-  search, the prod confirmation, the tab's own connection released.
+  search, the prod confirmation, the tab's own connection released; scopes — `main` alone, an
+  attached database listed, none while disconnected — and a search narrowed to one, results
+  named by database when several were searched.
 - `tst_session_servers` (PostgreSQL, MySQL): a search through a saved session — text, JSON,
-  integers with `allTypes`, binary left out, the filter run on the server.
+  integers with `allTypes`, binary left out, the filter run on the server; PostgreSQL's schemas
+  as scopes (system ones left out) and a search narrowed to one, none on MySQL.
 - `tst_pg_catalog`, `tst_mysql_catalog` (PostgreSQL 13 / 18, MySQL / MariaDB): `searchableColumns()`
   for a schema / database and the whole server, and the conditions run against a fixture table:
   text, JSON, UUID, enum, char, a latin1 column, integers, case on and off.
@@ -191,8 +210,9 @@ result is the matching columns' conditions joined with `OR`.
   tab on its session; a search with views lists the tables with matches, `100+` and a failing
   view's error, and titles the tab; opening a result shows the object tab with its WHERE filled
   in and the matching rows; closing the tab closes its connection; a prod session connects, then
-  asks before searching. `tst_database_search`: a single-database engine ignores the tab's
-  database.
+  asks before searching; with an attached SQLite database, the picker lists both, keeps the last
+  one checked, and a search covers only the picked one. `tst_database_search`: a single-database
+  engine ignores the tab's database.
 
 ## 8. Not in v1
 
@@ -209,5 +229,11 @@ object names and definitions (the palette's `@` does names); binary columns; ful
     No UI.
   - **a3.** UI: the Find tab and the `database.findText` command; form, results, progress,
     Stop, the prod confirmation, opening a result filtered.
-- **b.** Scope from the tree (context menu on database, schema, tables group, selected tables),
-  schema picker, restoring the tab's form with the workspace, Copy SQL.
+- **b.** Scope, restore, Copy SQL, in three PRs (decision 243):
+  - **b1.** The scope picker: `DatabaseSearch` scopes (`loadScopes()`, `selectedScopes`), the
+    In row's checklist of schemas (PostgreSQL) or attached databases (SQLite).
+  - **b2.** From the tree's context menu: Find in Database… on a session, database, schema or
+    the Tables / Views group, Find in Table… on a table, view or materialized view, opening a
+    Find tab with that scope (a table list in `DatabaseSearch`).
+  - **b3.** Find tabs restored with the workspace — the form and scope kept, results not: the
+    tab shows "Run the search again" with Find Again; Copy SQL in a result's menu.
