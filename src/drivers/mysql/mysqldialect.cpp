@@ -629,4 +629,17 @@ QList<CompletionFunction> MySqlDialect::completionFunctions() const
     return functions;
 }
 
+QString MySqlDialect::findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                                        TextMatch match, bool matchCase) const
+{
+    (void)kind;
+    const QString c = u"CONVERT(%1 USING utf8mb4) COLLATE %2"_s.arg(
+        quoteIdentifier(column), matchCase ? u"utf8mb4_bin"_s : u"utf8mb4_general_ci"_s);
+    if (match == TextMatch::Exact)
+        return u"%1 = %2"_s.arg(c, quoteLiteral(Value::text(text)));
+    const QString pattern
+        = (match == TextMatch::Contains ? u"%"_s : QString()) + escapeLike(text) + u"%"_s;
+    return u"%1 LIKE %2 ESCAPE '!'"_s.arg(c, quoteLiteral(Value::text(pattern)));
+}
+
 } // namespace owl::mysql

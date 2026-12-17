@@ -28,6 +28,9 @@ public:
     Result<QString> ddl(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
+    // One information_schema query: a database's tables and views, or every non-system
+    // database's for the root.
+    Result<QList<SearchTable>> searchableColumns(const ObjectPath &container) override;
 
 private:
     bool isMariaDb() const;

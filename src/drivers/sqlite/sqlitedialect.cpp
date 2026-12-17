@@ -494,4 +494,27 @@ QList<CompletionFunction> SqliteDialect::completionFunctions() const
     return functions;
 }
 
+QString SqliteDialect::findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                                         TextMatch match, bool matchCase) const
+{
+    const QString c = quoteIdentifier(column);
+    const QString literal = quoteLiteral(Value::text(text));
+    if (match == TextMatch::Exact) {
+        if (!matchCase)
+            return u"lower(%1) = lower(%2)"_s.arg(c, literal);
+        // Other kinds compare as text: 42 = '42' is false where no type affinity converts it.
+        return kind == ValueKind::Text ? u"%1 = %2"_s.arg(c, literal)
+                                       : u"CAST(%1 AS TEXT) = %2"_s.arg(c, literal);
+    }
+    if (matchCase) {
+        if (match == TextMatch::Contains)
+            return u"instr(%1, %2) > 0"_s.arg(c, literal);
+        // substr() counts characters (code points), as toUcs4() does.
+        return u"substr(%1, 1, %2) = %3"_s.arg(c, QString::number(text.toUcs4().size()), literal);
+    }
+    const QString pattern
+        = (match == TextMatch::Contains ? u"%"_s : QString()) + escapeLike(text) + u"%"_s;
+    return u"%1 LIKE %2 ESCAPE '!'"_s.arg(c, quoteLiteral(Value::text(pattern)));
+}
+
 } // namespace owl::sqlite

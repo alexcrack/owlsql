@@ -20,6 +20,10 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
+    // LIKE ignores case (ASCII letters only); matching case uses instr() / substr() instead,
+    // and an exact match of other kinds than text compares CAST(… AS TEXT).
+    QString findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                              TextMatch match, bool matchCase) const override;
 
 protected:
     // Not VACUUM, ATTACH or DETACH (SQLite refuses them inside a transaction).

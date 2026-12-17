@@ -22,6 +22,16 @@ enum class StatementClass : quint8 {
     Other, // SET, ATTACH, ANALYZE, unknown…
 };
 
+// How Find in database matches a column's text (specs/find-in-database.md §5).
+enum class TextMatch : quint8 {
+    Contains,
+    Exact,
+    StartsWith,
+};
+
+// `text` for a LIKE pattern: `escape`, '%' and '_' each preceded by `escape` (… ESCAPE '!').
+QString escapeLike(QStringView text, QChar escape = u'!');
+
 // A statement's range inside a script (UTF-16 offsets), without the terminating ';'.
 struct StatementSpan
 {
@@ -207,6 +217,12 @@ public:
     virtual QStringList completionKeywords(QStringView where) const = 0;
     // The built-in functions completion offers (a curated set, from the driver's functions.json).
     virtual QList<CompletionFunction> completionFunctions() const = 0;
+    // Find in database (decision 239): the condition that column `column` (a name; quoted here)
+    // of `kind` holds `text` — anywhere, exactly, or at its start; case ignored unless
+    // `matchCase`. Values are literals, so the condition can be shown and edited as a filter.
+    virtual QString findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                                      TextMatch match, bool matchCase) const
+        = 0;
 };
 
 // Shared implementation driven by lexer options; engines subclass it and override what differs.
@@ -235,6 +251,9 @@ public:
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
+    // Standard SQL: LIKE with ESCAPE '!', LOWER() on both sides when case is ignored.
+    QString findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                              TextMatch match, bool matchCase) const override;
 
 protected:
     // Whether qualifiedName() includes a path part of this kind (database, schema).

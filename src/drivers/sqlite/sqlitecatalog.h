@@ -24,6 +24,9 @@ public:
     Result<QString> ddl(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
+    // sqlite_schema joined with pragma_table_info, per attached database (one, or all for the
+    // root).
+    Result<QList<SearchTable>> searchableColumns(const ObjectPath &container) override;
 
 private:
     IConnection &m_conn;

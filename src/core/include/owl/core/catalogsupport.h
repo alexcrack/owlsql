@@ -36,5 +36,8 @@ SearchPatterns searchPatterns(QStringView text);
 void rankFound(QList<FoundObject> &found, QStringView text, int limit);
 // The tree group a searchable kind is listed in: kind::Table → group::Tables…
 QLatin1StringView groupOf(QLatin1StringView kind);
+// Orders tables as ICatalog::searchableColumns() answers: by database, schema, then name, in
+// code unit order (not the locale's).
+void sortSearchTables(QList<SearchTable> &tables);
 
 } // namespace owl::catalog

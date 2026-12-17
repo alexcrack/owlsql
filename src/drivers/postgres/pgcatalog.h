@@ -34,6 +34,9 @@ public:
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
+    // One query over pg_class / pg_attribute: a schema's relations, or every non-system
+    // schema's for a database path. Partitions are left out (their parent covers them).
+    Result<QList<SearchTable>> searchableColumns(const ObjectPath &container) override;
     // current_schemas(false): the search_path's schemas that exist.
     Result<QStringList> defaultSchemas(const ObjectPath &path) override;
 

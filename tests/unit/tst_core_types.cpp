@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // owl::Value, ColumnInfo, RowBatch, DbError, ServerMessage, Result<T> (M1.3).
 #include "owl/core/dberror.h"
+#include "owl/core/dialect.h"
 #include "owl/core/result.h"
 #include "owl/core/resultset.h"
 #include "owl/core/value.h"
@@ -40,6 +41,14 @@ class TestCoreTypes : public QObject
     Q_OBJECT
 
 private slots:
+    // LIKE patterns for Find in database: the escape character, '%' and '_' escaped.
+    void escapeLike()
+    {
+        QCOMPARE(owl::escapeLike(u"50%_off!"_s), u"50!%!_off!!"_s);
+        QCOMPARE(owl::escapeLike(u"a\\b"_s, u'\\'), u"a\\\\b"_s);
+        QCOMPARE(owl::escapeLike(u""_s), u""_s);
+    }
+
     // Grid text and copy text (specs/data-grid.md §8, §10).
     void displayAndPlainText()
     {

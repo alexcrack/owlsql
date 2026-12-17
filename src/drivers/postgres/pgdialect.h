@@ -23,6 +23,9 @@ public:
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
+    // ILIKE / LIKE, lower() = lower() for Exact; other kinds than text cast with ::text.
+    QString findTextCondition(QStringView column, ValueKind kind, const QString &text,
+                              TextMatch match, bool matchCase) const override;
 
 protected:
     bool

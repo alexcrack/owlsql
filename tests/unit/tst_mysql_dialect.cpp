@@ -45,6 +45,48 @@ class TestMySqlDialect : public QObject
     }
 
 private slots:
+    // Find in database (decision 239): one column's condition, values as literals.
+    void findTextCondition_data()
+    {
+        QTest::addColumn<QString>("column");
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("match");
+        QTest::addColumn<bool>("matchCase");
+        QTest::addColumn<QString>("expected");
+        const auto row
+            = [](const char *name, const QString &column, owl::ValueKind kind, const QString &text,
+                 owl::TextMatch match, bool matchCase, const QString &expected) {
+                  QTest::newRow(name)
+                      << column << int(kind) << text << int(match) << matchCase << expected;
+              };
+        using owl::TextMatch;
+        using owl::ValueKind;
+        row("contains, wildcards escaped", u"note"_s, ValueKind::Text, u"50%_off!"_s,
+            TextMatch::Contains, false,
+            u"CONVERT(`note` USING utf8mb4) COLLATE utf8mb4_general_ci LIKE '%50!%!_off!!%' ESCAPE '!'"_s);
+        row("contains, case, backslash", u"note"_s, ValueKind::Int, u"a\\b"_s, TextMatch::Contains,
+            true,
+            u"CONVERT(`note` USING utf8mb4) COLLATE utf8mb4_bin LIKE '%a\\\\b%' ESCAPE '!'"_s);
+        row("starts with", u"my col"_s, ValueKind::Json, u"x"_s, TextMatch::StartsWith, false,
+            u"CONVERT(`my col` USING utf8mb4) COLLATE utf8mb4_general_ci LIKE 'x%' ESCAPE '!'"_s);
+        row("exact, case", u"note"_s, ValueKind::Text, u"it's"_s, TextMatch::Exact, true,
+            u"CONVERT(`note` USING utf8mb4) COLLATE utf8mb4_bin = 'it''s'"_s);
+    }
+
+    void findTextCondition()
+    {
+        QFETCH(QString, column);
+        QFETCH(int, kind);
+        QFETCH(QString, text);
+        QFETCH(int, match);
+        QFETCH(bool, matchCase);
+        QFETCH(QString, expected);
+        QCOMPARE(m_dialect.findTextCondition(column, static_cast<owl::ValueKind>(kind), text,
+                                             static_cast<owl::TextMatch>(match), matchCase),
+                 expected);
+    }
+
     // Table browsing (specs/data-grid.md §2): the object as this engine's connection names it.
     void browseQueries()
     {

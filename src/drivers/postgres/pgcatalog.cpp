@@ -533,6 +533,64 @@ Result<QList<FoundObject>> PgCatalog::search(const QString &typed, int limit)
     return out;
 }
 
+Result<QList<SearchTable>> PgCatalog::searchableColumns(const ObjectPath &container)
+{
+    if (Result<void> ok = checkDatabase(container); !ok)
+        return fail(ok.error());
+    // A schema asked for by name is searched even if it is a system one.
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT d.datname, d.oid, n.nspname, n.oid, c.relname, c.oid, c.relkind, a.attname, "
+            "format_type(a.atttypid, a.atttypmod), a.atttypid, "
+            "t.typcategory IN ('S', 'E') OR a.atttypid IN (114, 2950, 3802) "
+            "FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_catalog.pg_database d ON d.datname = current_database() "
+            "LEFT JOIN pg_catalog.pg_attribute a "
+            "ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+            "LEFT JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
+            "WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition "
+            "AND (n.nspname = $1 OR ($1 = '' AND n.nspname NOT IN ('pg_catalog', "
+            "'information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_')) "
+            "ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\", c.oid, a.attnum"),
+        {Value::text(container.find(kind::Schema))});
+    if (!rows)
+        return fail(rows.error());
+    QList<SearchTable> out;
+    QString lastOid;
+    for (const Row &r : *rows) {
+        if (const QString oid = text(r.at(5)); oid != lastOid) {
+            lastOid = oid;
+            const QString relkind = text(r.at(6));
+            const QLatin1StringView k = relkind == u"v" ? kind::View
+                : relkind == u"m"                       ? kind::MaterializedView
+                                                        : kind::Table;
+            const ObjectPath path
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = text(r.at(0)), .oid = text(r.at(1))})
+                      .child({.kind = kind::Schema, .name = text(r.at(2)), .oid = text(r.at(3))})
+                      .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                      .child({.kind = k, .name = text(r.at(4)), .oid = oid});
+            out.append({.path = path, .kind = k, .columns = {}});
+        }
+        if (r.at(7).isNull())
+            continue; // a relation without columns
+        const auto typeOid = static_cast<quint32>(integer(r.at(9)));
+        const ValueKind valueKind = m_types.kind(typeOid);
+        if (valueKind == ValueKind::Bytes || typeOid == oid::Bytea)
+            continue;
+        out.last().columns.append({.name = text(r.at(7)),
+                                   .type = text(r.at(8)),
+                                   .kind = valueKind,
+                                   .textLike = boolean(r.at(10)) || valueKind == ValueKind::Text
+                                       || valueKind == ValueKind::Json
+                                       || valueKind == ValueKind::Uuid});
+    }
+    catalog::sortSearchTables(out);
+    return out;
+}
+
 Result<QString> PgCatalog::relationOid(const ObjectPath &path)
 {
     for (qsizetype i = path.parts.size() - 1; i >= 0; --i) {

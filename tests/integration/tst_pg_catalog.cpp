@@ -192,6 +192,7 @@ private slots:
         if (m_conn && m_conn->isOpen()) {
             exec(u"DROP SCHEMA IF EXISTS owl_cat CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_cat2 CASCADE"_s);
+            exec(u"DROP SCHEMA IF EXISTS owl_find CASCADE"_s);
             m_conn->close();
         }
     }
@@ -341,6 +342,88 @@ private slots:
         QVERIFY(!it->path.parts.at(1).oid.isEmpty());
         QCOMPARE(it->icon, iconFor(kind::Table));
         QVERIFY(cat().table(it->path));
+    }
+
+    // Find in database (decision 239): a schema's relations with their searchable columns in
+    // one query (enum, JSON, UUID and text by default; bytea never; no partitions), and the
+    // dialect's conditions run against rows.
+    void searchableColumns()
+    {
+        exec(u"DROP SCHEMA IF EXISTS owl_find CASCADE"_s);
+        exec(u"CREATE SCHEMA owl_find"_s);
+        exec(u"CREATE TABLE owl_find.notes (id int, body text, data bytea, doc jsonb, tag uuid, "
+             u"qty int, mood owl_cat.mood, code char(4))"_s);
+        exec(u"INSERT INTO owl_find.notes VALUES "
+             u"(1, 'Alice@Example.com', '\\x00', '{\"k\": \"Zed\"}', "
+             u"'1e9c5c0e-0000-4000-8000-00000000abcd', 12, 'happy', 'AB'), "
+             u"(2, '50%_off! deal', NULL, NULL, NULL, 7, 'sad', NULL), "
+             u"(3, '\u00c9COLE', NULL, NULL, NULL, NULL, NULL, NULL)"_s);
+        exec(u"CREATE TABLE owl_find.bin (b bytea)"_s);
+
+        const Result<QList<SearchTable>> tables
+            = cat().searchableColumns(dbPath().child(ref(kind::Schema, u"owl_find"_s)));
+        QVERIFY2(tables, qPrintable(tables ? QString() : tables.error().toString()));
+        QStringList seen;
+        for (const SearchTable &t : *tables) {
+            QStringList columns;
+            for (const SearchColumn &c : t.columns)
+                columns << c.name + (c.textLike ? u"*"_s : QString());
+            seen << t.path.last().name + u'(' + columns.join(u',') + u')';
+        }
+        QCOMPARE(seen, (QStringList{u"bin()"_s, u"notes(id,body*,doc*,tag*,qty,mood*,code*)"_s}));
+        // Paths as the tree's, with OIDs.
+        QVERIFY(!tables->at(1).path.last().oid.isEmpty());
+        QCOMPARE(tables->at(1).path.parts.at(1).name, u"owl_find"_s);
+        QVERIFY(cat().table(tables->at(1).path));
+
+        // The database: every non-system schema, partitions left out, views and matviews in.
+        const Result<QList<SearchTable>> all = cat().searchableColumns(dbPath());
+        QVERIFY(all);
+        QStringList owlCat;
+        for (const SearchTable &t : *all) {
+            if (t.path.find(kind::Schema) == u"owl_cat")
+                owlCat << t.kind + u':' + t.path.last().name;
+            QVERIFY(t.path.find(kind::Schema) != u"pg_catalog");
+        }
+        QCOMPARE(owlCat,
+                 (QStringList{u"view:big_orders"_s, u"table:customer"_s, u"table:events"_s,
+                              u"matview:order_totals"_s, u"table:orders"_s}));
+
+        const auto count = [this](const SearchColumn &column, const QString &text, TextMatch match,
+                                  bool matchCase) -> qint64 {
+            Statement s;
+            s.sql = u"SELECT count(*) FROM owl_find.notes WHERE "_s
+                + m_driver.dialect().findTextCondition(column.name, column.kind, text, match,
+                                                       matchCase);
+            Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(s, {});
+            if (!c) {
+                qWarning() << s.sql << c.error().toString();
+                return -1;
+            }
+            Result<RowBatch> batch = (*c)->fetch(1);
+            (*c)->close();
+            return batch && batch->rowCount() > 0 ? batch->at(0, 0).toInt() : -1;
+        };
+        const auto col = [&tables](const QString &name) {
+            for (const SearchColumn &c : tables->at(1).columns) {
+                if (c.name == name)
+                    return c;
+            }
+            return SearchColumn{};
+        };
+        QCOMPARE(count(col(u"body"_s), u"alice@example"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(col(u"body"_s), u"alice"_s, TextMatch::Contains, true), 0);
+        QCOMPARE(count(col(u"body"_s), u"_"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(col(u"body"_s), u"50%_o"_s, TextMatch::StartsWith, false), 1);
+        QCOMPARE(count(col(u"body"_s), u"\u00c9C"_s, TextMatch::StartsWith, true), 1);
+        QCOMPARE(count(col(u"body"_s), u"ALICE@EXAMPLE.COM"_s, TextMatch::Exact, false), 1);
+        QCOMPARE(count(col(u"doc"_s), u"zed"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(col(u"tag"_s), u"ABCD"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(col(u"qty"_s), u"1"_s, TextMatch::Contains, false), 1);
+        QCOMPARE(count(col(u"qty"_s), u"7"_s, TextMatch::Exact, true), 1);
+        QCOMPARE(count(col(u"mood"_s), u"HAPPY"_s, TextMatch::Exact, false), 1);
+        QCOMPARE(count(col(u"code"_s), u"ab"_s, TextMatch::Exact, false), 1);
+        exec(u"DROP SCHEMA owl_find CASCADE"_s);
     }
 
     // Types and index methods to pick from (decision 217): built-in types first, the database's

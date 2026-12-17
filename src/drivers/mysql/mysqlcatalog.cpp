@@ -222,6 +222,54 @@ Result<QList<FoundObject>> MySqlCatalog::search(const QString &typed, int limit)
     return out;
 }
 
+Result<QList<SearchTable>> MySqlCatalog::searchableColumns(const ObjectPath &container)
+{
+    // A database asked for by name is searched even if it is a system one.
+    const QString database = container.find(kind::Database);
+    auto rows = query(
+        m_conn,
+        QStringLiteral("SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE = 'VIEW', c.COLUMN_NAME, "
+                       "c.DATA_TYPE, c.COLUMN_TYPE "
+                       "FROM information_schema.TABLES t "
+                       "LEFT JOIN information_schema.COLUMNS c "
+                       "ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME "
+                       "WHERE t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW') "
+                       "AND (t.TABLE_SCHEMA = ? OR (? = '' AND t.TABLE_SCHEMA NOT IN "
+                       "('information_schema', 'mysql', 'performance_schema', 'sys'))) "
+                       "ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME, c.ORDINAL_POSITION"),
+        {Value::text(database), Value::text(database)});
+    if (!rows)
+        return fail(rows.error());
+    QList<SearchTable> out;
+    for (const Row &r : *rows) {
+        const QString schema = text(r.at(0));
+        const QString name = text(r.at(1));
+        if (out.isEmpty() || out.last().path.last().name != name
+            || out.last().path.find(kind::Database) != schema) {
+            const QLatin1StringView k = integer(r.at(2)) == 1 ? kind::View : kind::Table;
+            const ObjectPath path
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = schema, .oid = {}})
+                      .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                      .child({.kind = k, .name = name, .oid = {}});
+            out.append({.path = path, .kind = k, .columns = {}});
+        }
+        if (r.at(3).isNull())
+            continue;
+        const QString columnType = text(r.at(5));
+        const ValueKind valueKind = kindForDataType(text(r.at(4)), columnType);
+        if (valueKind == ValueKind::Bytes)
+            continue; // binary, BIT and spatial types
+        out.last().columns.append(
+            {.name = text(r.at(3)),
+             .type = columnType,
+             .kind = valueKind,
+             .textLike = valueKind == ValueKind::Text || valueKind == ValueKind::Json});
+    }
+    catalog::sortSearchTables(out);
+    return out;
+}
+
 Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
 {
     QList<ObjectNode> out;
