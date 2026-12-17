@@ -177,7 +177,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       (decision 242) — #78.
   - [ ] b. Scope, restore, Copy SQL (decision 243):
     - [x] b1. The scope picker: schemas (PostgreSQL) or attached databases (SQLite) to search — #79.
-    - [ ] b2. From the tree's context menu: Find in Database… / Find in Table… with that scope.
+    - [x] b2. From the tree's context menu: Find in Database… / Find in Table… with that scope (decision 244) — #80.
     - [ ] b3. Find tabs restored with the workspace ("Run the search again"); Copy SQL.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
