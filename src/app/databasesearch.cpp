@@ -79,7 +79,7 @@ void DatabaseSearch::setText(const QString &text)
     emit formChanged();
 }
 
-void DatabaseSearch::setMatch(Match match)
+void DatabaseSearch::setMatchMode(Match match)
 {
     if (match == m_form.match)
         return;

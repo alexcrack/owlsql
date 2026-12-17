@@ -149,7 +149,7 @@ result is the matching columns' conditions joined with `OR`.
 - coreApi 19.
 - App: `DatabaseSearch` (`src/app/databasesearch.h`, a `QAbstractListModel`, QML element):
   - binding: `sessionId`, `tabId`, `database` (empty: the session's);
-  - form: `text`, `match` (`Contains`, `Exact`, `StartsWith`), `matchCase`, `allTypes`,
+  - form: `text`, `matchMode` (`Contains`, `Exact`, `StartsWith`), `matchCase`, `allTypes`,
     `includeViews`, `rowsPerTable` (default 100);
   - progress: `state` (`Idle`, `Listing`, `Confirming`, `Searching`, `Finished`, `Stopped`,
     `Failed`), `running`, `tablesTotal` / `tablesDone` / `tablesMatched` / `tablesSkipped`,

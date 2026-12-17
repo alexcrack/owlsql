@@ -38,7 +38,7 @@ class DatabaseSearch : public QAbstractListModel
     // The database the tab's connection is on; empty: the session's.
     Q_PROPERTY(QString database READ database WRITE setDatabase NOTIFY databaseChanged FINAL)
     Q_PROPERTY(QString text READ text WRITE setText NOTIFY formChanged FINAL)
-    Q_PROPERTY(Match match READ match WRITE setMatch NOTIFY formChanged FINAL)
+    Q_PROPERTY(Match matchMode READ matchMode WRITE setMatchMode NOTIFY formChanged FINAL)
     Q_PROPERTY(bool matchCase READ matchCase WRITE setMatchCase NOTIFY formChanged FINAL)
     // Also numbers, dates and other columns that aren't text-like, compared as text.
     Q_PROPERTY(bool allTypes READ allTypes WRITE setAllTypes NOTIFY formChanged FINAL)
@@ -92,8 +92,8 @@ public:
 
     QString text() const { return m_form.text; }
     void setText(const QString &text);
-    Match match() const { return m_form.match; }
-    void setMatch(Match match);
+    Match matchMode() const { return m_form.match; }
+    void setMatchMode(Match match);
     bool matchCase() const { return m_form.matchCase; }
     void setMatchCase(bool on);
     bool allTypes() const { return m_form.allTypes; }

@@ -204,20 +204,20 @@ private slots:
 
         s->setMatchCase(false);
         s->setText(u"BOB@example.com"_s);
-        s->setMatch(DatabaseSearch::Match::Exact);
+        s->setMatchMode(DatabaseSearch::Match::Exact);
         s->start();
         QVERIFY(done(*s));
         QCOMPARE(results(*s), QStringList{u"customers: email 1"_s});
 
         s->setText(u"alice login 1"_s);
-        s->setMatch(DatabaseSearch::Match::StartsWith);
+        s->setMatchMode(DatabaseSearch::Match::StartsWith);
         s->start();
         QVERIFY(done(*s));
         QCOMPARE(results(*s), QStringList{u"logs: msg 11"_s}); // 1, 10–19
 
         // '%' and '_' are characters, not wildcards.
         s->setText(u"%"_s);
-        s->setMatch(DatabaseSearch::Match::Contains);
+        s->setMatchMode(DatabaseSearch::Match::Contains);
         s->start();
         QVERIFY(done(*s));
         QCOMPARE(results(*s), QStringList{});
