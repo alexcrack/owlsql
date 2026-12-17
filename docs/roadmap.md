@@ -170,8 +170,9 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [ ] a. The Find tab over the current database (decision 240):
     - [x] a1. Core: `ICatalog::searchableColumns()` per engine, `IDialect::findTextCondition()`
       (coreApi 19) — #76.
-    - [ ] a2. App: `DatabaseSearch`, one statement per table on the tab's own connection; rows
-      per table, progress, Stop, errors per table; the filter for opening a result.
+    - [x] a2. App: `DatabaseSearch`, one statement per table on the tab's own connection; rows
+      per table, progress, Stop, errors per table; the filter for opening a result (decision
+      241) — #77.
     - [ ] a3. UI: the Find tab and command; results, prod confirmation, open a result filtered.
   - [ ] b. Scope from the tree's context menu, schema picker, the form restored with the
     workspace, Copy SQL.

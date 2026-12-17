@@ -1,6 +1,6 @@
 # Find in database (decision 239)
 
-Status: in progress (§9): a1 built.
+Status: in progress (§9): a1 and a2 built.
 
 Find where a value is stored without knowing the schema: search every table's columns of one
 database for a piece of text, see which tables and columns hold it, and open a table filtered to
@@ -38,7 +38,8 @@ left out (§8).
 - **Find**: the text (required). **Match**: Contains (default), Exact, Starts with. **Match
   case** off by default.
 - **In**: the session and database (fixed for the tab), the schemas — all non-system ones by
-  default, or picked from a list (PostgreSQL; MySQL and SQLite search the one database).
+  default, or picked from a list (PostgreSQL; slice b). MySQL searches the tab's database (all
+  non-system ones when the session has none), SQLite every attached database.
 - **Rows per table**: how many matching rows are counted per table (default 100; a table with
   more shows `100+`). It bounds each table's work, not the result.
 - **Also numbers, dates and other types**: adds those columns, compared as text (§4).
@@ -62,25 +63,36 @@ left out (§8).
   the tab's id, released when the tab closes), so a long search blocks neither the tree, the
   completion lookups nor query tabs, and Stop is the connection's cancel. With
   `singleConnection` sessions it shares the session's one connection, like query tabs.
-- **Which tables.** On that connection: the tables (and materialized views, and views if asked)
-  with their searchable columns, from one catalog query for the whole database —
-  `ICatalog::searchableColumns(container)` (§6) — not a `TableDef` per table.
-- **One statement per table**, read-only (`ExecOptions::readOnly`), tables one after another:
+- **Which tables.** On that connection, one catalog task lists the tables (and materialized
+  views, and views if asked) with their searchable columns — `ICatalog::searchableColumns()`
+  (§6), not a `TableDef` per table — for the whole database: the container is the tab's database
+  for engines that switch databases within a connection (`Capability::DatabaseSwitchInSession`:
+  MySQL), else the root (PostgreSQL: every schema of the connection's database; SQLite: every
+  attached database). Tables left with no column to search are skipped and counted.
+- **One statement per table**, tables one after another in name order, each a `QueryJob` on
+  the tab's connection (so Stop cancels it like a query): read-only (`ExecOptions::readOnly`,
+  the session's timeout), logged as browsing (`StatementOrigin::Browse`, not in the query
+  history), all its rows fetched in one batch:
 
   ```sql
-  SELECT <c1 cond> AS m1, <c2 cond> AS m2, …
+  SELECT CASE WHEN <c1 cond> THEN 1 ELSE 0 END, CASE WHEN <c2 cond> THEN 1 ELSE 0 END, …
     FROM <table>
-   WHERE <c1 cond> OR <c2 cond> OR …
+   WHERE (<c1 cond>) OR (<c2 cond>) OR …
    LIMIT <rows per table + 1>
   ```
 
-  The client counts the rows (`+` past the limit) and which `m<i>` were true in any of them —
-  the matching columns — in one round trip. Literals, not parameters: the same conditions go into
-  the object tab's WHERE box (§5), and are quoted by `IDialect::quoteLiteral()`.
-- **Errors** (permission denied, a statement timeout) mark that table's row and the search goes
-  on. A lost connection stops it with the error above the results.
-- **Prod sessions** (safety level, decisions 015, 063) ask first: "Search 120 tables of
-  owl_playground on *prod-db*? Each table is read in full." with Search / Cancel.
+  The client counts the rows (`+` past the limit) and which flags were 1 in any of them — the
+  matching columns — in one round trip. `CASE … THEN 1` reads the same on every engine (a
+  PostgreSQL boolean would not). Literals, not parameters: the same conditions go into the
+  object tab's WHERE box (§5), and are quoted by `IDialect::quoteLiteral()`.
+- **Errors** (permission denied, a statement timeout, a view that fails) mark that table's row
+  and the search goes on. A lost connection (`DbError::Category::Lost` / `Connection`) or the
+  connection closing (session disconnected) stops it with the error above the results.
+- **Prod sessions** (safety level, decisions 015, 063) ask after the listing, when the number
+  of tables is known: "Search 120 tables of owl_playground on *prod-db*? Each table is read in
+  full." with Search / Cancel. Nothing is read before Search.
+- The form's values are read when a search starts: editing them while it runs changes neither
+  that search nor how its results open.
 
 ## 4. Columns searched
 
@@ -127,12 +139,26 @@ result is the matching columns' conditions joined with `OR`.
     `pragma_table_info()`, one query per database.
   - Default (other drivers, the fake one): `children()` walked through databases, schemas and
     the table / view / matview groups, `table()` for each.
+
+  An object whose columns can't be read is listed without columns (skipped by the search), not
+  an error for the whole listing: MySQL lists an invalid view that way with a warning; SQLite's
+  joined query fails on a view over a dropped table, so it then reads each object's
+  `pragma_table_info()` on its own.
 - `IDialect::findTextCondition(column, kind, text, TextMatch, matchCase)` (§5); `SqlDialect`'s
   standard default is `LOWER(c) LIKE LOWER('%x%') ESCAPE '!'`.
 - coreApi 19.
-- App: `DatabaseSearch` (QObject, the tab's model): form properties, `start()`, `stop()`,
-  progress and a results list model; `TableSearchJob`-like work runs as one task on the tab's
-  worker, posting each table's result back.
+- App: `DatabaseSearch` (`src/app/databasesearch.h`, a `QAbstractListModel`, QML element):
+  - binding: `sessionId`, `tabId`, `database` (empty: the session's);
+  - form: `text`, `matchMode` (`Contains`, `Exact`, `StartsWith`), `matchCase`, `allTypes`,
+    `includeViews`, `rowsPerTable` (default 100);
+  - progress: `state` (`Idle`, `Listing`, `Confirming`, `Searching`, `Finished`, `Stopped`,
+    `Failed`), `running`, `tablesTotal` / `tablesDone` / `tablesMatched` / `tablesSkipped`,
+    `elapsedMs`, `error`;
+  - rows: one per table with matches or an error — `table` (`schema.table` or `table`), `path`,
+    `kind`, `icon`, `columns` (those that matched), `rows`, `more`, `error`;
+  - `start()`, `confirm()` (after `confirmationNeeded(tables)` on a prod session), `stop()`,
+    `release()` (closes the tab's connection), `openResult(row)` → `{path, title, icon, filter}`;
+    `tableSql()` gives a table's statement.
 
 ## 7. Testing
 
@@ -140,11 +166,16 @@ result is the matching columns' conditions joined with `OR`.
   case, escaping `%` `_` `!`, quotes and backslashes, the casts per kind; `tst_core_types`:
   `escapeLike()`.
 - `tst_sqlite_catalog`: `searchableColumns()` per database and for the root, BLOBs left out,
-  untyped columns searched; the conditions run against rows (wildcards, case, non-ASCII,
-  untyped numbers). `tst_catalog_cache`: the default walk over the fake catalog.
+  untyped columns searched, a view over a dropped table; the conditions run against rows
+  (wildcards, case, non-ASCII, untyped numbers). `tst_catalog_cache`: the default walk over the
+  fake catalog.
 - `tst_database_search` (app, SQLite session): tables found with their matching columns and
-  counts, the row limit, kinds left out, Stop, an error on one table not stopping the rest, the
-  filter that opens a result.
+  counts, tables skipped, the row limit, match modes and case, columns by kind, views, a failing
+  view not stopping the rest, the filter that opens a result (it finds the same rows), the form
+  read at start, Stop, not starting without text or a connection, the session closing under a
+  search, the prod confirmation, the tab's own connection released.
+- `tst_session_servers` (PostgreSQL, MySQL): a search through a saved session — text, JSON,
+  integers with `allTypes`, binary left out, the filter run on the server.
 - `tst_pg_catalog`, `tst_mysql_catalog` (PostgreSQL 13 / 18, MySQL / MariaDB): `searchableColumns()`
   for a schema / database and the whole server, and the conditions run against a fixture table:
   text, JSON, UUID, enum, char, a latin1 column, integers, case on and off.
