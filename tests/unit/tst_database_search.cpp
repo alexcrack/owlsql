@@ -293,6 +293,25 @@ private slots:
                  u"\"customer_email\" LIKE '%alice%' ESCAPE '!'"_s);
         QVERIFY(s->openResult(3).isEmpty());
         QVERIFY(s->openResult(-1).isEmpty());
+
+        // Copy SQL: the rows found, run as is.
+        const QString sql = s->resultSql(0);
+        QCOMPARE(sql, u"SELECT * FROM \"main\".\"customers\" WHERE "_s + filter);
+        QCOMPARE(targetValue(u"SELECT count(*) FROM ("_s + sql + u")"_s), u"2"_s);
+        QVERIFY(s->resultSql(3).isEmpty());
+    }
+
+    // Copy SQL on a table that failed: the search's own statement, to see what failed.
+    void resultSqlOfError()
+    {
+        const auto s = search(u"alice"_s);
+        s->setIncludeViews(true);
+        s->start();
+        QVERIFY(done(*s));
+        QVERIFY(!s->index(0).data(DatabaseSearch::ErrorRole).toString().isEmpty()); // boom
+        const QString sql = s->resultSql(0);
+        QVERIFY2(sql.startsWith(u"SELECT CASE WHEN "_s), qPrintable(sql));
+        QVERIFY2(sql.endsWith(u" LIMIT 101"_s), qPrintable(sql));
     }
 
     // The form is read when a search starts: changing it later doesn't change the results.

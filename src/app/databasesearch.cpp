@@ -7,6 +7,8 @@
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QSet>
 
 #include <algorithm>
@@ -580,26 +582,49 @@ void DatabaseSearch::setState(State state)
     emit progressChanged();
 }
 
-QVariantMap DatabaseSearch::openResult(int row) const
+QString DatabaseSearch::matchFilter(const Item &item) const
 {
-    if (row < 0 || row >= m_results.size())
-        return {};
-    const Item &item = m_results.at(row);
     QStringList conditions;
     for (qsizetype i = 0; i < item.columns.size(); ++i) {
         if (item.matched.value(i))
             conditions << condition(item.table.columns.at(item.columns.at(i)));
     }
-    QString filter = conditions.size() == 1 ? conditions.first() : QString();
-    if (conditions.size() > 1) {
-        for (QString &c : conditions)
-            c = u'(' + c + u')';
-        filter = conditions.join(u" OR "_s);
-    }
+    if (conditions.size() == 1)
+        return conditions.first();
+    for (QString &c : conditions)
+        c = u'(' + c + u')';
+    return conditions.join(u" OR "_s);
+}
+
+QVariantMap DatabaseSearch::openResult(int row) const
+{
+    if (row < 0 || row >= m_results.size())
+        return {};
+    const Item &item = m_results.at(row);
+    const QString filter = matchFilter(item);
     return {{u"path"_s, item.table.path.toVariant()},
             {u"title"_s, item.table.path.last().name},
             {u"icon"_s, iconFor(item.table.kind)},
             {u"filter"_s, filter}};
+}
+
+QString DatabaseSearch::resultSql(int row) const
+{
+    const IDialect *d = dialect();
+    if (!d || row < 0 || row >= m_results.size())
+        return {};
+    const Item &item = m_results.at(row);
+    const QString filter = matchFilter(item);
+    if (filter.isEmpty())
+        return tableSql(item.table, item.columns);
+    return u"SELECT * FROM %1 WHERE %2"_s.arg(d->qualifiedName(item.table.path), filter);
+}
+
+void DatabaseSearch::copySql(int row) const
+{
+    const QString sql = resultSql(row);
+    if (QClipboard *clipboard = QGuiApplication::clipboard(); clipboard && !sql.isEmpty())
+        clipboard->setText(sql);
 }
 
 } // namespace owl::app

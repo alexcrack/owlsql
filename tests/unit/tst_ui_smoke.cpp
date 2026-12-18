@@ -26,8 +26,10 @@
 #include "thememanager.h"
 #include "uistate.h"
 
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QQmlApplicationEngine>
@@ -1992,9 +1994,26 @@ private slots:
                                               Q_ARG(QVariant, QVariant(path)),
                                               Q_ARG(QString, u"item"_s), Q_ARG(QString, u"table"_s),
                                               Q_ARG(QString, u"id > 100"_s)));
+            // A Find tab on the table, searched: its form comes back, its results don't.
+            const QVariantMap findOptions{{u"scope"_s, u"main"_s}, {u"table"_s, path}};
+            QVERIFY(QMetaObject::invokeMethod(window, "openFind", Q_ARG(QString, liteId),
+                                              Q_ARG(QString, QString()),
+                                              Q_ARG(QVariant, findOptions)));
+            QTRY_VERIFY(findItem(window->contentItem(), u"findTab"_s));
+            QQuickItem *findTab = findItem(window->contentItem(), u"findTab"_s);
+            auto *search = findTab->property("searchModel").value<QAbstractItemModel *>();
+            QVERIFY(search);
+            QTRY_COMPARE(search->property("tables").toList().size(), 1);
+            search->setProperty("text", u"Item 15"_s);
+            search->setProperty("matchCase", false);
+            search->setProperty("rowsPerTable", 5);
+            QVERIFY(QMetaObject::invokeMethod(findTab, "find"));
+            QTRY_COMPARE(search->property("state").toInt(),
+                         static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+            QCOMPARE(search->rowCount(), 1);
             QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, prodId)));
             QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
-            QTRY_COMPARE(window->property("tabCount").toInt(), before + 3);
+            QTRY_COMPARE(window->property("tabCount").toInt(), before + 4);
             const int liteQuery = window->property("currentTab").toInt();
 
             QQuickItem *queryTab = nullptr;
@@ -2059,6 +2078,39 @@ private slots:
         QCOMPARE(findItem(objectTab, u"whereField"_s)->property("text").toString(), u"id > 100"_s);
         QCOMPARE(window->findChild<QObject *>(u"bottomPanel"_s)->property("currentIndex").toInt(),
                  1);
+
+        QQuickItem *findTab = findItem(window->contentItem(), u"findTab"_s);
+        QVERIFY(findTab);
+        auto *search = findTab->property("searchModel").value<QAbstractItemModel *>();
+        QCOMPARE(search->property("text").toString(), u"Item 15"_s);
+        QCOMPARE(search->property("rowsPerTable").toInt(), 5);
+        QCOMPARE(search->property("selectedScopes").toStringList(), QStringList{u"main"_s});
+        QCOMPARE(search->property("tables").toList().size(), 1);
+        QCOMPARE(search->rowCount(), 0);
+        QCOMPARE(findItem(findTab, u"findTable"_s)->property("text").toString(), u"item"_s);
+        QQuickItem *empty = findItem(findTab, u"findEmpty"_s);
+        QVERIFY(empty);
+        QCOMPARE(empty->property("title").toString(), u"Run the search again"_s);
+        for (int i = 0; i < window->property("tabCount").toInt(); ++i) {
+            window->setProperty("currentTab", i);
+            if (findTab->isVisible())
+                break;
+        }
+        QVERIFY(findTab->isVisible());
+        QCOMPARE(window->property("title").toString(), u"Find: Item 15 — OwlSql"_s);
+        QTest::qWait(200);
+        saveShot(window, u"find-restored"_s);
+        QVERIFY(QMetaObject::invokeMethod(empty, "actionTriggered")); // Find Again
+        QTRY_COMPARE(search->property("state").toInt(),
+                     static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+        QCOMPARE(search->rowCount(), 1);
+        QVERIFY(!empty->isVisible());
+
+        // Copy SQL: the rows found.
+        QVERIFY(QMetaObject::invokeMethod(search, "copySql", Q_ARG(int, 0)));
+        const QString copied = QGuiApplication::clipboard()->text();
+        QVERIFY2(copied.startsWith(u"SELECT * FROM \"main\".\"item\" WHERE "_s),
+                 qPrintable(copied));
 
         // Production: shown, not reconnected.
         const int tabs = window->property("tabCount").toInt();
