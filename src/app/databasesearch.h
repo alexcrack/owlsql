@@ -147,6 +147,12 @@ public:
     // How to open result `row` as an object tab: {path, title, icon, filter} — `filter` the
     // conditions of the columns that matched, ORed: the rows found. Empty for a bad row.
     Q_INVOKABLE QVariantMap openResult(int row) const;
+    // Result `row` as SQL (Copy SQL): the SELECT of the rows found — every column, WHERE as in
+    // openResult(), no limit; for a table that failed, the search's own statement. Empty for a
+    // bad row.
+    Q_INVOKABLE QString resultSql(int row) const;
+    // resultSql() to the clipboard.
+    Q_INVOKABLE void copySql(int row) const;
 
     // The statement searching `table`'s columns `columns` (indexes into table.columns) — the
     // per-column match flags, the conditions ORed, the row limit — in the session's dialect.
@@ -194,6 +200,8 @@ private:
     QString condition(const SearchColumn &column) const;
     // Whether the listing keeps `table`: the tables, else views and scopes as the form says.
     bool wanted(const SearchTable &table) const;
+    // The matched columns' conditions, ORed: the rows found (empty: none matched).
+    QString matchFilter(const Item &item) const;
     void listed(quint64 generation, const Result<QList<SearchTable>> &tables);
     void next();
     void rows(const RowBatch &batch);

@@ -282,17 +282,22 @@ ApplicationWindow {
     // own under a new id; several can be open. `options`: the tree's scope (Sidebar.findRequested).
     property int findTabs: 0
 
+    // A Find tab's connection id, new each time it opens (restored ones too).
+    function newFindId(): string {
+        findTabs += 1;
+        return "find:" + Date.now() + ":" + findTabs;
+    }
+
     function openFind(sessionId: string, database: string, options: var) {
         if (sessionId === "" || Sessions.info(sessionId).id === undefined)
             return;
-        findTabs += 1;
         tabsModel.append({
                              kind: "find",
                              title: qsTr("Find"),
                              icon: "search",
                              sessionId: sessionId,
                              path: database,
-                             bufferId: "find:" + Date.now() + ":" + findTabs
+                             bufferId: newFindId()
                          });
         currentTab = tabsModel.count - 1;
         Qt.callLater(() => {
@@ -505,13 +510,13 @@ ApplicationWindow {
     }
 
     // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
-    // session and path. They reopen disconnected.
+    // session and path, Find tabs with their database and form. They reopen disconnected.
     function saveTabs() {
         const tabs = [];
         let current = currentTab;
         for (let i = 0; i < tabsModel.count; ++i) {
             const tab = tabsModel.get(i);
-            if (isNewTable(tab) || tab.kind === "find") { // nothing to reopen (yet)
+            if (isNewTable(tab)) { // nothing to reopen
                 if (i < currentTab)
                     current -= 1;
                 else if (i === currentTab)
@@ -629,6 +634,16 @@ ApplicationWindow {
                                      sessionId: tab.sessionId,
                                      path: tab.path ?? "[]",
                                      bufferId: "",
+                                     viewState: JSON.stringify(tab.viewState ?? {})
+                                 });
+            else if (tab.kind === "find")
+                tabsModel.append({
+                                     kind: "find",
+                                     title: tab.title ?? qsTr("Find"),
+                                     icon: "search",
+                                     sessionId: tab.sessionId,
+                                     path: tab.path ?? "",
+                                     bufferId: window.newFindId(),
                                      viewState: JSON.stringify(tab.viewState ?? {})
                                  });
             else if (tab.kind === "query" && tab.bufferId && Buffers.load(tab.bufferId).id
@@ -1165,6 +1180,7 @@ ApplicationWindow {
                                     sessionId: tabLoader.sessionId
                                     database: tabLoader.path
                                     tabId: tabLoader.bufferId
+                                    initialView: JSON.parse(tabLoader.viewState || "{}")
                                     onSearched: text => tabsModel.setProperty(tabLoader.index,
                                                                               "title", qsTr(
                                                                                   "Find: %1").arg(

@@ -1,6 +1,6 @@
 # Find in database (decision 239)
 
-Status: in progress (§9): slice a built (a1–a3), b1 and b2 built.
+Status: built (§9): slices a (a1–a3) and b (b1–b3).
 
 Find where a value is stored without knowing the schema: search every table's columns of one
 database for a piece of text, see which tables and columns hold it, and open a table filtered to
@@ -73,10 +73,14 @@ left out (§8).
   results: "Find text in every table" before a search, "Nothing found" after one.
 - **Open** (double-click, Enter, or the row's menu, Open Matching Rows): the table's object tab
   with its WHERE box set to the matching columns' conditions (§5); an object tab already open for
-  that table gets the filter. **Copy SQL** copies the SELECT that finds the rows (slice b).
-- Closing the tab stops its search and closes its connection. Find tabs are not reopened with
-  the workspace yet; in slice b the form's values are kept per tab and restored, results are
-  not — a restored tab shows the form and "Run the search again".
+  that table gets the filter. **Copy SQL** (the row's menu) copies the SELECT that finds the
+  rows: `SELECT * FROM <table> WHERE <those conditions>`, no limit; for a table whose search
+  failed, the search's own statement.
+- Closing the tab stops its search and closes its connection. Find tabs are reopened with the
+  workspace, disconnected like the others, with their title, database and form — text, match,
+  case, types, views, rows per table, the picked scopes, the one table — and a new connection
+  id; results are not kept: the tab shows "Run the search again" (Results aren't kept when
+  OwlSql closes) with **Find Again** until a search starts.
 
 ## 3. How it runs
 
@@ -189,8 +193,10 @@ result is the matching columns' conditions joined with `OR`.
     when several SQLite databases were searched, or `table`), `path`,
     `kind`, `icon`, `columns` (those that matched), `rows`, `more`, `error`;
   - `start()`, `confirm()` (after `confirmationNeeded(tables)` on a prod session), `stop()`,
-    `release()` (closes the tab's connection), `openResult(row)` → `{path, title, icon, filter}`;
-    `tableSql()` gives a table's statement.
+    `release()` (closes the tab's connection), `openResult(row)` → `{path, title, icon, filter}`,
+    `resultSql(row)` / `copySql(row)` (Copy SQL); `tableSql()` gives a table's statement.
+- UI: `FindTab.viewState()` gives the form saved with the workspace (`workspace.tabs`, kind
+  `"find"`, `path` the database); `initialView` restores it.
 
 ## 7. Testing
 
@@ -223,8 +229,11 @@ result is the matching columns' conditions joined with `OR`.
   one checked, and a search covers only the picked one; from the tree, the scope of a database,
   the Views group and a session row, nothing on Indexes, Find in Database… on an attached
   database picking it, and Find in Table… searching only that table until widened.
-  `tst_database_search`: a single-database
-  engine ignores the tab's database.
+  `tst_database_search`: a single-database engine ignores the tab's database; `resultSql()`
+  runs and finds the same rows, a failed table's is the search's statement.
+  `workspaceIsRestoredAfterRestart`: a searched Find tab comes back with its title and form
+  (scope, table, rows per table) and no results, "Run the search again"; Find Again searches;
+  Copy SQL puts the rows' SELECT on the clipboard.
 
 ## 8. Not in v1
 
@@ -248,4 +257,4 @@ object names and definitions (the palette's `@` does names); binary columns; ful
     the Tables / Views group, Find in Table… on a table, view or materialized view, opening a
     Find tab with that scope (a table list in `DatabaseSearch`). Built.
   - **b3.** Find tabs restored with the workspace — the form and scope kept, results not: the
-    tab shows "Run the search again" with Find Again; Copy SQL in a result's menu.
+    tab shows "Run the search again" with Find Again; Copy SQL in a result's menu. Built.

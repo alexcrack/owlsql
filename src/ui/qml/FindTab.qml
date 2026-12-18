@@ -23,6 +23,10 @@ Rectangle {
     property string sessionState: Sessions.state(sessionId)
     readonly property bool connected: sessionState === "connected"
     property bool pendingStart: false // Find pressed while the session connects
+    // The form saved with the workspace (viewState()), applied when the tab is restored.
+    property var initialView: ({})
+    // Reopened with a search's form but not its results: "Run the search again".
+    property bool restored: false
     readonly property alias searchModel: search
 
     // A result to open: the table's object tab with `filter` in its WHERE box.
@@ -33,6 +37,7 @@ Rectangle {
     function find() {
         if (search.text === "")
             return;
+        restored = false;
         root.searched(search.text);
         if (!connected) {
             pendingStart = true;
@@ -93,6 +98,34 @@ Rectangle {
         return schema !== "" ? schema + "." + name : name;
     }
 
+    // The form, saved with the workspace (Main.saveTabs); results are not.
+    function viewState(): var {
+        return {
+            text: search.text,
+            matchMode: search.matchMode,
+            matchCase: search.matchCase,
+            allTypes: search.allTypes,
+            includeViews: search.includeViews,
+            rowsPerTable: search.rowsPerTable,
+            scopes: search.selectedScopes,
+            tables: search.tables
+        };
+    }
+
+    function restoreView(view: var) {
+        if (typeof view?.text !== "string")
+            return;
+        search.text = view.text;
+        search.matchMode = view.matchMode ?? DatabaseSearch.Contains;
+        search.matchCase = view.matchCase === true;
+        search.allTypes = view.allTypes === true;
+        search.includeViews = view.includeViews === true;
+        search.rowsPerTable = view.rowsPerTable ?? 100;
+        search.selectedScopes = view.scopes ?? [];
+        search.tables = view.tables ?? [];
+        restored = view.text !== "";
+    }
+
     function focusText() {
         findField.forceActiveFocus();
         findField.selectAll();
@@ -130,8 +163,11 @@ Rectangle {
     }
 
     color: Theme.color.bgCanvas
-    Component.onCompleted: if (connected)
-                               search.loadScopes()
+    Component.onCompleted: {
+        restoreView(initialView);
+        if (connected)
+            search.loadScopes();
+    }
 
     DatabaseSearch {
         id: search
@@ -645,13 +681,20 @@ Rectangle {
 
             EmptyState {
                 anchors.fill: parent
+                readonly property bool again: root.restored && search.state === DatabaseSearch.Idle
+
+                objectName: "findEmpty"
                 visible: results.count === 0 && !search.running
                 iconName: "search"
-                title: search.state === DatabaseSearch.Finished ? qsTr("Nothing found") : qsTr(
-                                                                      "Find text in every table")
-                text: search.state === DatabaseSearch.Finished ? qsTr(
-                                                                     "No table has a row that matches. Try other types or views, or another match.") :
-                                                                 qsTr("Text columns of every table are searched, one table at a time, on the tab's own connection.")
+                title: again ? qsTr("Run the search again") : search.state
+                               === DatabaseSearch.Finished ? qsTr("Nothing found") : qsTr(
+                                                                 "Find text in every table")
+                text: again ? qsTr("Results aren't kept when OwlSql closes.") : search.state
+                              === DatabaseSearch.Finished ? qsTr(
+                                                                "No table has a row that matches. Try other types or views, or another match.") :
+                                                            qsTr("Text columns of every table are searched, one table at a time, on the tab's own connection.")
+                actionText: again ? qsTr("Find Again") : ""
+                onActionTriggered: root.find()
             }
         }
     }
@@ -666,6 +709,12 @@ Rectangle {
             text: qsTr("Open Matching Rows")
             icon.name: "table"
             onTriggered: root.open(resultMenu.row)
+        }
+        MenuItem {
+            objectName: "findCopySql"
+            text: qsTr("Copy SQL")
+            icon.name: "copy"
+            onTriggered: search.copySql(resultMenu.row)
         }
     }
 }

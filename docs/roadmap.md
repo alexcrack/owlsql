@@ -166,7 +166,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
 - [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
 - [x] Snippets — decision 224 (#59).
-- [ ] Find in database (specs/find-in-database.md, decision 239):
+- [x] Find in database (specs/find-in-database.md, decision 239):
   - [x] a. The Find tab over the current database (decision 240):
     - [x] a1. Core: `ICatalog::searchableColumns()` per engine, `IDialect::findTextCondition()`
       (coreApi 19) — #76.
@@ -175,10 +175,10 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       241) — #77.
     - [x] a3. UI: the Find tab and command; results, prod confirmation, open a result filtered
       (decision 242) — #78.
-  - [ ] b. Scope, restore, Copy SQL (decision 243):
+  - [x] b. Scope, restore, Copy SQL (decision 243):
     - [x] b1. The scope picker: schemas (PostgreSQL) or attached databases (SQLite) to search — #79.
     - [x] b2. From the tree's context menu: Find in Database… / Find in Table… with that scope (decision 244) — #80.
-    - [ ] b3. Find tabs restored with the workspace ("Run the search again"); Copy SQL.
+    - [x] b3. Find tabs restored with the workspace ("Run the search again"); Copy SQL (decision 245) — #81.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
 - [ ] Views / matviews, functions / procedures / triggers, users / roles / grants,

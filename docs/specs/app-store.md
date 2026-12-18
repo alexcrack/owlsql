@@ -286,8 +286,8 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
   other tabs wait for Connect. Prod sessions never connect without a user action, even from
   restore — their tabs show the "Not connected" bar.
 - Each tab's view comes back with it (`workspace.tabs[].viewState`): a query tab's editor scroll
-  and editor/results split, an object tab's WHERE filter. The bottom panel's tab too
-  (`layout.bottomPanelTab`).
+  and editor/results split, an object tab's WHERE filter, a Find tab's form (not its results:
+  find-in-database.md §2). The bottom panel's tab too (`layout.bottomPanelTab`).
 - The object tree comes back as it was (decision 234): the expanded rows (`objectTree.expanded`,
   `objectTree.collapsedFolders`) expand again as their rows load, and the current row
   (`objectTree.current`) is selected and scrolled to once it is loaded. A session connected at
