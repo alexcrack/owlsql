@@ -1069,8 +1069,10 @@ QVariantMap SessionManager::info(const QString &sessionId) const
         {QStringLiteral("driverName"), driver ? driver->displayName() : info.driverId},
         {QStringLiteral("driverId"), info.driverId},
         // The SSH server a tunneled session goes through; empty without a tunnel.
-        {QStringLiteral("via"),
-         info.ssh && Session::usesTunnel(info) ? info.ssh->host : QString()}};
+        {QStringLiteral("via"), info.ssh && Session::usesTunnel(info) ? info.ssh->host : QString()},
+        // Several databases per session (PostgreSQL, MySQL); SQLite's are attached ones.
+        {QStringLiteral("multipleDatabases"),
+         driver && driver->capabilities().has(Capability::MultipleDatabases)}};
 }
 
 } // namespace owl::app

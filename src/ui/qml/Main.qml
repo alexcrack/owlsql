@@ -127,7 +127,7 @@ ApplicationWindow {
         {
             const scope = findScope();
             if (scope)
-                openFind(scope.sessionId, scope.database);
+                openFind(scope.sessionId, scope.database, null);
             break;
         }
         case "query.runStatement":
@@ -279,10 +279,10 @@ ApplicationWindow {
     }
 
     // A Find tab (decision 242) on `database` (empty: the session's), with a connection of its
-    // own under a new id; several can be open.
+    // own under a new id; several can be open. `options`: the tree's scope (Sidebar.findRequested).
     property int findTabs: 0
 
-    function openFind(sessionId: string, database: string) {
+    function openFind(sessionId: string, database: string, options: var) {
         if (sessionId === "" || Sessions.info(sessionId).id === undefined)
             return;
         findTabs += 1;
@@ -295,7 +295,11 @@ ApplicationWindow {
                              bufferId: "find:" + Date.now() + ":" + findTabs
                          });
         currentTab = tabsModel.count - 1;
-        Qt.callLater(() => currentTabItem?.focusText());
+        Qt.callLater(() => {
+            if (options)
+                currentTabItem?.applyOptions(options);
+            currentTabItem?.focusText();
+        });
     }
 
     function showWelcome() {
@@ -1082,6 +1086,10 @@ ApplicationWindow {
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
             onNewTableRequested: (sessionId, tables) => window.newTable(sessionId, tables)
+            onFindRequested: (sessionId, database, options) => window.openFind(sessionId, database
+                                                                               || Sessions.currentDatabase(
+                                                                                   sessionId),
+                                                                               options)
             onStructureRequested: (sessionId, path, name) => window.openStructure(sessionId, path,
                                                                                   name)
             onQueryRequested: (sessionId, database) => window.newQueryOn(sessionId, "", database

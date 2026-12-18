@@ -1726,7 +1726,7 @@ private slots:
 
         // A prod session: the search waits for confirmation after listing the tables.
         QVERIFY(QMetaObject::invokeMethod(window, "openFind", Q_ARG(QString, prodId),
-                                          Q_ARG(QString, QString())));
+                                          Q_ARG(QString, QString()), Q_ARG(QVariant, QVariant())));
         QTRY_VERIFY(findItem(window->contentItem(), u"findTab"_s)
                     && findItem(window->contentItem(), u"findTab"_s)->isVisible());
         QQuickItem *prodTab = nullptr;
@@ -1759,7 +1759,7 @@ private slots:
         sessions->open(attachedId);
         QTRY_COMPARE(sessions->state(attachedId), u"connected"_s);
         QVERIFY(QMetaObject::invokeMethod(window, "openFind", Q_ARG(QString, attachedId),
-                                          Q_ARG(QString, QString())));
+                                          Q_ARG(QString, QString()), Q_ARG(QVariant, QVariant())));
         QQuickItem *scopedTab = nullptr;
         QTRY_VERIFY([&] {
             QList<QQuickItem *> tabs;
@@ -1796,6 +1796,108 @@ private slots:
         saveShot(window, u"find-scopes-"_s + theme);
         QVERIFY(QMetaObject::invokeMethod(scopePopup, "close"));
         QTRY_VERIFY(!scopePopup->property("visible").toBool());
+
+        // From the tree's menu: Find in Database… on the attached database picks it; Find in
+        // Table… searches the one table, until widened.
+        auto *sidebar = window->findChild<QObject *>(u"sidebar"_s);
+        QVERIFY(sidebar);
+        QAbstractItemModel *treeModel = m_context->objectTree()->model();
+        const auto child = [treeModel](const QModelIndex &parent, const QString &name) {
+            for (int r = 0; r < treeModel->rowCount(parent); ++r) {
+                const QModelIndex i = treeModel->index(r, 0, parent);
+                if (i.data(owl::app::ObjectTreeModel::NameRole).toString() == name)
+                    return i;
+            }
+            return QModelIndex();
+        };
+        auto *treeView = window->findChild<QQuickItem *>(u"objectTree"_s);
+        QVERIFY(treeView);
+        // Expands a row in the view, as a click would, and waits for its children.
+        const auto expand = [&](const QModelIndex &index) {
+            int row = -1;
+            QVERIFY(QMetaObject::invokeMethod(treeView, "rowAtIndex", Q_RETURN_ARG(int, row),
+                                              Q_ARG(QModelIndex, index)));
+            QVERIFY(row >= 0);
+            QVERIFY(QMetaObject::invokeMethod(treeView, "expand", Q_ARG(int, row)));
+            QTRY_VERIFY(
+                treeModel->rowCount(index) > 0
+                && treeModel->index(0, 0, index).data(owl::app::ObjectTreeModel::NodeTypeRole)
+                    != u"message"_s);
+        };
+        const QModelIndex attachedNode = child({}, u"find-attached"_s);
+        QVERIFY(attachedNode.isValid());
+        expand(attachedNode);
+        const QModelIndex archiveNode = child(attachedNode, u"archive"_s);
+        QVERIFY(archiveNode.isValid());
+        QVariant target;
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "findTargetOf", Q_RETURN_ARG(QVariant, target),
+                                          Q_ARG(QVariant, QVariant::fromValue(archiveNode))));
+        QCOMPARE(target.toMap().value(u"options"_s).toMap().value(u"scope"_s).toString(),
+                 u"archive"_s);
+        const auto lastFindTab = [&] {
+            QList<QQuickItem *> tabs;
+            findItems(window->contentItem(), u"findTab"_s, tabs);
+            for (QQuickItem *t : tabs) {
+                if (t->isVisible())
+                    return t;
+            }
+            return static_cast<QQuickItem *>(nullptr);
+        };
+        int tabs = window->property("tabCount").toInt();
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "findAt",
+                                          Q_ARG(QVariant, QVariant::fromValue(archiveNode))));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QTRY_VERIFY(lastFindTab() && lastFindTab() != scopedTab);
+        QQuickItem *archiveTab = lastFindTab();
+        auto *archiveSearch = archiveTab->property("searchModel").value<QAbstractItemModel *>();
+        QTRY_COMPARE(archiveSearch->property("selectedScopes").toStringList(),
+                     QStringList{u"archive"_s});
+
+        const QModelIndex mainNode = child(attachedNode, u"main"_s);
+        expand(mainNode);
+        const auto optionsOf = [&](const QModelIndex &index) {
+            QVariant t;
+            [&] {
+                QVERIFY(QMetaObject::invokeMethod(sidebar, "findTargetOf",
+                                                  Q_RETURN_ARG(QVariant, t),
+                                                  Q_ARG(QVariant, QVariant::fromValue(index))));
+            }();
+            return t.toMap().value(u"options"_s).toMap();
+        };
+        const QVariantMap views = optionsOf(child(mainNode, u"Views"_s));
+        QCOMPARE(views.value(u"scope"_s).toString(), u"main"_s);
+        QVERIFY(views.value(u"includeViews"_s).toBool());
+        QCOMPARE(optionsOf(attachedNode).value(u"scope"_s).toString(), QString());
+        QVERIFY(optionsOf(child(mainNode, u"Indexes"_s)).isEmpty()); // not offered
+        const QModelIndex tablesNode = child(mainNode, u"Tables"_s);
+        expand(tablesNode);
+        const QModelIndex customersNode = child(tablesNode, u"customers"_s);
+        QVERIFY(customersNode.isValid());
+        tabs = window->property("tabCount").toInt();
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "findAt",
+                                          Q_ARG(QVariant, QVariant::fromValue(customersNode))));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QTRY_VERIFY(lastFindTab() && lastFindTab() != archiveTab);
+        QQuickItem *tableTab = lastFindTab();
+        auto *tableSearch = tableTab->property("searchModel").value<QAbstractItemModel *>();
+        QTRY_COMPARE(tableSearch->property("tables").toList().size(), 1);
+        QQuickItem *tableLabel = findItem(tableTab, u"findTable"_s);
+        QVERIFY(tableLabel);
+        QTRY_VERIFY(tableLabel->isVisible());
+        QCOMPARE(tableLabel->property("text").toString(), u"customers"_s);
+        QVERIFY(!findItem(tableTab, u"findScopes"_s)->isVisible());
+        tableSearch->setProperty("text", u"alice"_s);
+        QVERIFY(QMetaObject::invokeMethod(tableTab, "find"));
+        QTRY_COMPARE(tableSearch->property("state").toInt(),
+                     static_cast<int>(owl::app::DatabaseSearch::State::Finished));
+        QCOMPARE(tableSearch->rowCount(), 1);
+        QTest::qWait(150);
+        saveShot(window, u"find-table-"_s + theme);
+        QQuickItem *widen = findItem(tableTab, u"findWholeDatabase"_s);
+        QVERIFY(widen);
+        QVERIFY(QMetaObject::invokeMethod(widen, "clicked"));
+        QCOMPARE(tableSearch->property("tables").toList().size(), 0);
+        QTRY_VERIFY(!tableLabel->isVisible());
 
         while (window->property("tabCount").toInt() > tabsBefore)
             QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
