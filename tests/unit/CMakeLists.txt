@@ -45,6 +45,9 @@ owl_add_unit_test(tst_result_editing SOURCES tst_result_editing.cpp LIBS owlsql_
 owl_add_unit_test(tst_table_browser SOURCES tst_table_browser.cpp LIBS owlsql_app owl_sqlite Qt6::Sql)
 owl_add_unit_test(tst_database_search SOURCES tst_database_search.cpp
                   LIBS owlsql_app owl_sqlite Qt6::Sql)
+owl_add_unit_test(tst_export_writers SOURCES tst_export_writers.cpp LIBS owlsql_app owl_sqlite)
+owl_add_unit_test(tst_data_export SOURCES tst_data_export.cpp
+                  LIBS owlsql_app owl_sqlite Qt6::Sql)
 owl_add_unit_test(tst_json_tree SOURCES tst_json_tree.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_binary_value SOURCES tst_binary_value.cpp LIBS owlsql_app)
 owl_add_unit_test(tst_query_editor SOURCES tst_query_editor.cpp

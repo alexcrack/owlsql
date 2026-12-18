@@ -228,6 +228,40 @@ private slots:
         QVERIFY(v.at(8).isNull());
     }
 
+    // Prepared statements bind at most 64 KB per text column; a longer value within a larger
+    // limit is read whole after the row (decision 246), and cut at the limit beyond it.
+    void largeValuesInPreparedStatements()
+    {
+        const QString sql = u"SELECT REPEAT('x', ?), CAST(REPEAT('y', ?) AS BINARY), ?"_s;
+        const QList<Value> params{Value::fromInt(200'000), Value::fromInt(100'000),
+                                  Value::text(u"short"_s)};
+        Result<Rows> r = run(*m_conn, sql, params); // the grid's 64 KB
+        QVERIFY2(r, qPrintable(r ? QString() : r.error().toString()));
+        QVERIFY(r->rows.at(0).at(0).isTruncated());
+        QCOMPARE(r->rows.at(0).at(0).fullSize(), 200'000);
+        QVERIFY(r->rows.at(0).at(1).isTruncated());
+
+        // The export's limit (1 GB): buffers sized by the limit would not fit in memory.
+        ExecOptions whole;
+        whole.previewLimitBytes = std::numeric_limits<int>::max() / 2;
+        r = run(*m_conn, sql, params, whole);
+        QVERIFY2(r, qPrintable(r ? QString() : r.error().toString()));
+        QVERIFY(!r->rows.at(0).at(0).isTruncated());
+        QCOMPARE(r->rows.at(0).at(0).toText(), QString(200'000, u'x'));
+        QVERIFY(!r->rows.at(0).at(1).isTruncated());
+        QCOMPARE(r->rows.at(0).at(1).toBytes(), QByteArray(100'000, 'y'));
+        QCOMPARE(r->rows.at(0).at(2).toText(), u"short"_s);
+
+        ExecOptions between;
+        between.previewLimitBytes = 150'000;
+        r = run(*m_conn, sql, params, between);
+        QVERIFY2(r, qPrintable(r ? QString() : r.error().toString()));
+        QVERIFY(r->rows.at(0).at(0).isTruncated());
+        QCOMPARE(r->rows.at(0).at(0).fullSize(), 200'000);
+        QVERIFY(r->rows.at(0).at(0).toText().size() <= 150'000);
+        QVERIFY(!r->rows.at(0).at(1).isTruncated());
+    }
+
     void multipleResultSets()
     {
         QVERIFY(run(*m_conn, u"DROP PROCEDURE IF EXISTS owl_two"_s));

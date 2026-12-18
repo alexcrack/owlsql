@@ -1,6 +1,6 @@
 # Export and import (decision 246)
 
-Status: planned (§9).
+Status: in progress (§9): a1 built.
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
@@ -46,13 +46,17 @@ transfer; exporting many tables at once and other import formats are left out (�
   `export.<format>`):
   - **CSV**: delimiter (`,` `;` tab `|` or one typed character), quote (`"` or `'`), header row
     (on), NULL as (empty by default), line ending (CRLF, RFC 4180, or LF), encoding (UTF-8, or
-    any `QStringConverter` encoding), BOM (off).
-  - **TSV**: CSV with a tab delimiter and no quoting; tabs and line breaks in values are written
-    as `\t` / `\n`.
-  - **JSON**: an array of objects, pretty-printed or not. **JSON Lines**: one object per line.
-  - **SQL INSERT**: the target table's name (default: the table's qualified name, or `result`
-    for a query), rows per statement (1–1000, default 100), and optionally the
-    `CREATE TABLE` first (object tabs, from the structure editor's DDL).
+    any encoding `QStringEncoder` knows: UTF-16 / 32, Latin-1, the system's), BOM (off). A field
+    is quoted when it holds the delimiter, the quote or a line break; quotes in it are doubled.
+  - **TSV**: a tab delimiter, LF, no quoting; tabs, line breaks and backslashes in values are
+    written as `\t`, `\n`, `\r` and `\\` (Copy As's TSV writes them as spaces).
+  - **JSON**: an array of objects, one per line (`[`, `  {"id": 1, …},`, `]`), or compact on
+    one line. **JSON Lines**: one compact object per line.
+  - **SQL INSERT**: the target table's name as written in the statements (default: the table's
+    qualified name, or `"result"` for a query), rows per statement (1–1000, default 100; one row:
+    `INSERT … VALUES (…);` on one line, as Copy As; more: `VALUES` then a row per line), and
+    optionally the `CREATE TABLE` first (a table: `ICatalog::ddl()`, read on the export's
+    connection), then a blank line.
 - **Values** follow Copy As (decision 184): NULL as above, `null` in JSON, `NULL` in SQL;
   integers, floats and booleans unquoted in JSON, decimals as strings; dates and times in ISO
   8601; binary as `0x` + hex in text formats, the dialect's literal in SQL; JSON / JSONB values
@@ -77,23 +81,28 @@ transfer; exporting many tables at once and other import formats are left out (�
 - On its **own connection** (`Session::workerForTab("export:<n>")`, on the grid's database),
   released when the export ends: the tab, the tree and other exports aren't blocked, and Cancel
   is that connection's cancel.
-- With `ExecOptions{readOnly, previewLimitBytes = 0}`: no value is cut short, as the grid does
-  for display.
-- Streamed: batches from the `QueryJob` are formatted and written as they arrive; memory stays
-  at one batch whatever the row count.
+- With `ExecOptions{readOnly}` and a preview limit out of reach (1 GB, against the grid's
+  64 KB): no value is cut short. MySQL's prepared statements (a query with parameters) bind at
+  most 64 KB per text column and read a longer value whole with `mysql_stmt_fetch_column()`, up
+  to the limit, rather than binding buffers of the limit's size.
+- Streamed: batches of 1000 rows from the `QueryJob` are formatted and written as they arrive,
+  and the paused job is asked for the next; memory stays at one batch whatever the row count.
+  Only the statement's first result is written.
 - Written through `QSaveFile`: the file appears only when complete; Cancel or an error discards
   it.
 
 ### 3.2 What is read
 
-- **Object tab:** `SELECT <columns> FROM <table> WHERE <filter> ORDER BY <sort>`, the browse
-  query without `LIMIT` / `OFFSET` (and without server-side truncation).
+- **Object tab:** the browse query (`IDialect::browseQuery()`, `SELECT * FROM <table> WHERE
+  <filter> ORDER BY <sort>`) without `LIMIT` / `OFFSET`; the chosen columns are picked from its
+  rows by name, in the chosen order.
 - **Query result:** its statement is run again on the export connection with the same bound
   parameters, when it only reads (`IDialect::classify()` is `Read`) and the query tab is not
   inside a transaction. Otherwise — a write, a procedure call, or uncommitted changes only the
   tab's connection sees — running it again would repeat it or read something else, so the
   rows the grid has are written instead: fetched to the end on the tab's connection first
   (*Fetch all*), values cut short for display stay cut, and the dialog says so before Export.
+  They are written 2 000 rows per event-loop turn, so the window stays responsive.
 - Production sessions: reading needs no confirmation.
 
 ## 4. The Import dialog
@@ -168,38 +177,52 @@ and the first statement (as for other writes, decision 102).
 ## 6. API
 
 - App (`src/app/export/`, `src/app/import/`, QML elements):
-  - `ExportWriter` (abstract): `begin(columns)`, `write(RowBatch)`, `end()` to a `QIODevice`;
-    `CsvWriter` (CSV and TSV), `JsonWriter` (JSON and JSON Lines), `SqlInsertWriter`. Pure,
-    unit-tested; Copy As's formatting is moved onto them so both agree.
-  - `DataExport` (a QML element per Export dialog): `sessionId`, `database`, the source
-    (`table` path + `where` + `orderBy` + `columns`, or `statement` + `params`, or a
-    `ResultModel`), `format`, `options` (QVariantMap), `file`; `preview()` → text; `start()`,
-    `cancel()`; `state`, `rows`, `bytes`, `elapsedMs`, `error`.
+  - `ExportWriter` (`export/exportwriter.h`, abstract): `begin(columns)`, `row(values)`,
+    `end()`, each returning the text to append; `truncatedValues()`. `CsvWriter` (CSV and TSV,
+    `CsvOptions`), `JsonWriter` (`Pretty`, `Compact`, `Lines`), `SqlInsertWriter` (a dialect,
+    `SqlInsertOptions`); `makeExportWriter(format, options, dialect)` from the dialog's options
+    (`csv`, `tsv`, `json`, `jsonl`, `sql`). Copy As's TSV, CSV, JSON and INSERT go through them
+    (without the last line break); Markdown and the IN list stay in `ResultModel`.
+  - `DataExport` (`export/dataexport.h`, a QML element per Export dialog): `sessionId`,
+    `database`, the source (`table` path + `where` + `orderBy` [{column, descending}], or
+    `statement` + `params` [{value, isNull}] as `QueryRunner` binds them, or a `model`),
+    `columns` (names; empty: all), `format`, `options` (the writer's, plus `encoding`, `bom`,
+    `createTable`), `file`; `preview(model, rows)` → text; `start()`, `cancel()`; `state`
+    (`Idle`, `Running`, `Finished`, `Cancelled`, `Failed`), `running`, `rows`, `bytes`,
+    `elapsedMs`, `error`; `finished()`.
   - `CsvReader`: RFC 4180 over a `QIODevice`, `detect()` (delimiter, encoding, header) from the
     first 64 KB; rows as `QStringList` with their line numbers.
   - `CsvImport` (a QML element per Import dialog): `sessionId`, target `table` path, `file`,
     parsing `options`, `mapping` (table column → CSV column, `default` or `null`), `newTable`
     (b3: name, columns, types, key); `preview` (a model), `problems`; `start()`, `cancel()`;
     `state`, `rows`, `line`, `elapsedMs`, `error`.
-- Core: none expected. If one is needed (a dialect's limit of bound parameters per statement), it
-  goes on `IDialect` with coreApi bumped.
+- Core: none so far (a1 changed only the MySQL driver's prepared fetch). If one is needed (a
+  dialect's limit of bound parameters per statement), it goes on `IDialect` with coreApi
+  bumped.
 
 ## 7. Testing
 
-- `tst_export_writers`: each format — quoting, delimiters, line endings, BOM, NULL, numbers,
-  decimals, dates, binary, JSON values, non-ASCII, empty results; the same text as Copy As for
-  the same cells.
-- `tst_data_export` (SQLite session): a table with a filter and sort to a file, every row (more
-  than one batch), values longer than the preview limit whole; a query result run again; a
-  write statement and a transaction exporting the grid's rows; Cancel leaves no file; the
-  connection released.
+- `tst_export_writers`: each format — quoting, delimiters, line endings, NULL, numbers,
+  decimals, dates, binary, JSON values, non-ASCII, empty results, rows per INSERT, the options
+  as the dialog keeps them; Copy As's own tests (`tst_table_browser`, `tst_query_editor`) still
+  pass through the writers.
+- `tst_data_export` (SQLite session): a table with a filter, sort and picked columns, every row
+  (more than one batch), a value longer than the preview limit whole; a query run again with
+  its parameters; SQL INSERT with the CREATE TABLE first and batches; JSON Lines with a BOM; a
+  model's rows in its shown order, more than one step; Cancel leaves no file; failures (a bad
+  statement, no rows, no file, an unknown format or encoding, not connected); the connection
+  released.
+- Conformance (every engine): a larger preview limit reads a 200 000-character value whole.
+  `tst_mysql_driver`: prepared statements with long text and binary values at the grid's limit,
+  the export's (whole, without buffers of the limit's size) and one between.
 - `tst_csv_reader`: RFC 4180 cases (quotes, doubled quotes, line breaks in fields, CRLF / LF,
   trailing delimiter, BOM), detection.
 - `tst_csv_import` (SQLite): mapping by name and position, `(default)` and `(NULL)`, type
   conversion, more than one batch, a bad row rolling everything back with its line number,
   Delete first, Cancel; b3: the new table's inferred types.
-- `tst_session_servers` (PostgreSQL, MySQL): an export and an import round trip with the
-  engines' types (JSON, UUID, numeric, timestamps, bytea / BLOB); the parameter limit.
+- `tst_session_servers` (PostgreSQL, MySQL): an export as JSON with the engines' types (JSON,
+  numeric, timestamps, bytea / VARBINARY, a 100 000-character text whole), and as SQL INSERT run
+  back into a copy of the table, identical; b: an import round trip and the parameter limit.
 - `tst_ui_smoke`: the Export dialog per format with its preview, an export to a file, the
   status bar item; the Import dialog with detection, mapping and the preview, an import; light
   and dark screenshots.
@@ -215,7 +238,7 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
 
 - **a.** Export (decision 246):
   - **a1.** App: the writers (Copy As moved onto them), `DataExport` reading a table or a
-    query on its own connection into a file, Cancel, no file left behind. No UI.
+    query on its own connection into a file, Cancel, no file left behind. No UI. Built.
   - **a2.** UI: the Export dialog, `grid.export` from object tabs and query results, preview,
     progress in the dialog and the status bar, Show in Folder.
 - **b.** Import CSV:

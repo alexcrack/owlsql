@@ -257,6 +257,18 @@ private slots:
         QVERIFY(v.toText().startsWith(u"xxxx"_s));
     }
 
+    // A larger limit (an export, decision 246) reads values whole.
+    void largeValuesWholeWithLargerLimit()
+    {
+        ExecOptions options;
+        options.previewLimitBytes = 1024 * 1024;
+        const Result<Rows> r = runAll(*m_conn, m_f.bigText(200'000), {}, options);
+        QVERIFY2(r, qPrintable(r ? QString() : r.error().toString()));
+        const Value &v = r->rows.first().first();
+        QVERIFY(!v.isTruncated());
+        QCOMPARE(v.toText().size(), 200'000);
+    }
+
     void readOnlyGuard()
     {
         ExecOptions options;
