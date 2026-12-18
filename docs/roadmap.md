@@ -164,7 +164,16 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     decision 231 (#67).
   - [x] c. Importers map the tools' tunnel settings — decision 232 (#68).
   - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
-- [ ] Export (CSV, JSON, SQL INSERT, XLSX) / import (CSV with column mapping).
+- [ ] Export and import (specs/export-import.md, decision 246):
+  - [ ] a. Export from the grid — every row of an object tab or query result, CSV / TSV / JSON /
+    JSON Lines / SQL INSERT, one dialog with a preview:
+    - [ ] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection.
+    - [ ] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder.
+  - [ ] b. Import CSV:
+    - [ ] b1. App: `CsvReader` with detection, `CsvImport` into an existing table.
+    - [ ] b2. UI: the Import dialog for an existing table; the prod confirmation.
+    - [ ] b3. Into a new table with inferred types.
+  - [ ] c. XLSX export.
 - [x] Snippets — decision 224 (#59).
 - [x] Find in database (specs/find-in-database.md, decision 239):
   - [x] a. The Find tab over the current database (decision 240):

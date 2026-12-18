@@ -1,0 +1,227 @@
+# Export and import (decision 246)
+
+Status: planned (§9).
+
+Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
+writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
+or SQL INSERT, from one dialog with a preview; XLSX comes later (§9). **Import** reads a CSV file
+into an existing table, mapping its columns, or into a new table created from it. Like
+DataGrip's Export Data / Import, HeidiSQL's Export grid rows / Import CSV file, DBeaver's data
+transfer; exporting many tables at once and other import formats are left out (§8).
+
+## 1. Opening it
+
+- **Export…** (command `grid.export`, no default shortcut; the palette and menus) on a grid: in
+  the grid's context menu and its toolbar (object tab: next to the pager; query result: in the
+  result's bar).
+  - **Object tab:** the table or view with the tab's WHERE filter and sort — every row, not the
+    page. Columns hidden in the grid are left out (§2 Columns).
+  - **Query result:** the result's statement (§3.2).
+- **Import CSV…** (command `table.importCsv`):
+  - into an existing table: the tree's context menu on a table, the object tab's toolbar;
+  - into a new table (slice b3): the tree's context menu on a database, schema or the Tables
+    group.
+  - Production sessions: allowed, with the confirmation of §5.3.
+
+## 2. The Export dialog
+
+```
+┌ Export customers ─────────────────────────────────────────────────────────────┐
+│ Format      ◉ CSV   ○ TSV   ○ JSON   ○ JSON Lines   ○ SQL INSERT                 │
+│ ─ CSV ─────────────────────────────────────────────────────────────────────── │
+│ Delimiter [ , ▾]   Quote [ " ▾]   ☑ Header row   NULL as [        ]            │
+│ Line ending [CRLF ▾]   Encoding [UTF-8 ▾]  ☐ BOM                               │
+│ Rows        customers WHERE country = 'DE' ORDER BY id — about 52 000           │
+│ Columns     12 of 14 (hidden in the grid: 2)                    [Choose…]       │
+│ File        [ ~/Exports/customers.csv                              ] [Browse…]  │
+│ ─ Preview (first 20 rows) ─────────────────────────────────────────────────── │
+│ id,name,email,country                                                          │
+│ 1,Alice,alice@example.com,DE                                                   │
+│ …                                                                              │
+│                                                          [Cancel]  [Export]    │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Format** and its options (the last ones used are remembered per format in `UiState`,
+  `export.<format>`):
+  - **CSV**: delimiter (`,` `;` tab `|` or one typed character), quote (`"` or `'`), header row
+    (on), NULL as (empty by default), line ending (CRLF, RFC 4180, or LF), encoding (UTF-8, or
+    any `QStringConverter` encoding), BOM (off).
+  - **TSV**: CSV with a tab delimiter and no quoting; tabs and line breaks in values are written
+    as `\t` / `\n`.
+  - **JSON**: an array of objects, pretty-printed or not. **JSON Lines**: one object per line.
+  - **SQL INSERT**: the target table's name (default: the table's qualified name, or `result`
+    for a query), rows per statement (1–1000, default 100), and optionally the
+    `CREATE TABLE` first (object tabs, from the structure editor's DDL).
+- **Values** follow Copy As (decision 184): NULL as above, `null` in JSON, `NULL` in SQL;
+  integers, floats and booleans unquoted in JSON, decimals as strings; dates and times in ISO
+  8601; binary as `0x` + hex in text formats, the dialect's literal in SQL; JSON / JSONB values
+  as JSON in JSON, as text elsewhere. Values are never cut short (§3.1).
+- **Rows**: what will be read, as one line — the object and its filter and sort, or the
+  statement — and the row estimate when there is one.
+- **Columns**: all the grid shows, in its order; **Choose…** opens a checklist to leave some
+  out or reorder them.
+- **File**: a path, with a default name from the table (`customers.csv`) or `result.csv`, in the
+  last folder used. An existing file asks to replace it.
+- **Preview**: the first 20 rows written as the chosen format, refreshed as options change
+  (from the grid's loaded rows; nothing is read for it).
+- **Export** starts it (§3) and turns the dialog into progress: rows written, bytes, elapsed;
+  **Cancel**; **Close** keeps it running with a progress item in the status bar (click: back to
+  the dialog). Done: `Exported 52 013 rows to customers.csv in 3.1 s` with **Show in Folder**
+  and **Open**. Failed or cancelled: the message, and no file left behind.
+
+## 3. How export runs
+
+### 3.1 Reading
+
+- On its **own connection** (`Session::workerForTab("export:<n>")`, on the grid's database),
+  released when the export ends: the tab, the tree and other exports aren't blocked, and Cancel
+  is that connection's cancel.
+- With `ExecOptions{readOnly, previewLimitBytes = 0}`: no value is cut short, as the grid does
+  for display.
+- Streamed: batches from the `QueryJob` are formatted and written as they arrive; memory stays
+  at one batch whatever the row count.
+- Written through `QSaveFile`: the file appears only when complete; Cancel or an error discards
+  it.
+
+### 3.2 What is read
+
+- **Object tab:** `SELECT <columns> FROM <table> WHERE <filter> ORDER BY <sort>`, the browse
+  query without `LIMIT` / `OFFSET` (and without server-side truncation).
+- **Query result:** its statement is run again on the export connection with the same bound
+  parameters, when it only reads (`IDialect::classify()` is `Read`) and the query tab is not
+  inside a transaction. Otherwise — a write, a procedure call, or uncommitted changes only the
+  tab's connection sees — running it again would repeat it or read something else, so the
+  rows the grid has are written instead: fetched to the end on the tab's connection first
+  (*Fetch all*), values cut short for display stay cut, and the dialog says so before Export.
+- Production sessions: reading needs no confirmation.
+
+## 4. The Import dialog
+
+```
+┌ Import into customers ───────────────────────────────────────────────────────┐
+│ File        [ ~/Downloads/customers.csv                            ] [Browse…]  │
+│ Delimiter [Auto: ; ▾]  Quote [ " ▾]  Encoding [Auto: UTF-8 ▾]  ☑ Header row     │
+│ NULL as [        ]   ☑ Empty text is NULL   Skip first [0] lines               │
+│ ─ Columns ──────────────────────────────────────────────────────────────────── │
+│ Table column      Type          From CSV                Sample                  │
+│ id                integer       [ id            ▾]      1                       │
+│ name              text          [ full_name     ▾]      Alice                   │
+│ email             text          [ email         ▾]      alice@example.com       │
+│ created_at        timestamptz   [ (default)     ▾]      —                       │
+│ ─ Preview (first 100 rows) ───────────────────────────────────────────────── │
+│ id │ full_name │ email              │ signup                                    │
+│ …                                                                              │
+│ ☐ Delete the table's rows first          1 240 rows    [Cancel]  [Import]       │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **File** and **parsing**: delimiter (detected from the first lines: `,` `;` tab `|`), quote,
+  encoding (detected: a BOM, else valid UTF-8, else the system's 8-bit encoding; changeable),
+  header row (detected: a first row of distinct non-numeric names), NULL as, empty text as NULL,
+  lines to skip. RFC 4180: quoted fields with doubled quotes and line breaks.
+- **Columns**: one row per table column, with **From CSV** a CSV column (matched by header name,
+  case and `_` / space ignored, else by position), `(default)` (left out of the INSERT: the
+  column's default or NULL) or `(NULL)`. A required column without a default left out is an
+  error before Import. Sample: the first row's value.
+- **Preview**: the parsed rows as a grid; cells that won't convert to the column's type are
+  marked (§5.1), with how many in the footer.
+- **Delete the table's rows first** (off): `DELETE FROM` in the same transaction.
+- **Import** turns the dialog into progress: rows written, the line being read; **Cancel**
+  rolls back. Done: `Imported 1 240 rows into customers in 0.8 s`, and the table's object tab,
+  if open, reloads. Failed: the line number, the column and the server's message; nothing is
+  kept.
+
+### 4.1 Into a new table (slice b3)
+
+The Columns section becomes the new table's: **Name** (from the file name), and per CSV column
+a name (the header, made a valid identifier) and a type, inferred from every row read for the
+preview — integer, bigint, decimal, boolean, date, timestamp, else text (`VARCHAR` / `TEXT` per
+engine) — editable from the engine's type list; **Primary key** none or one column. The table is
+created with the structure editor's DDL (`IDialect::tableChanges()`, decision 212) in the same
+transaction where the engine allows it (PostgreSQL, SQLite); MySQL commits DDL, so a failed
+import there drops the new table. The SQL is shown before it runs.
+
+## 5. How import runs
+
+### 5.1 Values
+
+- Text from the file is converted with the grid's paste rules (`ResultModel`'s text → `Value`
+  by column kind, decision 105): numbers with `.` decimals, booleans `true/false/t/f/1/0/yes/no`,
+  dates and times ISO 8601, binary as `0x` + hex. Anything else stays text and the server
+  converts or refuses it.
+
+### 5.2 Statements
+
+- On its own connection (`workerForTab("import:<n>")`), in **one transaction**: all rows or none.
+- Multi-row `INSERT INTO t (cols) VALUES (…), (…)` with bound parameters, 500 rows per statement
+  (fewer when the engine's parameter limit needs it: SQLite 32 766, MySQL 65 535, PostgreSQL
+  65 535 per statement), prepared once per batch size.
+- The file is read in a stream; memory stays at one batch.
+- Faster paths (`COPY FROM STDIN`, `LOAD DATA LOCAL INFILE`) are left for later (§8).
+
+### 5.3 Production sessions
+
+Before Import: a confirmation with the target, the row count, whether rows are deleted first,
+and the first statement (as for other writes, decision 102).
+
+## 6. API
+
+- App (`src/app/export/`, `src/app/import/`, QML elements):
+  - `ExportWriter` (abstract): `begin(columns)`, `write(RowBatch)`, `end()` to a `QIODevice`;
+    `CsvWriter` (CSV and TSV), `JsonWriter` (JSON and JSON Lines), `SqlInsertWriter`. Pure,
+    unit-tested; Copy As's formatting is moved onto them so both agree.
+  - `DataExport` (a QML element per Export dialog): `sessionId`, `database`, the source
+    (`table` path + `where` + `orderBy` + `columns`, or `statement` + `params`, or a
+    `ResultModel`), `format`, `options` (QVariantMap), `file`; `preview()` → text; `start()`,
+    `cancel()`; `state`, `rows`, `bytes`, `elapsedMs`, `error`.
+  - `CsvReader`: RFC 4180 over a `QIODevice`, `detect()` (delimiter, encoding, header) from the
+    first 64 KB; rows as `QStringList` with their line numbers.
+  - `CsvImport` (a QML element per Import dialog): `sessionId`, target `table` path, `file`,
+    parsing `options`, `mapping` (table column → CSV column, `default` or `null`), `newTable`
+    (b3: name, columns, types, key); `preview` (a model), `problems`; `start()`, `cancel()`;
+    `state`, `rows`, `line`, `elapsedMs`, `error`.
+- Core: none expected. If one is needed (a dialect's limit of bound parameters per statement), it
+  goes on `IDialect` with coreApi bumped.
+
+## 7. Testing
+
+- `tst_export_writers`: each format — quoting, delimiters, line endings, BOM, NULL, numbers,
+  decimals, dates, binary, JSON values, non-ASCII, empty results; the same text as Copy As for
+  the same cells.
+- `tst_data_export` (SQLite session): a table with a filter and sort to a file, every row (more
+  than one batch), values longer than the preview limit whole; a query result run again; a
+  write statement and a transaction exporting the grid's rows; Cancel leaves no file; the
+  connection released.
+- `tst_csv_reader`: RFC 4180 cases (quotes, doubled quotes, line breaks in fields, CRLF / LF,
+  trailing delimiter, BOM), detection.
+- `tst_csv_import` (SQLite): mapping by name and position, `(default)` and `(NULL)`, type
+  conversion, more than one batch, a bad row rolling everything back with its line number,
+  Delete first, Cancel; b3: the new table's inferred types.
+- `tst_session_servers` (PostgreSQL, MySQL): an export and an import round trip with the
+  engines' types (JSON, UUID, numeric, timestamps, bytea / BLOB); the parameter limit.
+- `tst_ui_smoke`: the Export dialog per format with its preview, an export to a file, the
+  status bar item; the Import dialog with detection, mapping and the preview, an import; light
+  and dark screenshots.
+
+## 8. Not in v1
+
+XLSX (a later slice, §9); exporting several tables at once or a whole database (dump / backup
+is post-1.0); export straight from the editor without the grid; HTML, XML, Markdown files
+(Markdown stays in Copy As); import from JSON, XLSX or SQL files; `COPY` / `LOAD DATA` fast
+paths; upsert / skip-duplicates on import; saved export / import profiles; compression.
+
+## 9. Slices
+
+- **a.** Export (decision 246):
+  - **a1.** App: the writers (Copy As moved onto them), `DataExport` reading a table or a
+    query on its own connection into a file, Cancel, no file left behind. No UI.
+  - **a2.** UI: the Export dialog, `grid.export` from object tabs and query results, preview,
+    progress in the dialog and the status bar, Show in Folder.
+- **b.** Import CSV:
+  - **b1.** App: `CsvReader` with detection, `CsvImport` into an existing table — mapping,
+    conversion, batched INSERTs in one transaction, errors by line. No UI.
+  - **b2.** UI: the Import dialog for an existing table, from the tree and the object tab; the
+    prod confirmation.
+  - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL.
+- **c.** XLSX export — the writer and its library chosen then.
