@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "resultmodel.h"
 
+#include "export/exportwriter.h"
 #include "owl/core/dialect.h"
 
 #include <QClipboard>
@@ -1544,40 +1545,6 @@ QString ResultModel::copyText(const QModelIndexList &indexes) const
 
 namespace {
 
-QString csvField(const QString &text)
-{
-    if (!text.contains(u',') && !text.contains(u'"') && !text.contains(u'\n')
-        && !text.contains(u'\r'))
-        return text;
-    return u'"' + QString(text).replace(u'"', u"\"\""_s) + u'"';
-}
-
-QString jsonString(const QString &text)
-{
-    const QByteArray array = QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
-    return QString::fromUtf8(array.mid(1, array.size() - 2));
-}
-
-QString jsonValue(const Value &v)
-{
-    switch (v.kind()) {
-    case ValueKind::Null:
-        return QStringLiteral("null");
-    case ValueKind::Bool:
-    case ValueKind::Int:
-    case ValueKind::UInt:
-        return plainText(v);
-    case ValueKind::Double:
-        return std::isfinite(v.toDouble()) ? plainText(v) : jsonString(plainText(v));
-    case ValueKind::Json:
-        if (!v.isTruncated() && !QJsonDocument::fromJson(v.toText().toUtf8()).isNull())
-            return v.toText().trimmed();
-        return jsonString(plainText(v));
-    default:
-        return jsonString(plainText(v));
-    }
-}
-
 QString markdownCell(QString text)
 {
     return text.replace(u'|', u"\\|"_s).replace(u'\n', u' ').replace(u'\r', u' ');
@@ -1598,34 +1565,40 @@ QString ResultModel::formatAs(const QModelIndexList &indexes, const QString &for
         static const Value null;
         return chosen.contains({r, c}) ? value(r, c) : null;
     };
-    QStringList lines;
-    if (format == u"tsvHeader" || format == u"csv") {
-        const bool csv = format == u"csv";
-        QStringList header;
+    // TSV, CSV, JSON and INSERT through the export writers (decision 246): the same text as a
+    // file, without its last line break.
+    const auto through = [&](ExportWriter &writer, const QString &lineEnd) {
+        QList<ExportColumn> header;
         for (const int c : std::as_const(columns))
-            header << (csv ? csvField(columnName(c)) : columnName(c));
-        lines << header.join(csv ? u',' : u'\t');
+            header << ExportColumn{.name = columnName(c), .kind = columnInfo(c).kind};
+        QString out = writer.begin(header);
         for (const int r : std::as_const(rows)) {
-            QStringList cells;
-            for (const int c : std::as_const(columns)) {
-                QString text = plainText(cell(r, c));
-                if (!csv)
-                    text.replace(u'\t', u' ').replace(u'\n', u' ').replace(u'\r', u' ');
-                cells << (csv ? csvField(text) : text);
-            }
-            lines << cells.join(csv ? u',' : u'\t');
+            QList<Value> values;
+            values.reserve(columns.size());
+            for (const int c : std::as_const(columns))
+                values << cell(r, c);
+            out += writer.row(values);
         }
-        return lines.join(csv ? u"\r\n"_s : u"\n"_s);
+        out += writer.end();
+        if (out.endsWith(lineEnd))
+            out.chop(lineEnd.size());
+        return out;
+    };
+    if (format == u"tsvHeader") {
+        CsvOptions options = CsvWriter::tsv();
+        options.escapeControls = false;
+        CsvWriter writer(options);
+        return through(writer, u"\n"_s);
+    }
+    if (format == u"csv") {
+        CsvWriter writer;
+        return through(writer, u"\r\n"_s);
     }
     if (format == u"json") {
-        for (const int r : std::as_const(rows)) {
-            QStringList fields;
-            for (const int c : std::as_const(columns))
-                fields << jsonString(columnName(c)) + u": "_s + jsonValue(cell(r, c));
-            lines << u"  {"_s + fields.join(u", ") + u'}';
-        }
-        return u"[\n"_s + lines.join(u",\n") + u"\n]"_s;
+        JsonWriter writer;
+        return through(writer, u"\n"_s);
     }
+    QStringList lines;
     if (format == u"markdown") {
         QStringList header;
         QStringList rule;
@@ -1649,19 +1622,10 @@ QString ResultModel::formatAs(const QModelIndexList &indexes, const QString &for
         return {};
     int truncated = 0;
     if (format == u"insert") {
-        QStringList names;
-        for (const int c : std::as_const(columns))
-            names << dialect->quoteIdentifier(columnName(c));
-        for (const int r : std::as_const(rows)) {
-            QStringList values;
-            for (const int c : std::as_const(columns)) {
-                const Value &v = cell(r, c);
-                truncated += v.isTruncated() ? 1 : 0;
-                values << dialect->quoteLiteral(v);
-            }
-            lines << u"INSERT INTO "_s + table + u" ("_s + names.join(u", ") + u") VALUES ("_s
-                    + values.join(u", ") + u");"_s;
-        }
+        SqlInsertWriter writer(*dialect, {.table = table, .rowsPerStatement = 1, .prologue = {}});
+        const QString statements = through(writer, u"\n"_s);
+        truncated = writer.truncatedValues();
+        lines << statements;
     } else if (format == u"inList") {
         const int c = columns.first();
         QStringList values;

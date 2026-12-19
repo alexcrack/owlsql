@@ -487,6 +487,12 @@ private:
     bool advance(); // to the next result set; false when there is none
     void finish(); // all results consumed: the connection is free again
     Value cellValue(qsizetype column, const char *data, unsigned long length) const;
+    // A value longer than its column's buffer, read whole up to the preview limit
+    // (mysql_stmt_fetch_column) after the row is fetched.
+    Value wholeValue(qsizetype column, unsigned long length);
+    // The bytes bound per text column for a prepared statement's rows: the preview limit, at
+    // most this; longer values are read with wholeValue().
+    static constexpr int InitialBuffer = 64 * 1024;
 
     MySqlConnection &m_conn;
     MYSQL *m_mysql;
@@ -870,8 +876,9 @@ Result<void> MySqlCursor::openResult()
                 b.buffer = &cell.real;
             } else {
                 // A few bytes over the preview limit, so truncation is detected by the parser
-                // without cutting a character.
-                cell.data.resize(qMax(m_previewLimit, 64) + 4);
+                // without cutting a character; at most 64 KB: a longer value within a larger
+                // limit (an export) is fetched whole by fetch().
+                cell.data.resize(qBound(64, m_previewLimit, InitialBuffer) + 4);
                 b.buffer_type = MYSQL_TYPE_STRING;
                 b.buffer = cell.data.data();
                 b.buffer_length = static_cast<unsigned long>(cell.data.size());
@@ -890,6 +897,32 @@ Value MySqlCursor::cellValue(qsizetype column, const char *data, unsigned long l
 {
     return parseValue(QByteArrayView(data, static_cast<qsizetype>(length)),
                       m_columns.at(column).kind, m_previewLimit);
+}
+
+Value MySqlCursor::wholeValue(qsizetype column, unsigned long length)
+{
+    // Up to the preview limit, plus the few bytes that let the parser see a cut.
+    const qsizetype size
+        = qMin<qsizetype>(static_cast<qsizetype>(length), qsizetype{m_previewLimit} + 4);
+    QByteArray data(size, Qt::Uninitialized);
+    unsigned long got = 0;
+    MYSQL_BIND b{};
+    b.buffer_type = MYSQL_TYPE_STRING;
+    b.buffer = data.data();
+    b.buffer_length = static_cast<unsigned long>(data.size());
+    b.length = &got;
+    if (mysql_stmt_fetch_column(m_stmt, &b, static_cast<unsigned int>(column), 0) != 0) {
+        const Cell &cell = m_cells[static_cast<size_t>(column)];
+        Value v = cellValue(column, cell.data.constData(),
+                            static_cast<unsigned long>(cell.data.size()));
+        v.setTruncated(static_cast<qint64>(length));
+        return v;
+    }
+    const auto received = qMin<unsigned long>(got, static_cast<unsigned long>(data.size()));
+    Value v = cellValue(column, data.constData(), received);
+    if (length > received)
+        v.setTruncated(static_cast<qint64>(length));
+    return v;
 }
 
 Result<RowBatch> MySqlCursor::fetch(qsizetype maxRows)
@@ -935,6 +968,10 @@ Result<RowBatch> MySqlCursor::fetch(qsizetype maxRows)
             } else {
                 const auto received = qMin<unsigned long>(
                     cell.length, static_cast<unsigned long>(cell.data.size()));
+                if (cell.length > received && m_previewLimit > InitialBuffer) {
+                    batch.cells.append(wholeValue(c, cell.length));
+                    continue;
+                }
                 Value v = cellValue(c, cell.data.constData(), received);
                 if (cell.length > received)
                     v.setTruncated(static_cast<qint64>(cell.length));

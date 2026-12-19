@@ -5,6 +5,7 @@
 #include "appdatabase.h"
 #include "completionsource.h"
 #include "databasesearch.h"
+#include "export/dataexport.h"
 #include "mysqldriver.h"
 #include "objecttreemodel.h"
 #include "owl/core/completion.h"
@@ -21,6 +22,10 @@
 #include "testserver.h"
 #include "uistate.h"
 
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -803,6 +808,112 @@ class TestSessionServers : public QObject
     }
 
 private slots:
+    // Export (specs/export-import.md §3, decision 246) through a saved session: the engine's
+    // types as JSON, a long value whole, and SQL INSERT run back into a copy of the table.
+    void exportsData(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
+    {
+        const bool pg = driver->id() == u"postgres";
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(server.params));
+        exec(*admin,
+             pg ? u"DROP SCHEMA IF EXISTS owl_export CASCADE"_s
+                : u"DROP DATABASE IF EXISTS owl_export"_s);
+        exec(*admin, pg ? u"CREATE SCHEMA owl_export"_s : u"CREATE DATABASE owl_export"_s);
+        const QString columns
+            = u"(id INTEGER PRIMARY KEY, name TEXT, doc %1, amount NUMERIC(12,2), at %2, data %3, "
+              u"big %4)"_s.arg(pg ? u"jsonb"_s : u"JSON"_s, pg ? u"timestamp"_s : u"DATETIME"_s,
+                               pg ? u"bytea"_s : u"VARBINARY(16)"_s,
+                               pg ? u"text"_s : u"LONGTEXT"_s);
+        exec(*admin, u"CREATE TABLE owl_export.items "_s + columns);
+        exec(*admin, u"CREATE TABLE owl_export.copy "_s + columns);
+        exec(*admin,
+             u"INSERT INTO owl_export.items VALUES (1, 'Alice ''A''', '{\"a\": 1}', 10.50, "
+             u"'2026-12-18 10:00:00', %1, REPEAT('x', 100000)), "
+             u"(2, NULL, NULL, NULL, NULL, NULL, NULL)"_s.arg(pg ? u"'\\xcafe'::bytea"_s
+                                                                 : u"X'CAFE'"_s));
+
+        QTemporaryDir dir;
+        AppDatabase db(u"export-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+
+        ObjectPath path;
+        if (pg)
+            path = path.child({.kind = kind::Database, .name = server.params.database, .oid = {}})
+                       .child({.kind = kind::Schema, .name = u"owl_export"_s, .oid = {}});
+        else
+            path = path.child({.kind = kind::Database, .name = u"owl_export"_s, .oid = {}});
+        path = path.child({.kind = kind::Table, .name = u"items"_s, .oid = {}});
+
+        DataExport json(&manager);
+        json.setSessionId(info.id);
+        json.setTable(path.toVariant());
+        json.setOrderBy({QVariantMap{{u"column"_s, u"id"_s}, {u"descending"_s, false}}});
+        json.setFormat(u"json"_s);
+        json.setFile(dir.filePath(u"items.json"_s));
+        json.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!json.isRunning(), 30000);
+        QVERIFY2(json.state() == DataExport::State::Finished, qPrintable(json.error()));
+        QFile file(dir.filePath(u"items.json"_s));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonArray rows = QJsonDocument::fromJson(file.readAll()).array();
+        QCOMPARE(rows.size(), 2);
+        const QJsonObject first = rows.at(0).toObject();
+        QCOMPARE(first.value(u"id"_s).toInteger(), 1);
+        QCOMPARE(first.value(u"name"_s).toString(), u"Alice 'A'"_s);
+        QCOMPARE(first.value(u"doc"_s).toObject().value(u"a"_s).toInteger(), 1);
+        QCOMPARE(first.value(u"amount"_s).toString(), u"10.50"_s);
+        QVERIFY(first.value(u"at"_s).toString().startsWith(u"2026-12-18"_s));
+        QCOMPARE(first.value(u"data"_s).toString(), u"0xcafe"_s);
+        QCOMPARE(first.value(u"big"_s).toString().size(), 100000); // whole
+        QVERIFY(rows.at(1).toObject().value(u"name"_s).isNull());
+
+        DataExport sql(&manager);
+        sql.setSessionId(info.id);
+        sql.setTable(path.toVariant());
+        sql.setFormat(u"sql"_s);
+        sql.setOptions({{u"table"_s, u"owl_export.copy"_s}, {u"rowsPerStatement"_s, 1}});
+        sql.setFile(dir.filePath(u"items.sql"_s));
+        sql.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!sql.isRunning(), 30000);
+        QVERIFY2(sql.state() == DataExport::State::Finished, qPrintable(sql.error()));
+        QFile script(dir.filePath(u"items.sql"_s));
+        QVERIFY(script.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(script.readAll());
+        for (const StatementSpan &span : driver->dialect().split(text))
+            exec(*admin, text.mid(span.start, span.length));
+        const QString check = u"SELECT id, name, doc, amount, at, data, %1(big) FROM owl_export.%2 "
+                              u"ORDER BY id"_s;
+        const QString length = pg ? u"length"_s : u"CHAR_LENGTH"_s;
+        QCOMPARE(rowsOf(*admin, check.arg(length, u"copy"_s)),
+                 rowsOf(*admin, check.arg(length, u"items"_s)));
+        QCOMPARE(rowsOf(*admin, u"SELECT count(*) FROM owl_export.copy"_s), QStringList{u"2"_s});
+
+        manager.close(info.id);
+        exec(*admin, pg ? u"DROP SCHEMA owl_export CASCADE"_s : u"DROP DATABASE owl_export"_s);
+    }
+
+    void exportsPostgres()
+    {
+        need(m_pg);
+        exportsData(m_pg, std::make_shared<postgres::PgDriver>());
+    }
+
+    void exportsMySql()
+    {
+        need(m_mysql);
+        exportsData(m_mysql, std::make_shared<mysql::MySqlDriver>());
+    }
+
     void searchesPostgres()
     {
         need(m_pg);

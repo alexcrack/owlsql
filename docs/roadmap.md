@@ -167,7 +167,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] Export and import (specs/export-import.md, decision 246):
   - [ ] a. Export from the grid — every row of an object tab or query result, CSV / TSV / JSON /
     JSON Lines / SQL INSERT, one dialog with a preview:
-    - [ ] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection.
+    - [x] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection
+      (decision 247) — #83.
     - [ ] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder.
   - [ ] b. Import CSV:
     - [ ] b1. App: `CsvReader` with detection, `CsvImport` into an existing table.
