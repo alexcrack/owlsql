@@ -190,6 +190,10 @@ ApplicationWindow {
         case "grid.export":
             currentTabItem?.exportData?.();
             break;
+        case "table.importCsv":
+            if (currentTabItem?.isTable)
+                csvImportDialog.open(currentTabItem.sessionId, currentTabItem.path);
+            break;
         case "transaction.commit":
             currentQueryTab()?.requestCommit();
             break;
@@ -944,6 +948,12 @@ ApplicationWindow {
         enabled: window.currentGrid?.editable ?? false
     }
     CommandAction {
+        id: importCsvAction
+
+        command: "table.importCsv"
+        enabled: window.currentTabItem?.isTable === true
+    }
+    CommandAction {
         id: exportAction
 
         command: "grid.export"
@@ -983,6 +993,9 @@ ApplicationWindow {
                 action: closeTabAction
             }
             MenuSeparator {}
+            MenuItem {
+                action: importCsvAction
+            }
             MenuItem {
                 action: exportAction
             }
@@ -1114,6 +1127,7 @@ ApplicationWindow {
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
             onNewTableRequested: (sessionId, tables) => window.newTable(sessionId, tables)
+            onImportRequested: (sessionId, path) => csvImportDialog.open(sessionId, path)
             onFindRequested: (sessionId, database, options) => window.openFind(sessionId, database
                                                                                || Sessions.currentDatabase(
                                                                                    sessionId),
@@ -1220,6 +1234,7 @@ ApplicationWindow {
                                                                           path[path.length
                                                                                - 1].name)
                                     onExportRequested: request => exportDialog.open(request)
+                                    onImportRequested: csvImportDialog.open(sessionId, path)
                                 }
                             }
 
@@ -1294,6 +1309,21 @@ ApplicationWindow {
         // tabCount: re-read once a tab's loader has its item.
         queryTab: window.tabCount >= 0 && window.currentTab >= 0 ? window.currentQueryTab() : null
         exporter: exportDialog
+    }
+
+    // Import CSV into a table; the table's open tab reloads after.
+    CsvImportDialog {
+        id: csvImportDialog
+
+        objectName: "csvImportDialogHost"
+        onImported: (sessionId, path) => {
+            const key = JSON.stringify(path);
+            for (let i = 0; i < tabsModel.count; ++i) {
+                const tab = tabsModel.get(i);
+                if (tab.kind === "object" && tab.sessionId === sessionId && tab.path === key)
+                    tabRepeater.itemAt(i)?.item?.reloadData();
+            }
+        }
     }
 
     // One export at a time; Close keeps it running behind the status bar's item.

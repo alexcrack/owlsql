@@ -9,6 +9,7 @@
 #include "export/dataexport.h"
 #include "historymodel.h"
 #include "iconprovider.h"
+#include "import/csvimport.h"
 #include "jsontreemodel.h"
 #include "keybindings.h"
 #include "logmodel.h"
@@ -2177,6 +2178,172 @@ private slots:
                                               Q_ARG(int, window->property("tabCount").toInt() - 1),
                                               Q_ARG(QVariant, true)));
         sessions->close(liteId);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    void csvImportDialog_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Import CSV (specs/export-import.md §4): from an object tab, a file's format detected, its
+    // columns matched by name, the preview with a value that won't convert marked; a required
+    // column left out stops Import; a production session confirms with the statement; the rows
+    // go in and the tab reloads.
+    void csvImportDialog()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        auto *commands = owl::app::CommandRegistry::instance();
+        const QString file = m_dataDir.filePath(u"import-%1.db"_s.arg(theme));
+        QFile::remove(file);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"csvimport"_s);
+            db.setDatabaseName(file);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(u"CREATE TABLE person (id INTEGER PRIMARY KEY, full_name TEXT NOT "
+                           u"NULL, age INTEGER, note TEXT DEFAULT 'none')"_s));
+        }
+        QSqlDatabase::removeDatabase(u"csvimport"_s);
+        const auto add = [&](const QString &name, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        const QString liteId = add(u"import-" + theme, u"dev"_s);
+        const QString prodId = add(u"import-prod-" + theme, u"prod"_s);
+        const QString csv = m_dataDir.filePath(u"people-%1.csv"_s.arg(theme));
+        {
+            QFile f(csv);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("Full Name;Age;Comment\nAlice;31;first\nBob;abc;\"says \"\"hi\"\"\"\n"
+                    "Carol;;third\n");
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const int tabsBefore = window->property("tabCount").toInt();
+        sessions->open(liteId);
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+        const QVariantList path{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}},
+                                QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, u"person"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(
+            window, "openObject", Q_ARG(QString, liteId), Q_ARG(QVariant, QVariant(path)),
+            Q_ARG(QString, u"person"_s), Q_ARG(QString, u"table"_s), Q_ARG(QString, QString())));
+        const auto currentTab = [window] {
+            return window->property("currentTabItem").value<QQuickItem *>();
+        };
+        QTRY_VERIFY(currentTab() && currentTab()->objectName() == u"objectTab"_s);
+        QQuickItem *objectTab = currentTab();
+        QTRY_VERIFY(commands->isEnabled(u"table.importCsv"_s));
+        commands->trigger(u"table.importCsv"_s);
+
+        auto *host = window->findChild<QQuickItem *>(u"csvImportDialogHost"_s);
+        QVERIFY(host);
+        auto *dialog = host->findChild<QObject *>(u"csvImportDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *importer = host->findChild<owl::app::CsvImport *>(u"csvImport"_s);
+        QVERIFY(importer);
+        QTRY_COMPARE(importer->columns().size(), 4);
+        QVERIFY(!findItem(window->contentItem(), u"csvStart"_s)->isEnabled()); // no file yet
+        QTest::qWait(150);
+        saveShot(window, u"csv-import-empty-"_s + theme);
+
+        // A file: `;` detected, the columns matched by name, Bob's age marked.
+        QVERIFY(QMetaObject::invokeMethod(host, "setFile", Q_ARG(QString, csv)));
+        QCOMPARE(importer->options().value(u"delimiter"_s).toString(), u";"_s);
+        QCOMPARE(importer->mapping().value(u"full_name"_s).toInt(), 0);
+        QCOMPARE(importer->mapping().value(u"age"_s).toInt(), 1);
+        QCOMPARE(importer->mapping().value(u"note"_s).toInt(), int(owl::app::CsvImport::Default));
+        QCOMPARE(host->property("badCount").toInt(), 1);
+        QQuickItem *problems = findItem(window->contentItem(), u"csvProblems"_s);
+        QVERIFY(problems);
+        QVERIFY2(problems->property("text").toString().startsWith(u"1 value"_s),
+                 qPrintable(problems->property("text").toString()));
+        QCOMPARE(findItem(window->contentItem(), u"csvPreviewTitle"_s)->property("text").toString(),
+                 u"Preview (first 3 row(s))"_s);
+        QVERIFY(findItem(window->contentItem(), u"csvStart"_s)->isEnabled());
+        QTest::qWait(200);
+        saveShot(window, u"csv-import-"_s + theme);
+
+        // A required column left out stops Import.
+        QVERIFY(QMetaObject::invokeMethod(host, "setSource", Q_ARG(QString, u"full_name"_s),
+                                          Q_ARG(int, int(owl::app::CsvImport::Default))));
+        QTRY_VERIFY(!findItem(window->contentItem(), u"csvStart"_s)->isEnabled());
+        QVERIFY(problems->property("text").toString().startsWith(u"full_name needs a value"_s));
+        QVERIFY(QMetaObject::invokeMethod(host, "setSource", Q_ARG(QString, u"full_name"_s),
+                                          Q_ARG(int, 0)));
+        QVERIFY(
+            QMetaObject::invokeMethod(host, "setSource", Q_ARG(QString, u"note"_s), Q_ARG(int, 2)));
+
+        // Import: the rows go in, the tab reloads.
+        QVERIFY(QMetaObject::invokeMethod(host, "startImport", Q_ARG(bool, false)));
+        QTRY_COMPARE(importer->state(), owl::app::CsvImport::State::Finished);
+        QCOMPARE(importer->rows(), 3);
+        QQuickItem *progress = findItem(window->contentItem(), u"csvProgress"_s);
+        QTRY_VERIFY(progress->property("text").toString().startsWith(
+            u"Imported 3 row(s) into person in"_s));
+        QQuickItem *grid = findItem(objectTab, u"dataGridTable"_s);
+        QVERIFY(grid);
+        QTRY_COMPARE(grid->property("rows").toInt(), 3);
+        QTest::qWait(150);
+        saveShot(window, u"csv-import-done-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // Production: asks first, with the statement.
+        sessions->open(prodId);
+        QTRY_COMPARE(sessions->state(prodId), u"connected"_s);
+        QVERIFY(QMetaObject::invokeMethod(host, "open", Q_ARG(QString, prodId),
+                                          Q_ARG(QVariant, QVariant(path))));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_COMPARE(importer->columns().size(), 4);
+        QVERIFY(QMetaObject::invokeMethod(host, "setFile", Q_ARG(QString, csv)));
+        importer->setDeleteFirst(true);
+        QVERIFY(QMetaObject::invokeMethod(host, "startImport", Q_ARG(bool, false)));
+        auto *confirm = host->findChild<QObject *>(u"csvProdDialog"_s);
+        QVERIFY(confirm);
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        const QString question = confirm->property("text").toString();
+        QVERIFY2(question.contains(u"INSERT INTO \"main\".\"person\" (\"full_name\", \"age\") "
+                                   u"VALUES (?, ?)"_s),
+                 qPrintable(question));
+        QVERIFY(question.contains(u"deleted first"_s));
+        QVERIFY(!host->property("started").toBool()); // not until confirmed
+        QVERIFY(!importer->isRunning());
+        QTest::qWait(150);
+        saveShot(window, u"csv-import-prod-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "reject"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        while (window->property("tabCount").toInt() > tabsBefore)
+            QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                              Q_ARG(int, window->property("tabCount").toInt() - 1),
+                                              Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        sessions->close(prodId);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

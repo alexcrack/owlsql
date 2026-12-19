@@ -47,7 +47,8 @@ class CsvImport : public QObject
     Q_PROPERTY(QVariantMap mapping READ mapping WRITE setMapping NOTIFY mappingChanged FINAL)
     // DELETE FROM the table first, in the same transaction.
     Q_PROPERTY(bool deleteFirst READ deleteFirst WRITE setDeleteFirst NOTIFY mappingChanged FINAL)
-    // The table's columns, read by loadTable(): [{ name, type, nullable, hasDefault, required }]
+    // The table's columns, read by loadTable(): [{ name, type, kind (ValueKind), nullable,
+    // hasDefault, generated, required }]
     // (required: neither nullable nor with a default, generated or auto-incremented).
     Q_PROPERTY(QVariantList columns READ columns NOTIFY columnsChanged FINAL)
     // The CSV's column names (its header, else "Column 1"…), read by preview().
@@ -111,6 +112,15 @@ public:
     Q_INVOKABLE QVariantMap autoMapping() const;
     // What stops Import: required columns left to Default, no column mapped.
     Q_INVOKABLE QStringList problems() const;
+    // Whether `text` from the file reads as a value of `column`'s type (the preview marks the
+    // cells that don't): numbers, booleans and binary must parse; other types are the server's
+    // to convert. NULL text and empty text read as NULL are fine.
+    Q_INVOKABLE bool convertible(const QString &column, const QString &text) const;
+    // The INSERT as the import runs it, for one row (the production confirmation); empty without
+    // a session or a mapped column.
+    Q_INVOKABLE QString statementPreview() const;
+    // Encoding names for the dialog, UTF-8 first.
+    Q_INVOKABLE QStringList encodings() const { return CsvReader::encodings(); }
     // Imports the file; progressChanged as it goes, finished() when committed.
     Q_INVOKABLE void start();
     // Stops after the current batch and rolls back.

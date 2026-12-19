@@ -37,6 +37,9 @@ Rectangle {
     signal openStructure
     // Export… (specs/export-import.md §1): every row of the table with the tab's filter and sort.
     signal exportRequested(var request)
+    // Import CSV… (specs/export-import.md §1): into this table.
+    signal importRequested
+    readonly property bool isTable: (path[path.length - 1]?.kind ?? "") === "table"
 
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
@@ -320,6 +323,15 @@ Rectangle {
                         whereField.text = "";
                         root.applyFilter("");
                     }
+                }
+
+                ToolButton {
+                    objectName: "importButton"
+                    visible: root.isTable
+                    icon.name: "file-import"
+                    enabled: tableBrowser.connected
+                    ToolTip.text: Commands.title("table.importCsv")
+                    onClicked: root.importRequested()
                 }
 
                 ToolButton {

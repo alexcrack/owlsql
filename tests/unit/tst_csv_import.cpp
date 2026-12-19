@@ -357,6 +357,31 @@ private slots:
         QCOMPARE(closed->error(), u"Not connected."_s);
     }
 
+    // For the dialog: which preview cells convert, and the statement the prod confirmation shows.
+    void convertibleAndStatement()
+    {
+        auto i = importer(write(u"conv.csv"_s, "full_name,age,score,active\nA,1,2.5,yes\n"));
+        i->setOptions({{u"nullText"_s, u"NA"_s}});
+        i->loadTable();
+        QTRY_COMPARE(i->columns().size(), 7);
+        QVERIFY(i->convertible(u"age"_s, u"42"_s));
+        QVERIFY(!i->convertible(u"age"_s, u"abc"_s));
+        QVERIFY(i->convertible(u"age"_s, QString())); // empty is NULL
+        QVERIFY(i->convertible(u"age"_s, u"NA"_s)); // the NULL text
+        QVERIFY(!i->convertible(u"score"_s, u"2,5"_s));
+        QVERIFY(i->convertible(u"active"_s, u"yes"_s));
+        QVERIFY(!i->convertible(u"active"_s, u"maybe"_s));
+        QVERIFY(i->convertible(u"full_name"_s, u"anything"_s));
+        i->setOptions({{u"emptyIsNull"_s, false}});
+        QVERIFY(!i->convertible(u"age"_s, QString()));
+
+        i->setMapping({{u"full_name"_s, 0}, {u"age"_s, int(CsvImport::Null)}});
+        QCOMPARE(i->statementPreview(),
+                 u"INSERT INTO \"main\".\"person\" (\"full_name\", \"age\") VALUES (?, ?)"_s);
+        i->setMapping({});
+        QCOMPARE(i->statementPreview(), QString());
+    }
+
     void rowsPerStatement()
     {
         QCOMPARE(CsvImport::rowsPerStatement(u"postgres"_s, 5), 500);
