@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QQmlEngine>
 #include <QStringEncoder>
+#include <QUrl>
 
 #include <memory>
 #include <optional>
@@ -121,6 +122,16 @@ public:
     Q_INVOKABLE void start();
     // Stops reading; the file is not written.
     Q_INVOKABLE void cancel();
+    // The statement or object as one line, for the dialog's Rows.
+    Q_INVOKABLE QString sourceText() const;
+
+    // For the dialog: encodings QStringEncoder knows (UTF-8 first), files and folders.
+    Q_INVOKABLE static QStringList encodings();
+    Q_INVOKABLE static bool fileExists(const QString &path);
+    Q_INVOKABLE static QString defaultFolder(); // Documents, else home
+    Q_INVOKABLE static QString folderOf(const QString &path);
+    Q_INVOKABLE static QString fileNameOf(const QString &path);
+    Q_INVOKABLE static QUrl fileUrl(const QString &path);
 
 signals:
     void sourceChanged();

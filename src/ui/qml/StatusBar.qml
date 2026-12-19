@@ -13,6 +13,7 @@ Rectangle {
     id: root
 
     property var queryTab: null // the current query tab, if any
+    property ExportDialog exporter: null // its running or finished export, if any
 
     implicitHeight: Theme.size.statusBar
     color: Theme.color.bgSunken
@@ -156,6 +157,18 @@ Rectangle {
 
         Item {
             Layout.fillWidth: true
+        }
+
+        // An export closed while running, or its outcome until it's seen: click for the dialog.
+        Button {
+            objectName: "exportStatus"
+            visible: (root.exporter?.statusText ?? "") !== ""
+            small: true
+            variant: "ghost"
+            icon.name: root.exporter?.busy ? "file-export" : root.exporter?.exportOk ? "check" :
+                                                                                       "alert-circle"
+            text: root.exporter?.statusText ?? ""
+            onClicked: root.exporter.reopen()
         }
 
         Label {

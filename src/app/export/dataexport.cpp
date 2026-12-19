@@ -9,9 +9,14 @@
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 
+#include <algorithm>
 #include <limits>
 
 using namespace Qt::StringLiterals;
@@ -473,6 +478,49 @@ bool DataExport::write(const QString &text)
     }
     m_bytes += bytes.size();
     return true;
+}
+
+QString DataExport::sourceText() const
+{
+    QString text = m_table.isEmpty() ? m_statement : sourceSql();
+    return text.simplified();
+}
+
+QStringList DataExport::encodings()
+{
+    QStringList out = QStringConverter::availableCodecs();
+    out.removeAll(u"UTF-8"_s);
+    std::ranges::sort(out, [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    out.prepend(u"UTF-8"_s);
+    return out;
+}
+
+bool DataExport::fileExists(const QString &path)
+{
+    return !path.isEmpty() && QFileInfo::exists(path);
+}
+
+QString DataExport::defaultFolder()
+{
+    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    return documents.isEmpty() ? QDir::homePath() : documents;
+}
+
+QString DataExport::folderOf(const QString &path)
+{
+    return QFileInfo(path).absolutePath();
+}
+
+QString DataExport::fileNameOf(const QString &path)
+{
+    return QFileInfo(path).fileName();
+}
+
+QUrl DataExport::fileUrl(const QString &path)
+{
+    return QUrl::fromLocalFile(path);
 }
 
 void DataExport::cancel()

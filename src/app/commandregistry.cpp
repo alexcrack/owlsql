@@ -81,6 +81,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("grid.duplicateRows", tr("Duplicate Rows"), grid, {}, keys("Ctrl+D")),
         command("grid.deleteRows", tr("Delete Rows"), grid, {}, keys("Ctrl+Del")),
         command("grid.setNull", tr("Set NULL"), grid, {}, keys("Del")),
+        command("grid.export", tr("Export…"), grid),
         command("transaction.commit", tr("Commit"), transaction),
         command("transaction.rollback", tr("Rollback"), transaction),
         command("transaction.toggleAutocommit", tr("Toggle Auto-commit"), transaction),

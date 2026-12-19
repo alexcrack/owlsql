@@ -35,6 +35,8 @@ Rectangle {
     signal openReference(var path, string title, string filter)
     // Its structure tab (decision 212).
     signal openStructure
+    // Export… (specs/export-import.md §1): every row of the table with the tab's filter and sort.
+    signal exportRequested(var request)
 
     function formatCount(n: real): string {
         return Number(n).toLocaleString(Qt.locale(), "f", 0);
@@ -69,6 +71,25 @@ Rectangle {
     }
 
     // Rows again from the server (after the table's structure changed).
+    function exportData() {
+        const name = root.path[root.path.length - 1]?.name ?? "";
+        root.exportRequested({
+                                 sessionId: root.sessionId,
+                                 database: root.path.find(p => p.kind === "database")?.name ?? "",
+                                 title: name,
+                                 fileBase: name,
+                                 table: root.path,
+                                 where: tableBrowser.where,
+                                 orderBy: tableBrowser.exportOrder(),
+                                 model: tableBrowser.model,
+                                 rerun: true,
+                                 complete: true,
+                                 columns: tableBrowser.model.allColumns(),
+                                 estimate: tableBrowser.totalRows,
+                                 estimateExact: tableBrowser.totalExact
+                             });
+    }
+
     function reloadData() {
         tableBrowser.reload();
     }
@@ -409,6 +430,7 @@ Rectangle {
                 columnWidths: root.savedState.widths ?? {}
                 onApplyRequested: root.requestApply()
                 onOpenReference: (path, title, filter) => root.openReference(path, title, filter)
+                onExportRequested: root.exportData()
                 onNotice: text => {
                     root.notice = text;
                     noticeTimer.restart();
@@ -483,6 +505,14 @@ Rectangle {
                     enabled: tableBrowser.hasMore && !tableBrowser.loading
                     ToolTip.text: qsTr("Next page")
                     onClicked: tableBrowser.nextPage()
+                }
+
+                ToolButton {
+                    objectName: "exportButton"
+                    icon.name: "file-export"
+                    enabled: tableBrowser.connected && tableBrowser.model.columnCount > 0
+                    ToolTip.text: Commands.title("grid.export")
+                    onClicked: root.exportData()
                 }
 
                 Button {

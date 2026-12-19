@@ -6,6 +6,7 @@
 #include "commandregistry.h"
 #include "databasesearch.h"
 #include "editorcontroller.h"
+#include "export/dataexport.h"
 #include "historymodel.h"
 #include "iconprovider.h"
 #include "jsontreemodel.h"
@@ -1908,6 +1909,274 @@ private slots:
         sessions->close(liteId);
         sessions->close(prodId);
         sessions->close(attachedId);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    void exportDialog_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Export (specs/export-import.md §2): Export… on an object tab opens the dialog with the
+    // table's filter, a preview of the format, the grid's hidden columns left out; Export writes
+    // every row, not the page; an existing file asks first. A query result that only reads is run
+    // again; one that writes is exported from the grid's rows.
+    void exportDialog()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        auto *commands = owl::app::CommandRegistry::instance();
+        static QString liteId;
+        const QString file = m_dataDir.filePath(u"export.db"_s);
+        if (liteId.isEmpty()) {
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"export"_s);
+                db.setDatabaseName(file);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                for (const QString &sql : {
+                         u"CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, "
+                         u"country TEXT, notes TEXT)"_s,
+                         u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n "
+                         u"WHERE i < 1500) INSERT INTO customers SELECT i, 'Customer ' || i, "
+                         u"CASE WHEN i % 3 = 0 THEN 'DE' ELSE 'FR' END, NULL FROM n"_s,
+                         u"UPDATE customers SET notes = 'says \"hi\", often' WHERE id = 3"_s,
+                         u"CREATE TABLE log (id INTEGER PRIMARY KEY, text TEXT)"_s,
+                     })
+                    QVERIFY2(q.exec(sql), qPrintable(sql));
+            }
+            QSqlDatabase::removeDatabase(u"export"_s);
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, u"export-lite"_s);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            liteId = sessions->save(d).value(u"id"_s).toString();
+            QVERIFY(!liteId.isEmpty());
+        }
+        // The options last used are remembered: start from the defaults.
+        for (const QString &key : {u"export.format"_s, u"export.csv"_s, u"export.sql"_s,
+                                   u"export.jsonl"_s, u"export.folder"_s})
+            m_context->uiState()->setValue(key, QVariant());
+        const QString out = m_dataDir.filePath(u"customers-%1.csv"_s.arg(theme));
+        QFile::remove(out);
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        sessions->open(liteId);
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+
+        const int tabsBefore = window->property("tabCount").toInt();
+        // An object tab with a filter and a hidden column.
+        const QVariantList path{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}},
+                                QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, u"customers"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(
+            window, "openObject", Q_ARG(QString, liteId), Q_ARG(QVariant, QVariant(path)),
+            Q_ARG(QString, u"customers"_s), Q_ARG(QString, u"table"_s),
+            Q_ARG(QString, u"country = 'DE'"_s)));
+        // The current tab: tabs of the last row come back on start.
+        const auto currentTab = [window] {
+            return window->property("currentTabItem").value<QQuickItem *>();
+        };
+        QTRY_VERIFY(currentTab() && currentTab()->objectName() == u"objectTab"_s);
+        QQuickItem *objectTab = currentTab();
+        QQuickItem *grid = findItem(objectTab, u"dataGridTable"_s);
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->property("rows").toInt() > 0);
+        auto *browser = objectTab->findChild<owl::app::TableBrowser *>();
+        QVERIFY(browser);
+        browser->model()->setColumnVisible(u"notes"_s, false);
+        QTRY_VERIFY(commands->isEnabled(u"grid.export"_s));
+        commands->trigger(u"grid.export"_s);
+
+        auto *host = window->findChild<QQuickItem *>(u"exportDialogHost"_s);
+        QVERIFY(host);
+        auto *dialog = host->findChild<QObject *>(u"exportDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(host->property("format").toString(), u"csv"_s);
+        QQuickItem *rows = findItem(window->contentItem(), u"exportRows"_s);
+        QVERIFY(rows);
+        QVERIFY2(rows->property("text").toString().contains(u"WHERE country = 'DE'"_s),
+                 qPrintable(rows->property("text").toString()));
+        QCOMPARE(findItem(window->contentItem(), u"exportColumns"_s)->property("text").toString(),
+                 u"3 of 4"_s);
+        QQuickItem *preview = findItem(window->contentItem(), u"exportPreview"_s);
+        QVERIFY(preview);
+        QVERIFY(preview->property("text").toString().startsWith(u"id,name,country\n"_s));
+        QVERIFY2(host->property("previewText")
+                     .toString()
+                     .startsWith(u"id,name,country\r\n3,Customer 3,DE\r\n"_s),
+                 qPrintable(host->property("previewText").toString()));
+        QVERIFY(host->property("filePath").toString().endsWith(u"/customers.csv"_s));
+        QTest::qWait(200);
+        saveShot(window, u"export-csv-"_s + theme);
+
+        // Another format: its options and preview.
+        QVERIFY(QMetaObject::invokeMethod(host, "setFormat", Q_ARG(QString, u"sql"_s)));
+        QVERIFY(host->property("filePath").toString().endsWith(u"/customers.sql"_s));
+        QVERIFY2(
+            preview->property("text").toString().startsWith(
+                u"INSERT INTO \"main\".\"customers\" (\"id\", \"name\", \"country\") VALUES\n"_s),
+            qPrintable(preview->property("text").toString()));
+        QTRY_VERIFY(findItem(window->contentItem(), u"exportCreateTable"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"export-sql-"_s + theme);
+
+        // CSV with a semicolon, to a file: every row of the filter, not the page.
+        QVERIFY(QMetaObject::invokeMethod(host, "setFormat", Q_ARG(QString, u"csv"_s)));
+        QVERIFY(QMetaObject::invokeMethod(host, "setOption", Q_ARG(QString, u"delimiter"_s),
+                                          Q_ARG(QVariant, u";"_s)));
+        host->setProperty("filePath", out);
+        QVERIFY(QMetaObject::invokeMethod(host, "startExport", Q_ARG(bool, false)));
+        auto *exporter = host->findChild<owl::app::DataExport *>(u"dataExport"_s);
+        QVERIFY(exporter);
+        QTRY_COMPARE(exporter->state(), owl::app::DataExport::State::Finished);
+        QCOMPARE(exporter->rows(), 500);
+        QFile written(out);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        const QByteArray csv = written.readAll();
+        written.close();
+        QVERIFY(csv.startsWith("id;name;country\r\n3;Customer 3;DE\r\n6;Customer 6;DE\r\n"));
+        QCOMPARE(csv.count("\r\n"), 501);
+        QQuickItem *progress = findItem(window->contentItem(), u"exportProgress"_s);
+        QTRY_VERIFY(progress->property("text").toString().startsWith(u"Exported 500 row"_s));
+        QVERIFY(findItem(window->contentItem(), u"exportShowFolder"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"export-done-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(host->property("statusText").toString(), QString());
+
+        // Again to the same file: asks first; the options are remembered.
+        commands->trigger(u"grid.export"_s);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(host->property("format").toString(), u"csv"_s);
+        QCOMPARE(host->property("options").toMap().value(u"delimiter"_s).toString(), u";"_s);
+        host->setProperty("filePath", out);
+        QVERIFY(QMetaObject::invokeMethod(host, "startExport", Q_ARG(bool, false)));
+        auto *replace = host->findChild<QObject *>(u"exportReplaceDialog"_s);
+        QVERIFY(replace);
+        QTRY_VERIFY(replace->property("opened").toBool());
+        QCOMPARE(exporter->state(), owl::app::DataExport::State::Finished); // not started
+        QVERIFY(QMetaObject::invokeMethod(replace, "reject"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // A query that reads: run again, every row.
+        QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, liteId)));
+        QTRY_VERIFY(currentTab() && currentTab()->objectName() == u"queryTab"_s);
+        QQuickItem *queryTab = currentTab();
+        QQuickItem *area = findItem(queryTab, u"sqlEditorArea"_s);
+        QVERIFY(area);
+        area->setProperty("text", u"SELECT id, name FROM customers ORDER BY id DESC;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_VERIFY(findItem(queryTab, u"dataGridTable"_s)
+                    && findItem(queryTab, u"dataGridTable"_s)->property("rows").toInt() > 0);
+        QTRY_VERIFY(commands->isEnabled(u"grid.export"_s));
+        commands->trigger(u"grid.export"_s);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(host->property("filePath").toString().endsWith(u"/result.csv"_s));
+        QVERIFY(!findItem(window->contentItem(), u"exportRowsNote"_s)->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(host, "setFormat", Q_ARG(QString, u"jsonl"_s)));
+        const QString jsonl = m_dataDir.filePath(u"result-%1.jsonl"_s.arg(theme));
+        QFile::remove(jsonl);
+        host->setProperty("filePath", jsonl);
+        QVERIFY(QMetaObject::invokeMethod(host, "startExport", Q_ARG(bool, false)));
+        QTRY_COMPARE(exporter->state(), owl::app::DataExport::State::Finished);
+        QCOMPARE(exporter->rows(), 1500);
+        QFile lines(jsonl);
+        QVERIFY(lines.open(QIODevice::ReadOnly));
+        QVERIFY(lines.readLine().startsWith(R"({"id":1500,"name":"Customer 1500"})"));
+        lines.close();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // A statement that writes isn't run again: the grid's rows.
+        area->setProperty("text",
+                          u"INSERT INTO log (text) VALUES ('a'), ('b') RETURNING id, text;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        const auto resultRows = [queryTab] {
+            QQuickItem *table = findItem(queryTab, u"dataGridTable"_s);
+            return table ? table->property("rows").toInt() : -1;
+        };
+        QTRY_COMPARE(resultRows(), 2);
+        commands->trigger(u"grid.export"_s);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(host->property("fromGrid").toBool());
+        QTRY_VERIFY(findItem(window->contentItem(), u"exportRowsNote"_s)->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(host, "setFormat", Q_ARG(QString, u"csv"_s)));
+        QTest::qWait(150);
+        saveShot(window, u"export-from-grid-"_s + theme);
+        const QString fromGrid = m_dataDir.filePath(u"log-%1.csv"_s.arg(theme));
+        QFile::remove(fromGrid);
+        host->setProperty("filePath", fromGrid);
+        QVERIFY(QMetaObject::invokeMethod(host, "startExport", Q_ARG(bool, false)));
+        QTRY_COMPARE(exporter->state(), owl::app::DataExport::State::Finished);
+        QCOMPARE(exporter->rows(), 2);
+        QFile logFile(fromGrid);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        const QByteArray logCsv = logFile.readAll();
+        QVERIFY(logCsv.startsWith("id;text\r\n"));
+        QVERIFY(logCsv.contains(";a\r\n") && logCsv.endsWith(";b\r\n"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        // Closed while it runs: the status bar's item, back to the dialog; Cancel leaves no file.
+        area->setProperty("text",
+                          u"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 "
+                          u"FROM n) SELECT i FROM n;"_s);
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_VERIFY(resultRows() > 0);
+        commands->trigger(u"grid.export"_s);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(!host->property("fromGrid").toBool());
+        const QString endless = m_dataDir.filePath(u"endless-%1.csv"_s.arg(theme));
+        host->setProperty("filePath", endless);
+        QVERIFY(QMetaObject::invokeMethod(host, "startExport", Q_ARG(bool, false)));
+        QTRY_VERIFY(exporter->rows() > 5000);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QQuickItem *status = findItem(window->contentItem(), u"exportStatus"_s);
+        if (!status) // the footer is outside the content item
+            status = window->findChild<QQuickItem *>(u"exportStatus"_s);
+        QVERIFY(status);
+        QTRY_VERIFY(status->isVisible());
+        QVERIFY(status->property("text").toString().startsWith(u"Exporting endless-"_s));
+        QTest::qWait(100);
+        saveShot(window, u"export-status-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(status, "clicked"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(findItem(window->contentItem(), u"exportCancel"_s)->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(host, "cancelExport"));
+        QTRY_COMPARE(exporter->state(), owl::app::DataExport::State::Cancelled);
+        QVERIFY(!QFile::exists(endless));
+        QTRY_VERIFY(findItem(window->contentItem(), u"exportProgress"_s)
+                        ->property("text")
+                        .toString()
+                        .startsWith(u"Cancelled"_s));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+
+        while (window->property("tabCount").toInt() > tabsBefore)
+            QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                              Q_ARG(int, window->property("tabCount").toInt() - 1),
+                                              Q_ARG(QVariant, true)));
+        sessions->close(liteId);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

@@ -187,6 +187,9 @@ ApplicationWindow {
         case "grid.setNull":
             currentGrid?.setNullSelection();
             break;
+        case "grid.export":
+            currentTabItem?.exportData?.();
+            break;
         case "transaction.commit":
             currentQueryTab()?.requestCommit();
             break;
@@ -941,6 +944,12 @@ ApplicationWindow {
         enabled: window.currentGrid?.editable ?? false
     }
     CommandAction {
+        id: exportAction
+
+        command: "grid.export"
+        enabled: window.currentGrid !== null && window.currentTabItem?.exportData !== undefined
+    }
+    CommandAction {
         command: "transaction.commit"
         enabled: window.currentTabItem?.txState === "open"
     }
@@ -972,6 +981,10 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem {
                 action: closeTabAction
+            }
+            MenuSeparator {}
+            MenuItem {
+                action: exportAction
             }
             MenuSeparator {}
             MenuItem {
@@ -1206,6 +1219,7 @@ ApplicationWindow {
                                     onOpenStructure: window.openStructure(sessionId, path,
                                                                           path[path.length
                                                                                - 1].name)
+                                    onExportRequested: request => exportDialog.open(request)
                                 }
                             }
 
@@ -1240,6 +1254,7 @@ ApplicationWindow {
                                     sessionId: tabLoader.sessionId
                                     bufferId: tabLoader.bufferId
                                     initialView: JSON.parse(tabLoader.viewState || "{}")
+                                    onExportRequested: request => exportDialog.open(request)
                                 }
                             }
                         }
@@ -1278,6 +1293,14 @@ ApplicationWindow {
     footer: StatusBar {
         // tabCount: re-read once a tab's loader has its item.
         queryTab: window.tabCount >= 0 && window.currentTab >= 0 ? window.currentQueryTab() : null
+        exporter: exportDialog
+    }
+
+    // One export at a time; Close keeps it running behind the status bar's item.
+    ExportDialog {
+        id: exportDialog
+
+        objectName: "exportDialogHost"
     }
 
     // Prod session active: a 2 px danger frame around the window content (decision 063).

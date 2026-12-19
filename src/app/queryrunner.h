@@ -117,6 +117,13 @@ public:
     Q_INVOKABLE void run(const QVariantList &statements);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void fetchMore();
+    // Reads the rest of the paused result (Export of rows that can't be read again).
+    Q_INVOKABLE void fetchAll();
+    // What Export reads for entry `index` (specs/export-import.md §3.2): { sql, params (as bind()
+    // gives them), database, rerun (it only reads and the tab is outside a transaction: run it
+    // again), reason (why not), complete (the grid has every row, or can fetch them: the
+    // paused last result) }. Empty for an entry without rows.
+    Q_INVOKABLE QVariantMap exportSource(int index) const;
     // Closes the tab's connection (the tab is closing).
     Q_INVOKABLE void release();
 
