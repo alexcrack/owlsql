@@ -30,6 +30,8 @@ qt_add_qml_module(owlsql_app
         databasesearch.h databasesearch.cpp
         export/exportwriter.h export/exportwriter.cpp
         export/dataexport.h export/dataexport.cpp
+        import/csvreader.h import/csvreader.cpp
+        import/csvimport.h import/csvimport.cpp
         editorhighlighter.h editorhighlighter.cpp
         historymodel.h historymodel.cpp
         historystore.h historystore.cpp
@@ -69,7 +71,8 @@ qt_add_resources(owlsql_app "owlsql_app_migrations"
 
 target_include_directories(owlsql_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # QML elements in subdirectories: the generated type registrations include them by file name.
-target_include_directories(owlsql_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/export")
+target_include_directories(owlsql_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/export"
+                                              "${CMAKE_CURRENT_SOURCE_DIR}/import")
 target_link_libraries(owlsql_app
     PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core
     PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain
