@@ -35,6 +35,8 @@ Item {
     signal notice(string text)
     // A foreign key cell followed (Ctrl+Click, menu): the parent table, filtered to its row.
     signal openReference(var path, string title, string filter)
+    // Export… (specs/export-import.md §1): the tab builds what to export.
+    signal exportRequested
     // Shown columns in a foreign key (specs/data-grid.md §7), by shown column.
     property int _columnsVersion: 0
     readonly property var fkByColumn: {
@@ -980,6 +982,11 @@ Item {
                 text: qsTr("SQL IN List")
                 onTriggered: root.copyAs("inList")
             }
+        }
+        MenuItem {
+            objectName: "exportMenuItem"
+            text: Commands.title("grid.export")
+            onTriggered: root.exportRequested()
         }
         MenuSeparator {}
         MenuItem {

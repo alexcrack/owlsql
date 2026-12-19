@@ -930,6 +930,16 @@ void TableBrowser::setWhere(const QString &where)
     restart();
 }
 
+QVariantList TableBrowser::exportOrder() const
+{
+    QVariantList out = sort();
+    for (const QString &column : std::as_const(m_primaryKey)) {
+        if (std::ranges::none_of(m_sort, [&](const SortKey &k) { return k.column == column; }))
+            out << QVariantMap{{u"column"_s, column}, {u"descending"_s, false}};
+    }
+    return out;
+}
+
 QVariantList TableBrowser::sort() const
 {
     QVariantList out;

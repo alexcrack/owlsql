@@ -54,6 +54,35 @@ Rectangle {
                                                                                         resultTabs[resultBar.currentIndex]
                                                                                         ?? -1) : -1
 
+    // Export… (specs/export-import.md §1): the shown result's statement run again, or the grid's
+    // rows when it can't be (§3.2).
+    signal exportRequested(var request)
+
+    function exportData() {
+        const index = root.shownResult;
+        const model = index >= 0 ? runner.resultModel(index) : null;
+        if (!model)
+            return;
+        const source = runner.exportSource(index);
+        root.exportRequested({
+                                 sessionId: root.sessionId,
+                                 database: source.database,
+                                 title: qsTr("Result"),
+                                 fileBase: "result",
+                                 statement: source.sql,
+                                 params: source.params,
+                                 model: model,
+                                 rerun: source.rerun,
+                                 reason: source.reason,
+                                 complete: source.complete,
+                                 columns: model.allColumns(),
+                                 estimate: -1,
+                                 fetchAll: () => runner.fetchAll(),
+                                 isComplete: () => runner.results[index]?.complete !== false
+                                                   || runner.results[index]?.state === "failed"
+                             });
+    }
+
     // Run flow: placeholder values → safety guard → connect → run.
     function run(scope: string) {
         if (runner.changeCount > 0 && !runner.running && !runner.applying && pendingAsk === null) {
@@ -744,6 +773,14 @@ Rectangle {
                             onClicked: runner.fetchMore()
                         }
 
+                        ToolButton {
+                            objectName: "exportResultButton"
+                            visible: root.shownResult >= 0 && !runner.running
+                            icon.name: "file-export"
+                            ToolTip.text: Commands.title("grid.export")
+                            onClicked: root.exportData()
+                        }
+
                         Label {
                             readonly property var stats: (gridLoader.item as DataGrid)?.stats
                                                          ?? null
@@ -786,6 +823,7 @@ Rectangle {
                             model: runner.resultModel(root.shownResult)
                             readOnly: runner.applying
                             copier: (indexes, format) => runner.copyAs(model, indexes, format)
+                            onExportRequested: root.exportData()
                             onApplyRequested: root.requestApply()
                             onNotice: text => {
                                 root.notice = text;

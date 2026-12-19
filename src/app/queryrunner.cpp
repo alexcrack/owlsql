@@ -448,6 +448,40 @@ void QueryRunner::fetchMore()
     emit resultsChanged(); // hasMore: not while fetching
 }
 
+void QueryRunner::fetchAll()
+{
+    if (!hasMore())
+        return;
+    m_job->fetchAll();
+    emit resultsChanged(); // hasMore: not while fetching
+}
+
+QVariantMap QueryRunner::exportSource(int index) const
+{
+    if (index < 0 || std::cmp_greater_equal(index, m_entries.size()))
+        return {};
+    const Entry &e = m_entries.at(static_cast<size_t>(index));
+    if (!e.model)
+        return {};
+    const IDialect *d = dialect();
+    const bool reads = d && d->classify(e.sql) == StatementClass::Read;
+    const bool inTransaction = m_txState != TxState::Idle;
+    QVariantList params;
+    for (const Value &v : e.params)
+        params << QVariantMap{{u"value"_s, plainText(v)}, {u"isNull"_s, v.isNull()}};
+    const bool last = std::cmp_equal(index, m_entries.size() - 1);
+    return {{u"sql"_s, e.sql},
+            {u"params"_s, params},
+            {u"database"_s, databaseName()},
+            {u"rerun"_s, reads && !inTransaction},
+            {u"reason"_s,
+             !reads              ? tr("The statement doesn't only read, so it isn't run again.")
+                 : inTransaction ? tr("The tab is in a transaction, so the statement isn't run "
+                                      "again on another connection.")
+                                 : QString()},
+            {u"complete"_s, e.complete || (last && hasMore())}};
+}
+
 void QueryRunner::release()
 {
     delete m_job;

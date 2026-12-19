@@ -1,6 +1,6 @@
 # Export and import (decision 246)
 
-Status: in progress (§9): a1 built.
+Status: in progress (§9): a1 and a2 built.
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
@@ -11,9 +11,11 @@ transfer; exporting many tables at once and other import formats are left out (�
 
 ## 1. Opening it
 
-- **Export…** (command `grid.export`, no default shortcut; the palette and menus) on a grid: in
-  the grid's context menu and its toolbar (object tab: next to the pager; query result: in the
-  result's bar).
+- **Export…** (command `grid.export`, no default shortcut; the palette and **File** menu) on the
+  current tab's grid: also in the grid's cell context menu and as a button (object tab: in the
+  footer next to the pager; query result: in the result's bar).
+  - One export at a time: Export… while one runs, or while a failed or cancelled one hasn't been
+    seen, shows that one.
   - **Object tab:** the table or view with the tab's WHERE filter and sort — every row, not the
     page. Columns hidden in the grid are left out (§2 Columns).
   - **Query result:** the result's statement (§3.2).
@@ -28,11 +30,10 @@ transfer; exporting many tables at once and other import formats are left out (�
 ```
 ┌ Export customers ─────────────────────────────────────────────────────────────┐
 │ Format      ◉ CSV   ○ TSV   ○ JSON   ○ JSON Lines   ○ SQL INSERT                 │
-│ ─ CSV ─────────────────────────────────────────────────────────────────────── │
-│ Delimiter [ , ▾]   Quote [ " ▾]   ☑ Header row   NULL as [        ]            │
-│ Line ending [CRLF ▾]   Encoding [UTF-8 ▾]  ☐ BOM                               │
+│ Options     Delimiter [Comma ▾]  Quote [" ▾]  ☑ Header row  NULL as [      ]     │
+│             Line ending [CRLF ▾]  Encoding [UTF-8 ▾]  ☐ BOM                      │
 │ Rows        customers WHERE country = 'DE' ORDER BY id — about 52 000           │
-│ Columns     12 of 14 (hidden in the grid: 2)                    [Choose…]       │
+│ Columns     12 of 14                                            [Choose…]       │
 │ File        [ ~/Exports/customers.csv                              ] [Browse…]  │
 │ ─ Preview (first 20 rows) ─────────────────────────────────────────────────── │
 │ id,name,email,country                                                          │
@@ -43,8 +44,8 @@ transfer; exporting many tables at once and other import formats are left out (�
 ```
 
 - **Format** and its options (the last ones used are remembered per format in `UiState`,
-  `export.<format>`):
-  - **CSV**: delimiter (`,` `;` tab `|` or one typed character), quote (`"` or `'`), header row
+  `export.<format>`, and the format in `export.format`; the SQL table name is not remembered):
+  - **CSV**: delimiter (comma, semicolon, tab or pipe), quote (`"` or `'`), header row
     (on), NULL as (empty by default), line ending (CRLF, RFC 4180, or LF), encoding (UTF-8, or
     any encoding `QStringEncoder` knows: UTF-16 / 32, Latin-1, the system's), BOM (off). A field
     is quoted when it holds the delimiter, the quote or a line break; quotes in it are doubled.
@@ -61,18 +62,25 @@ transfer; exporting many tables at once and other import formats are left out (�
   integers, floats and booleans unquoted in JSON, decimals as strings; dates and times in ISO
   8601; binary as `0x` + hex in text formats, the dialect's literal in SQL; JSON / JSONB values
   as JSON in JSON, as text elsewhere. Values are never cut short (§3.1).
-- **Rows**: what will be read, as one line — the object and its filter and sort, or the
-  statement — and the row estimate when there is one.
-- **Columns**: all the grid shows, in its order; **Choose…** opens a checklist to leave some
-  out or reorder them.
-- **File**: a path, with a default name from the table (`customers.csv`) or `result.csv`, in the
-  last folder used. An existing file asks to replace it.
+- **Rows**: what will be read, as one line — the statement read (the browse query for an object
+  tab) — and the row count when the tab knows it (`about` when estimated). For a query result
+  that isn't run again (§3.2): `The 2 rows in the grid` (`…, and the rest of the result, read
+  first` while the grid's last result has more; `Only the 1 000 rows loaded in the grid` for an
+  earlier result of the run, which can't fetch more), and a warning line saying why and that
+  values cut short for display stay cut.
+- **Columns**: every column of the grid in its order, those hidden in the grid unticked;
+  **Choose…** opens a checklist with up / down buttons to leave some out or reorder them.
+- **File**: a path, with a default name from the table (`customers.csv`) or `result.csv` — the
+  extension follows the format — in the last folder used (`export.folder`), else Documents;
+  **Browse…** opens a save dialog. An existing file asks to replace it.
 - **Preview**: the first 20 rows written as the chosen format, refreshed as options change
   (from the grid's loaded rows; nothing is read for it).
 - **Export** starts it (§3) and turns the dialog into progress: rows written, bytes, elapsed;
-  **Cancel**; **Close** keeps it running with a progress item in the status bar (click: back to
-  the dialog). Done: `Exported 52 013 rows to customers.csv in 3.1 s` with **Show in Folder**
-  and **Open**. Failed or cancelled: the message, and no file left behind.
+  **Cancel Export**; **Close** keeps it running with an item in the status bar (`Exporting
+  customers.csv · 15 000 rows`; click: back to the dialog). Done: `Exported 52 013 rows to
+  customers.csv in 3.1 s` with **Show in Folder** and **Open**; closed before it finished, the
+  status bar keeps the outcome until the dialog is opened again. Failed or cancelled: the
+  message, and no file left behind.
 
 ## 3. How export runs
 
@@ -101,7 +109,8 @@ transfer; exporting many tables at once and other import formats are left out (�
   inside a transaction. Otherwise — a write, a procedure call, or uncommitted changes only the
   tab's connection sees — running it again would repeat it or read something else, so the
   rows the grid has are written instead: fetched to the end on the tab's connection first
-  (*Fetch all*), values cut short for display stay cut, and the dialog says so before Export.
+  (*Fetch all*; only the last result of a run can, an earlier one writes the rows it loaded),
+  values cut short for display stay cut, and the dialog says so before Export.
   They are written 2 000 rows per event-loop turn, so the window stays responsive.
 - Production sessions: reading needs no confirmation.
 
@@ -190,6 +199,11 @@ and the first statement (as for other writes, decision 102).
     `createTable`), `file`; `preview(model, rows)` → text; `start()`, `cancel()`; `state`
     (`Idle`, `Running`, `Finished`, `Cancelled`, `Failed`), `running`, `rows`, `bytes`,
     `elapsedMs`, `error`; `finished()`.
+  - For the dialog: `DataExport::sourceText()` (the statement read, one line), `encodings()`,
+    file helpers; `QueryRunner::exportSource(index)` (`{sql, params, database, rerun, reason,
+    complete}`) and `fetchAll()`; `TableBrowser::exportOrder()` (the sort, then the key, as
+    browsing reads it). The dialog is `ui/qml/ExportDialog.qml`, one in `Main.qml`; the tabs
+    build its request (`exportData()`).
   - `CsvReader`: RFC 4180 over a `QIODevice`, `detect()` (delimiter, encoding, header) from the
     first 64 KB; rows as `QStringList` with their line numbers.
   - `CsvImport` (a QML element per Import dialog): `sessionId`, target `table` path, `file`,
@@ -223,8 +237,11 @@ and the first statement (as for other writes, decision 102).
 - `tst_session_servers` (PostgreSQL, MySQL): an export as JSON with the engines' types (JSON,
   numeric, timestamps, bytea / VARBINARY, a 100 000-character text whole), and as SQL INSERT run
   back into a copy of the table, identical; b: an import round trip and the parameter limit.
-- `tst_ui_smoke`: the Export dialog per format with its preview, an export to a file, the
-  status bar item; the Import dialog with detection, mapping and the preview, an import; light
+- `tst_ui_smoke` (`exportDialog`): from an object tab with a filter and a hidden column, the
+  Rows line, the columns, the CSV and SQL previews, every filtered row written, the remembered
+  options, the replace question; a query result run again (JSON Lines) and one that writes
+  exported from the grid with its warning; an endless query closed into the status bar item,
+  back to the dialog and cancelled with no file left; the Import dialog with detection, mapping and the preview, an import; light
   and dark screenshots.
 
 ## 8. Not in v1
@@ -240,7 +257,7 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
   - **a1.** App: the writers (Copy As moved onto them), `DataExport` reading a table or a
     query on its own connection into a file, Cancel, no file left behind. No UI. Built.
   - **a2.** UI: the Export dialog, `grid.export` from object tabs and query results, preview,
-    progress in the dialog and the status bar, Show in Folder.
+    progress in the dialog and the status bar, Show in Folder. Built.
 - **b.** Import CSV:
   - **b1.** App: `CsvReader` with detection, `CsvImport` into an existing table — mapping,
     conversion, batched INSERTs in one transaction, errors by line. No UI.

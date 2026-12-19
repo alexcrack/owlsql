@@ -141,6 +141,9 @@ public:
     Q_INVOKABLE void firstPage();
     Q_INVOKABLE void lastPage(); // needs a known total
     Q_INVOKABLE void countRows(); // exact count(*)
+    // The rows' order as browsing reads them (sort, then the key), for Export: [{column,
+    // descending}].
+    Q_INVOKABLE QVariantList exportOrder() const;
     Q_INVOKABLE void cancel();
 
     void classBegin() override { m_complete = false; }
