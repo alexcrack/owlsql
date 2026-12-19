@@ -169,7 +169,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     JSON Lines / SQL INSERT, one dialog with a preview:
     - [x] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection
       (decision 247) — #83.
-    - [ ] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder.
+    - [x] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder (decision 248) — #84.
   - [ ] b. Import CSV:
     - [ ] b1. App: `CsvReader` with detection, `CsvImport` into an existing table.
     - [ ] b2. UI: the Import dialog for an existing table; the prod confirmation.
