@@ -171,7 +171,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       (decision 247) — #83.
     - [x] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder (decision 248) — #84.
   - [ ] b. Import CSV:
-    - [ ] b1. App: `CsvReader` with detection, `CsvImport` into an existing table.
+    - [x] b1. App: `CsvReader` with detection, `CsvImport` into an existing table (decision 249)
+      — #85.
     - [ ] b2. UI: the Import dialog for an existing table; the prod confirmation.
     - [ ] b3. Into a new table with inferred types.
   - [ ] c. XLSX export.

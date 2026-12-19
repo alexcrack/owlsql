@@ -6,6 +6,7 @@
 #include "completionsource.h"
 #include "databasesearch.h"
 #include "export/dataexport.h"
+#include "import/csvimport.h"
 #include "mysqldriver.h"
 #include "objecttreemodel.h"
 #include "owl/core/completion.h"
@@ -912,6 +913,149 @@ private slots:
     {
         need(m_mysql);
         exportsData(m_mysql, std::make_shared<mysql::MySqlDriver>());
+    }
+
+    // Import CSV (specs/export-import.md §5, slice b1) on a server: values typed by the
+    // columns (decimal, timestamp, date, boolean, binary), defaults, more than one batch; a
+    // failing row named by its line with nothing kept (PostgreSQL aborts the transaction: the
+    // batch's savepoint lets its rows be tried one by one); a wide table near the engine's limit
+    // of bound parameters per statement.
+    void importsData(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
+    {
+        const bool pg = driver->id() == u"postgres";
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(server.params));
+        exec(*admin,
+             pg ? u"DROP SCHEMA IF EXISTS owl_import CASCADE"_s
+                : u"DROP DATABASE IF EXISTS owl_import"_s);
+        exec(*admin, pg ? u"CREATE SCHEMA owl_import"_s : u"CREATE DATABASE owl_import"_s);
+        exec(*admin,
+             u"CREATE TABLE owl_import.items (id INTEGER PRIMARY KEY, name VARCHAR(40) NOT NULL, "
+             u"amount NUMERIC(12,2), at %1, on_day DATE, flag BOOLEAN, data %2, "
+             u"note VARCHAR(20) DEFAULT 'none')"_s.arg(pg ? u"timestamp"_s : u"DATETIME"_s,
+                                                       pg ? u"bytea"_s : u"VARBINARY(16)"_s));
+        QStringList wideColumns;
+        for (int c = 1; c <= 200; ++c)
+            wideColumns << u"c%1 INTEGER"_s.arg(c);
+        exec(*admin, u"CREATE TABLE owl_import.wide (%1)"_s.arg(wideColumns.join(u", "_s)));
+
+        QTemporaryDir dir;
+        AppDatabase db(u"import-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+
+        const auto tablePath = [&](const QString &name) {
+            ObjectPath path;
+            if (pg)
+                path = path.child(
+                               {.kind = kind::Database, .name = server.params.database, .oid = {}})
+                           .child({.kind = kind::Schema, .name = u"owl_import"_s, .oid = {}});
+            else
+                path = path.child({.kind = kind::Database, .name = u"owl_import"_s, .oid = {}});
+            return path.child({.kind = kind::Table, .name = name, .oid = {}}).toVariant();
+        };
+        const auto writeFile = [&](const QString &name, const QByteArray &data) {
+            QFile f(dir.filePath(name));
+            if (f.open(QIODevice::WriteOnly))
+                f.write(data);
+            return dir.filePath(name);
+        };
+        const auto run = [&](CsvImport &import) {
+            import.start();
+            QTRY_VERIFY_WITH_TIMEOUT(!import.isRunning(), 60000);
+        };
+
+        QByteArray items = "id,name,amount,at,on_day,flag,data\n"
+                           "1,\"Alice, \"\"A\"\"\",10.50,2026-12-18 10:00:00,2026-12-18,true,"
+                           "0xcafe\n"
+                           "2,Empty,,,,,\n";
+        for (int i = 3; i <= 1200; ++i)
+            items += QByteArray::number(i) + ",Item " + QByteArray::number(i) + ","
+                + QByteArray::number(i) + ".25,2026-01-01 00:00:00,2026-01-02,"
+                + (i % 2 ? "yes" : "no") + ",\n";
+        CsvImport import(&manager);
+        import.setSessionId(info.id);
+        import.setTable(tablePath(u"items"_s));
+        import.setFile(writeFile(u"items.csv"_s, items));
+        import.preview(1);
+        import.loadTable();
+        QTRY_VERIFY_WITH_TIMEOUT(!import.mapping().isEmpty(), 10000);
+        QCOMPARE(import.mapping().value(u"note"_s).toInt(), int(CsvImport::Default));
+        run(import);
+        QVERIFY2(import.state() == CsvImport::State::Finished, qPrintable(import.error()));
+        QCOMPARE(import.rows(), 1200);
+        const QString bin = pg ? u"encode(data, 'hex')"_s : u"HEX(data)"_s;
+        const QString flag = pg ? u"flag::int"_s : u"flag"_s;
+        QCOMPARE(rowsOf(*admin,
+                        u"SELECT id, name, amount, at, on_day, %1, lower(%2), note "
+                        u"FROM owl_import.items WHERE id <= 3 ORDER BY id"_s.arg(flag, bin)),
+                 (QStringList{u"1|Alice, \"A\"|10.50|2026-12-18 10:00:00|2026-12-18|1|cafe|none"_s,
+                              u"2|Empty|NULL|NULL|NULL|NULL|NULL|none"_s,
+                              u"3|Item 3|3.25|2026-01-01 00:00:00|2026-01-02|1|NULL|none"_s}));
+        QCOMPARE(rowsOf(*admin, u"SELECT count(*) FROM owl_import.items"_s),
+                 QStringList{u"1200"_s});
+
+        // A duplicate key on line 902: nothing kept, the table as it was.
+        QByteArray again = "id,name\n";
+        for (int i = 2001; i <= 2950; ++i)
+            again += QByteArray::number(i == 2901 ? 5 : i) + ",Again\n";
+        CsvImport failing(&manager);
+        failing.setSessionId(info.id);
+        failing.setTable(tablePath(u"items"_s));
+        failing.setFile(writeFile(u"again.csv"_s, again));
+        failing.setMapping({{u"id"_s, 0}, {u"name"_s, 1}});
+        run(failing);
+        QCOMPARE(failing.state(), CsvImport::State::Failed);
+        QCOMPARE(failing.errorLine(), 902);
+        QVERIFY2(failing.error().startsWith(u"Line 902: "_s), qPrintable(failing.error()));
+        QCOMPARE(rowsOf(*admin, u"SELECT count(*) FROM owl_import.items"_s),
+                 QStringList{u"1200"_s});
+
+        // 200 columns: 327 rows per INSERT, 65 400 parameters each.
+        QByteArray wide;
+        for (int r = 0; r < 700; ++r) {
+            QByteArrayList cells;
+            for (int c = 1; c <= 200; ++c)
+                cells << QByteArray::number(r * 1000 + c);
+            wide += cells.join(',') + '\n';
+        }
+        CsvImport wideImport(&manager);
+        wideImport.setSessionId(info.id);
+        wideImport.setTable(tablePath(u"wide"_s));
+        wideImport.setFile(writeFile(u"wide.csv"_s, wide));
+        wideImport.setOptions({{u"header"_s, false}});
+        QVariantMap byPosition;
+        for (int c = 1; c <= 200; ++c)
+            byPosition.insert(u"c%1"_s.arg(c), c - 1);
+        wideImport.setMapping(byPosition);
+        run(wideImport);
+        QVERIFY2(wideImport.state() == CsvImport::State::Finished, qPrintable(wideImport.error()));
+        QCOMPARE(rowsOf(*admin, u"SELECT count(*), sum(c200) FROM owl_import.wide"_s),
+                 QStringList{u"700|%1"_s.arg(qint64{700} * 200 + qint64{1000} * (699 * 700 / 2))});
+
+        manager.close(info.id);
+        exec(*admin, pg ? u"DROP SCHEMA owl_import CASCADE"_s : u"DROP DATABASE owl_import"_s);
+    }
+
+    void importsPostgres()
+    {
+        need(m_pg);
+        importsData(m_pg, std::make_shared<postgres::PgDriver>());
+    }
+
+    void importsMySql()
+    {
+        need(m_mysql);
+        importsData(m_mysql, std::make_shared<mysql::MySqlDriver>());
     }
 
     void searchesPostgres()

@@ -1,6 +1,6 @@
 # Export and import (decision 246)
 
-Status: in progress (§9): a1 and a2 built.
+Status: in progress (§9): a1, a2 and b1 built.
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
@@ -134,21 +134,26 @@ transfer; exporting many tables at once and other import formats are left out (�
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **File** and **parsing**: delimiter (detected from the first lines: `,` `;` tab `|`), quote,
-  encoding (detected: a BOM, else valid UTF-8, else the system's 8-bit encoding; changeable),
-  header row (detected: a first row of distinct non-numeric names), NULL as, empty text as NULL,
-  lines to skip. RFC 4180: quoted fields with doubled quotes and line breaks.
+- **File** and **parsing**, detected from the file's first 64 KB: delimiter (`,` `;` tab `|`: the
+  one splitting the first 20 records into the same number of fields, the most of them), quote
+  (`"`), encoding (a BOM, else UTF-8 when the bytes are valid UTF-8, else Windows-1252 — Latin-1
+  where the converter lacks it; changeable), header row (a first record of distinct, non-empty,
+  non-numeric names); then NULL as, empty text as NULL (on), lines to skip. RFC 4180: quoted
+  fields with doubled quotes and line breaks; a stray quote inside an unquoted field is kept as
+  text; empty lines are skipped.
 - **Columns**: one row per table column, with **From CSV** a CSV column (matched by header name,
-  case and `_` / space ignored, else by position), `(default)` (left out of the INSERT: the
-  column's default or NULL) or `(NULL)`. A required column without a default left out is an
-  error before Import. Sample: the first row's value.
+  case and `_` / space ignored; by position when the file has no header), `(default)` (left out
+  of the INSERT: the column's default or NULL; also for generated columns) or `(NULL)`. A
+  required column (not nullable, without a default, not generated or auto-incremented) left out
+  is an error before Import. Sample: the first row's value.
 - **Preview**: the parsed rows as a grid; cells that won't convert to the column's type are
   marked (§5.1), with how many in the footer.
 - **Delete the table's rows first** (off): `DELETE FROM` in the same transaction.
 - **Import** turns the dialog into progress: rows written, the line being read; **Cancel**
   rolls back. Done: `Imported 1 240 rows into customers in 0.8 s`, and the table's object tab,
-  if open, reloads. Failed: the line number, the column and the server's message; nothing is
-  kept.
+  if open, reloads. Failed: the line number and the server's message (which names the column
+  when the engine does); nothing is kept. A line with fewer fields than a mapped column needs
+  fails with its line, as does an unclosed quote.
 
 ### 4.1 Into a new table (slice b3)
 
@@ -167,15 +172,23 @@ import there drops the new table. The SQL is shown before it runs.
 - Text from the file is converted with the grid's paste rules (`ResultModel`'s text → `Value`
   by column kind, decision 105): numbers with `.` decimals, booleans `true/false/t/f/1/0/yes/no`,
   dates and times ISO 8601, binary as `0x` + hex. Anything else stays text and the server
-  converts or refuses it.
+  converts or refuses it. MySQL's `BOOLEAN` is `tinyint(1)`, an integer to the catalog: its
+  boolean words are written as 1 / 0.
 
 ### 5.2 Statements
 
 - On its own connection (`workerForTab("import:<n>")`), in **one transaction**: all rows or none.
-- Multi-row `INSERT INTO t (cols) VALUES (…), (…)` with bound parameters, 500 rows per statement
-  (fewer when the engine's parameter limit needs it: SQLite 32 766, MySQL 65 535, PostgreSQL
-  65 535 per statement), prepared once per batch size.
-- The file is read in a stream; memory stays at one batch.
+- Multi-row `INSERT INTO t (cols) VALUES (…), (…)` with bound parameters (`$n` on PostgreSQL,
+  `?` elsewhere), 500 rows per statement (fewer when the engine's parameter limit needs it:
+  SQLite 32 766, MySQL 65 535, PostgreSQL 65 535 per statement). The statements are logged as
+  internal, so the Log panel isn't flooded; `DELETE FROM` is logged as the user's.
+- Each batch runs in a savepoint. When one fails, it is rolled back to the savepoint and its rows
+  are inserted one by one until one fails, which gives the line and the server's message (on
+  PostgreSQL the failed statement aborts the transaction, so this needs the savepoint); then
+  everything is rolled back.
+- The whole import is one task on the import connection's thread: the file is read in a stream
+  there, so memory stays at one batch; progress (rows, line) is reported after each batch;
+  Cancel takes effect after the batch being written.
 - Faster paths (`COPY FROM STDIN`, `LOAD DATA LOCAL INFILE`) are left for later (§8).
 
 ### 5.3 Production sessions
@@ -204,15 +217,21 @@ and the first statement (as for other writes, decision 102).
     complete}`) and `fetchAll()`; `TableBrowser::exportOrder()` (the sort, then the key, as
     browsing reads it). The dialog is `ui/qml/ExportDialog.qml`, one in `Main.qml`; the tabs
     build its request (`exportData()`).
-  - `CsvReader`: RFC 4180 over a `QIODevice`, `detect()` (delimiter, encoding, header) from the
-    first 64 KB; rows as `QStringList` with their line numbers.
-  - `CsvImport` (a QML element per Import dialog): `sessionId`, target `table` path, `file`,
-    parsing `options`, `mapping` (table column → CSV column, `default` or `null`), `newTable`
-    (b3: name, columns, types, key); `preview` (a model), `problems`; `start()`, `cancel()`;
-    `state`, `rows`, `line`, `elapsedMs`, `error`.
-- Core: none so far (a1 changed only the MySQL driver's prepared fetch). If one is needed (a
-  dialect's limit of bound parameters per statement), it goes on `IDialect` with coreApi
-  bumped.
+  - `CsvReader` (`import/csvreader.h`): RFC 4180 over a `QIODevice` with a `CsvFormat`
+    (delimiter, quote, encoding, header, skipLines), decoded in a stream; `next(fields)`,
+    `line()` (where the record started), `error()`; `static detect(sample)` (delimiter,
+    encoding, header from the first 64 KB), `encodings()`.
+  - `CsvImport` (`import/csvimport.h`, a QML element per Import dialog): `sessionId`,
+    `database`, target `table` path, `file`, `options` (the `CsvFormat`'s, plus `nullText`,
+    `emptyIsNull`), `mapping` ({table column: a CSV column's index, `Default` or `Null`}),
+    `deleteFirst`; `columns` (the table's, from `loadTable()`: name, type, nullable, hasDefault,
+    required), `csvColumns`; `detect()`, `preview(rows)` ({columns, rows, lines, error}),
+    `autoMapping()`, `problems()`; `start()`, `cancel()`; `state`, `running`, `rows`, `line`,
+    `elapsedMs`, `error`, `errorLine`; `finished()`; `static rowsPerStatement(driver,
+    columns)`. b3 adds the new table.
+- Core: none so far (a1 changed only the MySQL driver's prepared fetch). The limit of bound
+  parameters per statement is kept in `CsvImport` by driver id; if more needs it, it goes on
+  `IDialect` with coreApi bumped.
 
 ## 7. Testing
 
@@ -229,20 +248,28 @@ and the first statement (as for other writes, decision 102).
 - Conformance (every engine): a larger preview limit reads a 200 000-character value whole.
   `tst_mysql_driver`: prepared statements with long text and binary values at the grid's limit,
   the export's (whole, without buffers of the limit's size) and one between.
-- `tst_csv_reader`: RFC 4180 cases (quotes, doubled quotes, line breaks in fields, CRLF / LF,
-  trailing delimiter, BOM), detection.
-- `tst_csv_import` (SQLite): mapping by name and position, `(default)` and `(NULL)`, type
-  conversion, more than one batch, a bad row rolling everything back with its line number,
-  Delete first, Cancel; b3: the new table's inferred types.
+- `tst_csv_reader`: RFC 4180 cases (quotes, doubled quotes, line breaks in fields and their
+  line numbers, CRLF / LF / CR, empty fields and lines, a stray quote, no last line break),
+  options (delimiter, quote, skipped lines), an unclosed quote, encodings (BOM, UTF-16,
+  Latin-1, unknown), a stream of several chunks, detection (each delimiter, quoted delimiters,
+  header or not, BOM, UTF-16, an 8-bit file).
+- `tst_csv_import` (SQLite): detection and preview, mapping by name and by position, required
+  columns, `Default` and `Null`, empty and NULL text, values stored with the column's types,
+  more than two batches, a bad row in the third batch rolling everything back (the DELETE too)
+  with its line number, Delete first, Cancel, failures (a short line, an unclosed quote, a
+  required column, no file, an unknown encoding, not connected), the connection released, rows
+  per statement; b3: the new table's inferred types.
 - `tst_session_servers` (PostgreSQL, MySQL): an export as JSON with the engines' types (JSON,
   numeric, timestamps, bytea / VARBINARY, a 100 000-character text whole), and as SQL INSERT run
-  back into a copy of the table, identical; b: an import round trip and the parameter limit.
+  back into a copy of the table, identical; an import with the engines' types (decimal,
+  timestamp, date, boolean, binary, a default), a duplicate key on line 902 named and nothing
+  kept, and a 200-column table at 327 rows (65 400 parameters) per INSERT.
 - `tst_ui_smoke` (`exportDialog`): from an object tab with a filter and a hidden column, the
   Rows line, the columns, the CSV and SQL previews, every filtered row written, the remembered
   options, the replace question; a query result run again (JSON Lines) and one that writes
   exported from the grid with its warning; an endless query closed into the status bar item,
-  back to the dialog and cancelled with no file left; the Import dialog with detection, mapping and the preview, an import; light
-  and dark screenshots.
+  back to the dialog and cancelled with no file left; light and dark screenshots. b2: the Import
+  dialog with detection, mapping and the preview, an import.
 
 ## 8. Not in v1
 
@@ -260,7 +287,7 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
     progress in the dialog and the status bar, Show in Folder. Built.
 - **b.** Import CSV:
   - **b1.** App: `CsvReader` with detection, `CsvImport` into an existing table — mapping,
-    conversion, batched INSERTs in one transaction, errors by line. No UI.
+    conversion, batched INSERTs in one transaction, errors by line. No UI. Built.
   - **b2.** UI: the Import dialog for an existing table, from the tree and the object tab; the
     prod confirmation.
   - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL.
