@@ -2,6 +2,7 @@
 #pragma once
 
 #include "import/csvreader.h"
+#include "owl/core/dialect.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -33,6 +34,12 @@ class SessionManager;
 // doesn't name are left out. The rows go in batches of up to 500 rows per INSERT with bound
 // parameters, each batch in a savepoint: when one fails, its rows are tried one by one to find
 // the line, then everything is rolled back.
+//
+// Into a new table (§4.1): `createTable` on, `table` the new table's path (its last part a table
+// with the new name), `newColumns` its columns with their sources and `primaryKey`; `mapping`,
+// `columns` and `deleteFirst` aren't used. The table is created with the structure editor's DDL
+// (IDialect::tableChanges()) inside the import's transaction where the engine allows it
+// (PostgreSQL, SQLite); MySQL commits DDL, so a failed import there drops the table again.
 class CsvImport : public QObject
 {
     Q_OBJECT
@@ -47,6 +54,16 @@ class CsvImport : public QObject
     Q_PROPERTY(QVariantMap mapping READ mapping WRITE setMapping NOTIFY mappingChanged FINAL)
     // DELETE FROM the table first, in the same transaction.
     Q_PROPERTY(bool deleteFirst READ deleteFirst WRITE setDeleteFirst NOTIFY mappingChanged FINAL)
+    // A new table, from newColumns (§4.1).
+    Q_PROPERTY(bool createTable READ createTable WRITE setCreateTable NOTIFY targetChanged FINAL)
+    // The new table's columns: [{ name, type, source (a CSV column's index) }].
+    Q_PROPERTY(
+        QVariantList newColumns READ newColumns WRITE setNewColumns NOTIFY mappingChanged FINAL)
+    // The new table's primary key: one of its columns, or empty.
+    Q_PROPERTY(QString primaryKey READ primaryKey WRITE setPrimaryKey NOTIFY mappingChanged FINAL)
+    // Column types to pick from for a new table (the structure editor's, decision 217), once
+    // loadTypes() has them.
+    Q_PROPERTY(QStringList typeChoices READ typeChoices NOTIFY typeChoicesChanged FINAL)
     // The table's columns, read by loadTable(): [{ name, type, kind (ValueKind), nullable,
     // hasDefault, generated, required }]
     // (required: neither nullable nor with a default, generated or auto-incremented).
@@ -86,6 +103,13 @@ public:
     void setMapping(const QVariantMap &mapping);
     bool deleteFirst() const { return m_deleteFirst; }
     void setDeleteFirst(bool on);
+    bool createTable() const { return m_createTable; }
+    void setCreateTable(bool on);
+    QVariantList newColumns() const { return m_newColumns; }
+    void setNewColumns(const QVariantList &columns);
+    QString primaryKey() const { return m_primaryKey; }
+    void setPrimaryKey(const QString &column);
+    QStringList typeChoices() const;
     QVariantList columns() const { return m_columns; }
     QStringList csvColumns() const { return m_csvColumns; }
 
@@ -119,6 +143,16 @@ public:
     // The INSERT as the import runs it, for one row (the production confirmation); empty without
     // a session or a mapped column.
     Q_INVOKABLE QString statementPreview() const;
+    // A new table's columns from the preview's rows (preview()'s "rows"): one per CSV column,
+    // named after its header (a valid identifier, unique) and typed from its values
+    // (inferType()), each from its CSV column.
+    Q_INVOKABLE QVariantList inferColumns(const QVariantList &rows) const;
+    // A new table's name from the file's (an identifier as inferColumns() makes them).
+    Q_INVOKABLE QString tableNameFromFile() const;
+    // The new table's DDL: { sql (the statements, each ending in ";"), error }.
+    Q_INVOKABLE QVariantMap createPlan() const;
+    // Loads typeChoices for the new table's schema or database.
+    Q_INVOKABLE void loadTypes();
     // Encoding names for the dialog, UTF-8 first.
     Q_INVOKABLE QStringList encodings() const { return CsvReader::encodings(); }
     // Imports the file; progressChanged as it goes, finished() when committed.
@@ -129,18 +163,30 @@ public:
     // Rows per INSERT for `columns` bound parameters each on `driverId`'s engine: 500, fewer
     // when its limit of parameters per statement needs it.
     static int rowsPerStatement(const QString &driverId, int columns);
+    // The type a new table's column gets on `driverId`'s engine for these values (NULLs left
+    // out): integer, bigint, decimal, boolean, date or timestamp when every value reads as one,
+    // else text. Numbers with leading zeros (zip codes, ids) stay text.
+    static QString inferType(const QString &driverId, const QStringList &values);
+    // `text` as a column or table name: lower case, characters other than letters and digits as
+    // `_`; empty: `fallback`.
+    static QString identifier(const QString &text, const QString &fallback);
 
 signals:
     void targetChanged();
     void fileChanged();
     void mappingChanged();
     void columnsChanged();
+    void typeChoicesChanged();
     void progressChanged();
     // Done: the rows are committed.
     void finished();
 
 private:
     struct Outcome;
+    struct Column; // a column the INSERT writes: its name and source
+    QList<Column> targetColumns() const;
+    Result<DdlPlan> plan() const;
+    QString driverId() const;
     Session *session() const;
     CsvFormat format() const;
     void finish(State state, const QString &error = {}, qint64 errorLine = 0);
@@ -155,6 +201,10 @@ private:
     QVariantMap m_mapping;
     bool m_deleteFirst = false;
     QVariantList m_columns;
+    bool m_createTable = false;
+    QVariantList m_newColumns;
+    QString m_primaryKey;
+    QMetaObject::Connection m_typesLoaded;
     QStringList m_csvColumns;
 
     State m_state = State::Idle;

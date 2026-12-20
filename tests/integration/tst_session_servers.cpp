@@ -1042,6 +1042,52 @@ private slots:
         QCOMPARE(rowsOf(*admin, u"SELECT count(*), sum(c200) FROM owl_import.wide"_s),
                  QStringList{u"700|%1"_s.arg(qint64{700} * 200 + qint64{1000} * (699 * 700 / 2))});
 
+        // Into a new table (§4.1): the inferred types as the engine stores them; a failure drops
+        // it (PostgreSQL: rolled back with the transaction; MySQL: dropped again).
+        const auto newTable = [&](const QString &name, const QByteArray &data) {
+            auto out = std::make_unique<CsvImport>(&manager);
+            out->setSessionId(info.id);
+            out->setTable(tablePath(name));
+            out->setCreateTable(true);
+            out->setFile(writeFile(name + u".csv"_s, data));
+            out->setOptions(out->detect());
+            out->setNewColumns(out->inferColumns(out->preview().value(u"rows"_s).toList()));
+            out->setPrimaryKey(u"id"_s);
+            return out;
+        };
+        auto created = newTable(u"fresh"_s,
+                                "id,amount,paid,day,at,label\n"
+                                "1,12.50,yes,2026-01-02,2026-01-02 10:00:00,a\n"
+                                "2,,no,,,\n"
+                                "3000000000,7.125,true,2026-01-03,2026-01-03T11:30:00,ccc\n");
+        QStringList types;
+        for (const QVariant &v : created->newColumns())
+            types << v.toMap().value(u"type"_s).toString();
+        QCOMPARE(types,
+                 pg ? (QStringList{u"bigint"_s, u"numeric"_s, u"boolean"_s, u"date"_s,
+                                   u"timestamp"_s, u"text"_s})
+                    : (QStringList{u"bigint"_s, u"decimal(5,3)"_s, u"boolean"_s, u"date"_s,
+                                   u"datetime"_s, u"varchar(255)"_s}));
+        run(*created);
+        QVERIFY2(created->state() == CsvImport::State::Finished, qPrintable(created->error()));
+        QCOMPARE(
+            rowsOf(*admin,
+                   u"SELECT id, amount, %1, day, at, label FROM owl_import.fresh ORDER BY id"_s.arg(
+                       pg ? u"paid::int"_s : u"paid"_s)),
+            (QStringList{pg ? u"1|12.50|1|2026-01-02|2026-01-02 10:00:00|a"_s
+                            : u"1|12.500|1|2026-01-02|2026-01-02 10:00:00|a"_s,
+                         u"2|NULL|0|NULL|NULL|NULL"_s,
+                         u"3000000000|7.125|1|2026-01-03|2026-01-03 11:30:00|ccc"_s}));
+
+        auto dropped = newTable(u"dropped"_s, "id,name\n1,a\n1,b\n");
+        run(*dropped);
+        QCOMPARE(dropped->state(), CsvImport::State::Failed);
+        QCOMPARE(dropped->errorLine(), 3);
+        QCOMPARE(rowsOf(*admin,
+                        u"SELECT count(*) FROM information_schema.tables WHERE table_schema = "
+                        u"'owl_import' AND table_name = 'dropped'"_s),
+                 QStringList{u"0"_s});
+
         manager.close(info.id);
         exec(*admin, pg ? u"DROP SCHEMA owl_import CASCADE"_s : u"DROP DATABASE owl_import"_s);
     }

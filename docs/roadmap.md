@@ -170,11 +170,11 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection
       (decision 247) — #83.
     - [x] a2. UI: the Export dialog, `grid.export`, progress, Show in Folder (decision 248) — #84.
-  - [ ] b. Import CSV:
+  - [x] b. Import CSV:
     - [x] b1. App: `CsvReader` with detection, `CsvImport` into an existing table (decision 249)
       — #85.
     - [x] b2. UI: the Import dialog for an existing table; the prod confirmation. (decision 250) — #86
-    - [ ] b3. Into a new table with inferred types.
+    - [x] b3. Into a new table with inferred types (decision 251) — #87.
   - [ ] c. XLSX export.
 - [x] Snippets — decision 224 (#59).
 - [x] Find in database (specs/find-in-database.md, decision 239):

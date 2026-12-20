@@ -2347,6 +2347,181 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 
+    void csvImportNewTable_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // Import CSV into a new table (specs/export-import.md §4.1): the name from the file, the
+    // columns' names and inferred types, a key, the CREATE TABLE shown; a column renamed and
+    // retyped; the table created with the rows and opened; on production the question names it.
+    void csvImportNewTable()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString file = m_dataDir.filePath(u"import-new-%1.db"_s.arg(theme));
+        QFile::remove(file);
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"csvimportnew"_s);
+            db.setDatabaseName(file);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec(u"CREATE TABLE other (id INTEGER)"_s));
+        }
+        QSqlDatabase::removeDatabase(u"csvimportnew"_s);
+        const auto add = [&](const QString &name, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s);
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        const QString liteId = add(u"import-new-" + theme, u"dev"_s);
+        const QString prodId = add(u"import-new-prod-" + theme, u"prod"_s);
+        const QString csv = m_dataDir.filePath(u"Orders 2026-%1.csv"_s.arg(theme));
+        {
+            QFile f(csv);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("Order Id,Customer,Total,Paid,Placed\n"
+                    "1,Alice,12.50,yes,2026-01-02\n"
+                    "2,Bob,7,no,2026-01-03\n"
+                    "3,Carol,abc,yes,2026-01-04\n");
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        const int tabsBefore = window->property("tabCount").toInt();
+        sessions->open(liteId);
+        QTRY_COMPARE(sessions->state(liteId), u"connected"_s);
+        QVERIFY(!sessions->info(liteId).value(u"schemas"_s).toBool());
+        const QVariantList tables{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}},
+                                  QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"tables"_s}}};
+
+        auto *host = window->findChild<QQuickItem *>(u"csvImportDialogHost"_s);
+        QVERIFY(host);
+        auto *dialog = host->findChild<QObject *>(u"csvImportDialog"_s);
+        QVERIFY(dialog);
+        auto *importer = host->findChild<owl::app::CsvImport *>(u"csvImport"_s);
+        QVERIFY(importer);
+        QVERIFY(QMetaObject::invokeMethod(host, "openNew", Q_ARG(QString, liteId),
+                                          Q_ARG(QVariant, QVariant(tables))));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), u"Import into a new table"_s);
+        QVERIFY(importer->createTable());
+        QTRY_VERIFY(importer->typeChoices().contains(u"INTEGER"_s));
+
+        // The file: the name from it, the columns and their types from the rows.
+        QVERIFY(QMetaObject::invokeMethod(host, "setFile", Q_ARG(QString, csv)));
+        QCOMPARE(host->property("newName").toString(), u"orders_2026_"_s + theme);
+        QStringList columns;
+        for (const QVariant &v : importer->newColumns())
+            columns << v.toMap().value(u"name"_s).toString() + u' '
+                    + v.toMap().value(u"type"_s).toString();
+        QCOMPARE(columns,
+                 (QStringList{u"order_id INTEGER"_s, u"customer TEXT"_s, u"total TEXT"_s,
+                              u"paid BOOLEAN"_s, u"placed DATE"_s}));
+        QQuickItem *start = findItem(window->contentItem(), u"csvStart"_s);
+        QVERIFY(start->isEnabled());
+        QVERIFY(!findItem(window->contentItem(), u"csvDeleteFirst"_s)->isVisible());
+
+        // Total retyped (Carol's "abc" marked then), the id as the key, Customer renamed.
+        QVERIFY(QMetaObject::invokeMethod(host, "setNewColumn", Q_ARG(int, 2),
+                                          Q_ARG(QString, u"type"_s), Q_ARG(QString, u"NUMERIC"_s)));
+        QCOMPARE(host->property("badCount").toInt(), 1);
+        QQuickItem *key = findItem(window->contentItem(), u"csvKey_0"_s);
+        QVERIFY(key);
+        key->setProperty("checked", true);
+        QVERIFY(QMetaObject::invokeMethod(key, "toggled"));
+        QTRY_COMPARE(importer->primaryKey(), u"order_id"_s);
+        QVERIFY(QMetaObject::invokeMethod(host, "setNewColumn", Q_ARG(int, 0),
+                                          Q_ARG(QString, u"name"_s), Q_ARG(QString, u"id"_s)));
+        QCOMPARE(importer->primaryKey(), u"id"_s); // the key follows the rename
+        QQuickItem *sql = findItem(window->contentItem(), u"csvCreateSql"_s);
+        QVERIFY(sql);
+        const QString create = sql->property("text").toString();
+        QVERIFY2(create.startsWith(u"CREATE TABLE \"main\".\"orders_2026_"_s), qPrintable(create));
+        QVERIFY2(create.contains(u"\"total\" NUMERIC"_s), qPrintable(create));
+        QVERIFY2(create.contains(u"\"id\" INTEGER PRIMARY KEY"_s), qPrintable(create));
+        QTest::qWait(200);
+        saveShot(window, u"csv-import-new-"_s + theme);
+
+        // No name: a problem.
+        QVERIFY(QMetaObject::invokeMethod(host, "setName", Q_ARG(QString, QString())));
+        QTRY_VERIFY(!start->isEnabled());
+        QCOMPARE(findItem(window->contentItem(), u"csvProblems"_s)->property("text").toString(),
+                 u"Name the new table.\n1 value(s) in the preview won't convert to their column's "
+                 u"type; the server decides."_s);
+        QVERIFY(QMetaObject::invokeMethod(host, "setName", Q_ARG(QString, u"orders"_s)));
+        QTRY_VERIFY(start->isEnabled());
+
+        // Import: created, the rows in (SQLite keeps "abc" as text), then opened.
+        QVERIFY(QMetaObject::invokeMethod(host, "startImport", Q_ARG(bool, false)));
+        QTRY_COMPARE(importer->state(), owl::app::CsvImport::State::Finished);
+        QCOMPARE(importer->rows(), 3);
+        QTRY_VERIFY(findItem(window->contentItem(), u"csvProgress"_s)
+                        ->property("text")
+                        .toString()
+                        .startsWith(u"Created orders and imported 3 row(s) in"_s));
+        QQuickItem *open = findItem(window->contentItem(), u"csvOpenTable"_s);
+        QVERIFY(open && open->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"csv-import-new-done-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(open, "clicked"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        const auto currentTab = [window] {
+            return window->property("currentTabItem").value<QQuickItem *>();
+        };
+        QTRY_VERIFY(currentTab() && currentTab()->objectName() == u"objectTab"_s);
+        QQuickItem *grid = findItem(currentTab(), u"dataGridTable"_s);
+        QVERIFY(grid);
+        QTRY_COMPARE(grid->property("rows").toInt(), 3);
+
+        // Production: the question names the table and shows its CREATE.
+        sessions->open(prodId);
+        QTRY_COMPARE(sessions->state(prodId), u"connected"_s);
+        QVERIFY(QMetaObject::invokeMethod(host, "openNew", Q_ARG(QString, prodId),
+                                          Q_ARG(QVariant, QVariant(tables))));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(host, "setFile", Q_ARG(QString, csv)));
+        QVERIFY(QMetaObject::invokeMethod(host, "startImport", Q_ARG(bool, false)));
+        auto *confirm = host->findChild<QObject *>(u"csvProdDialog"_s);
+        QVERIFY(confirm);
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        const QString question = confirm->property("text").toString();
+        QVERIFY2(question.startsWith(u"Create the table orders_2026_"_s), qPrintable(question));
+        QVERIFY2(question.contains(u"CREATE TABLE"_s), qPrintable(question));
+        QVERIFY2(question.contains(u"INSERT INTO"_s), qPrintable(question));
+        QVERIFY(!importer->isRunning());
+        QVERIFY(QMetaObject::invokeMethod(confirm, "reject"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+
+        while (window->property("tabCount").toInt() > tabsBefore)
+            QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                              Q_ARG(int, window->property("tabCount").toInt() - 1),
+                                              Q_ARG(QVariant, true)));
+        sessions->close(liteId);
+        sessions->close(prodId);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
     void layoutIsRestoredAfterRestart()
     {
         {

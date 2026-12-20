@@ -11,14 +11,26 @@ import OwlSql.Theme
 // Import CSV into an existing table (specs/export-import.md §4, decisions 246, 249): the file and
 // how it is read (detected, changeable), each table column's source, a preview of the parsed rows
 // with the cells that won't convert marked; then progress, Cancel, and the outcome. Production
-// sessions confirm first with the statement (§5.3).
+// sessions confirm first with the statement (§5.3). Into a new table (§4.1, openNew()): its name,
+// and per CSV column a name and an inferred type, the primary key, and the CREATE TABLE it runs.
 Item {
     id: root
 
     property string sessionId
     property var tablePath: []
+    // Into a new table, in `parentPath` (a Tables group) and named `newName`.
+    property bool creating: false
+    property var parentPath: []
+    property string newName
+    property string autoName // the name taken from the file, replaced with the next file's
     readonly property string tableName: tablePath.length > 0 ? tablePath[tablePath.length - 1].name :
                                                                ""
+    readonly property var createSql: creating && importer.newColumns !== null
+                                     && importer.primaryKey !== null && importer.table !== null
+                                     ? importer.createPlan() : ({
+                                                                    sql: "",
+                                                                    error: ""
+                                                                })
     // preview()'s answer: { columns, rows, lines, error }.
     property var previewData: ({
                                    columns: [],
@@ -31,14 +43,15 @@ Item {
     readonly property bool hasFile: importer.file !== ""
     readonly property bool isProd: Sessions.info(sessionId).level === "prod"
     readonly property var problems: importer.columns.length >= 0 && importer.mapping !== null
-                                    ? importer.problems() : []
+                                    && importer.newColumns !== null && importer.primaryKey !== null
+                                    && importer.table !== null ? importer.problems() : []
     // Cells of the preview that won't convert to their column's type, by "row:column".
     readonly property var badCells: {
         const out = {};
         const rows = previewData.rows;
         const mapping = importer.mapping;
-        for (const column of importer.columns) {
-            const source = mapping[column.name] ?? CsvImport.Default;
+        for (const column of creating ? importer.newColumns : importer.columns) {
+            const source = creating ? column.source : mapping[column.name] ?? CsvImport.Default;
             if (source < 0)
                 continue;
             for (let r = 0; r < rows.length; ++r) {
@@ -71,14 +84,46 @@ Item {
 
     // The rows are in: the table's tab reloads.
     signal imported(string sessionId, var path)
+    // Open Table after importing into a new one.
+    signal openRequested(string sessionId, var path, string title)
 
     function open(sessionId: string, path: var) {
         if (busy) {
             dialog.open();
             return;
         }
+        creating = false;
         root.sessionId = sessionId;
         root.tablePath = path;
+        reset();
+        importer.loadTable();
+        dialog.open();
+    }
+
+    // Into a new table in `tables` (a Tables group's path).
+    function openNew(sessionId: string, tables: var) {
+        if (busy) {
+            dialog.open();
+            return;
+        }
+        creating = true;
+        root.sessionId = sessionId;
+        parentPath = tables;
+        newName = "";
+        autoName = "";
+        root.tablePath = tables.concat([
+                                           {
+                                               kind: "table",
+                                               name: ""
+                                           }
+                                       ]);
+        reset();
+        importer.loadTypes();
+        dialog.open();
+    }
+
+    function reset() {
+        const path = tablePath;
         started = false;
         previewData = {
             columns: [],
@@ -88,13 +133,36 @@ Item {
         };
         importer.sessionId = sessionId;
         importer.database = path.find(p => p.kind === "database")?.name ?? "";
+        importer.createTable = creating;
         importer.table = path;
         importer.file = "";
         importer.mapping = {};
+        importer.newColumns = [];
+        importer.primaryKey = "";
         importer.deleteFirst = false;
         importer.options = defaults();
-        importer.loadTable();
-        dialog.open();
+    }
+
+    function setName(name: string) {
+        newName = name;
+        tablePath = parentPath.concat([
+                                          {
+                                              kind: "table",
+                                              name: name
+                                          }
+                                      ]);
+        importer.table = tablePath;
+    }
+
+    // A new table's column changed: { name, type } (a rename moves the key with it).
+    function setNewColumn(index: int, key: string, value: string) {
+        const columns = importer.newColumns.slice();
+        const was = columns[index][key];
+        columns[index] = Object.assign({}, columns[index]);
+        columns[index][key] = value;
+        importer.newColumns = columns;
+        if (key === "name" && importer.primaryKey === was && was !== "")
+            importer.primaryKey = value;
     }
 
     function defaults(): var {
@@ -113,19 +181,29 @@ Item {
     function setFile(path: string) {
         importer.file = path;
         importer.options = Object.assign(defaults(), importer.detect());
+        if (creating && newName === autoName) {
+            autoName = importer.tableNameFromFile();
+            setName(autoName);
+        }
         refresh();
     }
 
+    // The rows read again: the columns matched again (a new table's inferred again).
     function refresh() {
         previewData = importer.preview(100);
-        importer.mapping = importer.autoMapping();
+        if (creating) {
+            importer.primaryKey = "";
+            importer.newColumns = importer.inferColumns(previewData.rows);
+        } else {
+            importer.mapping = importer.autoMapping();
+        }
     }
 
     function setOption(key: string, value: var) {
         const o = Object.assign({}, importer.options);
         o[key] = value;
         importer.options = o;
-        if (key === "nullText" || key === "emptyIsNull")
+        if (!creating && (key === "nullText" || key === "emptyIsNull"))
             previewData = Object.assign({}, previewData);
         else
             // re-check the cells
@@ -139,6 +217,14 @@ Item {
     }
 
     function startImport(confirmed: bool) {
+        if (isProd && !confirmed && creating) {
+            prodDialog.text = qsTr(
+                        "Create the table %1 and import %2 into it on the production session %3?").arg(
+                        tableName).arg(exporterFileName()).arg(Sessions.info(sessionId).name ?? "")
+                    + "\n\n" + createSql.sql + "\n\n" + importer.statementPreview() + ", …";
+            prodDialog.open();
+            return;
+        }
         if (isProd && !confirmed) {
             prodDialog.text = qsTr("Import %1 into %2 on the production session %3?").arg(
                         exporterFileName()).arg(tableName).arg(Sessions.info(sessionId).name ?? "")
@@ -171,12 +257,18 @@ Item {
     function outcomeText(): string {
         switch (importer.state) {
         case CsvImport.Finished:
+            if (creating)
+                return qsTr("Created %1 and imported %2 in %3").arg(tableName).arg(rowsText(
+                                                                                       importer.rows)).arg(
+                            durationText(importer.elapsedMs));
             return qsTr("Imported %1 into %2 in %3").arg(rowsText(importer.rows)).arg(tableName).arg(
                         durationText(importer.elapsedMs));
         case CsvImport.Cancelled:
             return qsTr("Cancelled. Nothing was imported.");
         case CsvImport.Failed:
-            return qsTr("Import failed, nothing was imported: %1").arg(importer.error);
+            return creating ? qsTr("Import failed, the table wasn't created: %1").arg(
+                                  importer.error) : qsTr(
+                                  "Import failed, nothing was imported: %1").arg(importer.error);
         }
         return "";
     }
@@ -215,7 +307,8 @@ Item {
         objectName: "csvImportDialog"
         parent: Overlay.overlay
         anchors.centerIn: parent
-        title: qsTr("Import into %1").arg(root.tableName)
+        title: root.creating ? qsTr("Import into a new table") : qsTr("Import into %1").arg(
+                                   root.tableName)
         modal: true
         closePolicy: root.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
         width: Math.min(860, (parent?.width ?? 900) - 2 * Theme.space.xl)
@@ -254,6 +347,22 @@ Item {
                         text: qsTr("Browse…")
                         onClicked: fileDialog.open()
                     }
+                }
+
+                Label {
+                    visible: root.creating
+                    text: qsTr("Table")
+                    color: Theme.color.textSecondary
+                }
+
+                TextField {
+                    objectName: "csvTableName"
+                    visible: root.creating
+                    Layout.fillWidth: true
+                    text: root.newName
+                    placeholderText: qsTr("The new table's name")
+                    font: Theme.font.code
+                    onTextEdited: root.setName(text)
                 }
 
                 Label {
@@ -373,7 +482,7 @@ Item {
             // Columns: each table column's source.
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: !root.started && root.hasFile
+                visible: !root.started && root.hasFile && !root.creating
                 spacing: Theme.space.xxs
 
                 Label {
@@ -445,6 +554,142 @@ Item {
                             elide: Text.ElideRight
                             font: Theme.font.code
                             color: Theme.color.textSecondary
+                        }
+                    }
+                }
+            }
+
+            // A new table's columns: per CSV column a name, a type and the key; then its DDL.
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !root.started && root.hasFile && root.creating
+                spacing: Theme.space.xxs
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.s
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("Column")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textSecondary
+                    }
+
+                    Label {
+                        Layout.preferredWidth: 180
+                        text: qsTr("Type")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textSecondary
+                    }
+
+                    Label {
+                        Layout.preferredWidth: 60
+                        text: qsTr("Key")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textSecondary
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("From CSV")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textSecondary
+                    }
+                }
+
+                ListView {
+                    objectName: "csvNewColumns"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight, 168)
+                    clip: true
+                    model: importer.newColumns
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: RowLayout {
+                        id: newRow
+
+                        required property var modelData
+                        required property int index
+
+                        width: ListView.view.width
+                        spacing: Theme.space.s
+
+                        TextField {
+                            objectName: "csvNewName_" + newRow.index
+                            Layout.preferredWidth: 180
+                            text: newRow.modelData.name
+                            font: Theme.font.code
+                            onEditingFinished: if (text !== newRow.modelData.name)
+                                                   root.setNewColumn(newRow.index, "name", text)
+                        }
+
+                        ChoiceField {
+                            objectName: "csvNewType_" + newRow.index
+                            Layout.preferredWidth: 180
+                            choices: importer.typeChoices
+                            text: newRow.modelData.type
+                            font: Theme.font.code
+                            onAccepted: t => {
+                                if (t !== newRow.modelData.type)
+                                    root.setNewColumn(newRow.index, "type", t);
+                            }
+                        }
+
+                        CheckBox {
+                            objectName: "csvKey_" + newRow.index
+                            Layout.preferredWidth: 60
+                            checked: importer.primaryKey !== "" && importer.primaryKey
+                                     === newRow.modelData.name
+                            onToggled: importer.primaryKey = checked ? newRow.modelData.name : ""
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: (root.previewData.columns[newRow.modelData.source] ?? "") + " · " + (
+                                      root.previewData.rows[0]?.[newRow.modelData.source] ?? "")
+                            elide: Text.ElideRight
+                            font: Theme.font.code
+                            color: Theme.color.textSecondary
+                        }
+                    }
+                }
+
+                Label {
+                    text: qsTr("SQL")
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textSecondary
+                    topPadding: Theme.space.xs
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(createText.implicitHeight, 96) + 2
+                    color: Theme.color.bgCanvas
+                    border.color: Theme.color.borderDefault
+                    radius: Theme.radius.control
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        contentWidth: createText.implicitWidth
+                        contentHeight: createText.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        ScrollBar.horizontal: ScrollBar {}
+
+                        Label {
+                            id: createText
+
+                            objectName: "csvCreateSql"
+                            padding: Theme.space.s
+                            text: root.createSql.sql !== "" ? root.createSql.sql : "—"
+                            font: Theme.font.code
+                            color: root.createSql.sql !== "" ? Theme.color.textPrimary :
+                                                               Theme.color.textSecondary
+
                         }
                     }
                 }
@@ -574,6 +819,7 @@ Item {
 
                 CheckBox {
                     objectName: "csvDeleteFirst"
+                    visible: !root.creating
                     text: qsTr("Delete the table's rows first")
                     checked: importer.deleteFirst
                     onToggled: importer.deleteFirst = checked
@@ -623,6 +869,17 @@ Item {
             }
 
             Button {
+                objectName: "csvOpenTable"
+                visible: root.creating && root.started && importer.state === CsvImport.Finished
+                text: qsTr("Open Table")
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    dialog.close();
+                    root.openRequested(root.sessionId, root.tablePath, root.tableName);
+                }
+            }
+
+            Button {
                 objectName: "csvClose"
                 visible: !root.busy
                 text: root.started ? qsTr("Close") : qsTr("Cancel")
@@ -634,8 +891,10 @@ Item {
                 visible: !root.started
                 text: qsTr("Import")
                 variant: "primary"
-                enabled: root.hasFile && root.problems.length === 0 && importer.columns.length > 0
-                         && root.previewData.error === ""
+                enabled: root.hasFile && root.problems.length === 0 && (root.creating
+                                                                        ? importer.newColumns.length :
+                                                                          importer.columns.length)
+                         > 0 && root.previewData.error === ""
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: root.startImport(false)
             }

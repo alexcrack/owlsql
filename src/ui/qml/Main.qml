@@ -1128,6 +1128,7 @@ ApplicationWindow {
                                                                                 title, icon, "")
             onNewTableRequested: (sessionId, tables) => window.newTable(sessionId, tables)
             onImportRequested: (sessionId, path) => csvImportDialog.open(sessionId, path)
+            onImportNewRequested: (sessionId, tables) => csvImportDialog.openNew(sessionId, tables)
             onFindRequested: (sessionId, database, options) => window.openFind(sessionId, database
                                                                                || Sessions.currentDatabase(
                                                                                    sessionId),
@@ -1311,11 +1312,13 @@ ApplicationWindow {
         exporter: exportDialog
     }
 
-    // Import CSV into a table; the table's open tab reloads after.
+    // Import CSV into a table, or a new one; the table's open tab reloads after.
     CsvImportDialog {
         id: csvImportDialog
 
         objectName: "csvImportDialogHost"
+        onOpenRequested: (sessionId, path, title) => window.openObject(sessionId, path, title,
+                                                                       "table", "")
         onImported: (sessionId, path) => {
             const key = JSON.stringify(path);
             for (let i = 0; i < tabsModel.count; ++i) {

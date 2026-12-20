@@ -1072,7 +1072,9 @@ QVariantMap SessionManager::info(const QString &sessionId) const
         {QStringLiteral("via"), info.ssh && Session::usesTunnel(info) ? info.ssh->host : QString()},
         // Several databases per session (PostgreSQL, MySQL); SQLite's are attached ones.
         {QStringLiteral("multipleDatabases"),
-         driver && driver->capabilities().has(Capability::MultipleDatabases)}};
+         driver && driver->capabilities().has(Capability::MultipleDatabases)},
+        // Tables live in schemas (PostgreSQL), not straight in a database.
+        {QStringLiteral("schemas"), driver && driver->capabilities().has(Capability::Schemas)}};
 }
 
 } // namespace owl::app

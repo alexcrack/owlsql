@@ -3,13 +3,17 @@
 
 #include "appcontext.h"
 #include "owl/core/catalog.h"
+#include "owl/core/catalogcache.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/dialect.h"
 #include "resultmodel.h"
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QDate>
+#include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 
 #include <algorithm>
 #include <optional>
@@ -53,6 +57,48 @@ bool required(const ColumnDef &c)
     return !c.nullable && c.defaultExpr.isEmpty() && !c.autoIncrement && c.generatedExpr.isEmpty();
 }
 
+// The kind of a new table's column, from its type as written, for converting its values: what
+// isn't a number or boolean goes as text and the server converts it.
+ValueKind kindOfType(const QString &type)
+{
+    const QString t = type.trimmed().toLower();
+    if (t.startsWith(u"bool"_s))
+        return ValueKind::Bool;
+    for (const QLatin1StringView prefix : {"int"_L1, "bigint"_L1, "smallint"_L1, "tinyint"_L1,
+                                           "mediumint"_L1, "serial"_L1, "bigserial"_L1})
+        if (t.startsWith(prefix))
+            return ValueKind::Int;
+    if (t.startsWith(u"numeric"_s) || t.startsWith(u"decimal"_s))
+        return ValueKind::Decimal;
+    if (t.startsWith(u"real"_s) || t.startsWith(u"double"_s) || t.startsWith(u"float"_s))
+        return ValueKind::Double;
+    return ValueKind::Unknown;
+}
+
+// A whole number as written in a file: digits after an optional sign, without leading zeros.
+bool isWhole(QStringView v)
+{
+    if (v.startsWith(u'-') || v.startsWith(u'+'))
+        v = v.mid(1);
+    if (v.isEmpty() || (v.size() > 1 && v.front() == u'0'))
+        return false;
+    return std::ranges::all_of(v, [](QChar c) { return c >= u'0' && c <= u'9'; });
+}
+
+// The path of the schema (or else the database) a path is in: where a new table's types come
+// from (TableStructure's choicesPath()).
+ObjectPath choicesPathOf(const ObjectPath &path)
+{
+    ObjectPath out;
+    for (const ObjectRef &part : path.parts) {
+        out.parts << part;
+        if (part.kind == kind::Schema)
+            return out;
+    }
+    out.parts = path.parts.first(std::min<qsizetype>(1, path.parts.size()));
+    return out;
+}
+
 // A table column the INSERT names, and where its value comes from.
 struct Target
 {
@@ -62,6 +108,14 @@ struct Target
 };
 
 } // namespace
+
+// A column the INSERT writes, from a CSV column or NULL.
+struct CsvImport::Column
+{
+    QString name;
+    int source = Null;
+    QString type; // a new table's column type; empty for an existing table's
+};
 
 // What the worker's task reports back.
 struct CsvImport::Outcome
@@ -139,6 +193,30 @@ void CsvImport::setMapping(const QVariantMap &mapping)
     emit mappingChanged();
 }
 
+void CsvImport::setCreateTable(bool on)
+{
+    if (on == m_createTable)
+        return;
+    m_createTable = on;
+    emit targetChanged();
+}
+
+void CsvImport::setNewColumns(const QVariantList &columns)
+{
+    if (columns == m_newColumns)
+        return;
+    m_newColumns = columns;
+    emit mappingChanged();
+}
+
+void CsvImport::setPrimaryKey(const QString &column)
+{
+    if (column == m_primaryKey)
+        return;
+    m_primaryKey = column;
+    emit mappingChanged();
+}
+
 void CsvImport::setDeleteFirst(bool on)
 {
     if (on == m_deleteFirst)
@@ -155,6 +233,33 @@ qint64 CsvImport::elapsedMs() const
 Session *CsvImport::session() const
 {
     return m_sessions ? m_sessions->session(m_sessionId) : nullptr;
+}
+
+QString CsvImport::driverId() const
+{
+    const Session *s = session();
+    return s && s->driver() ? s->driver()->id() : QString();
+}
+
+QList<CsvImport::Column> CsvImport::targetColumns() const
+{
+    QList<Column> out;
+    if (m_createTable) {
+        for (const QVariant &v : m_newColumns) {
+            const QVariantMap c = v.toMap();
+            out << Column{.name = c.value(u"name"_s).toString(),
+                          .source = c.value(u"source"_s, static_cast<int>(Null)).toInt(),
+                          .type = c.value(u"type"_s).toString()};
+        }
+        return out;
+    }
+    for (const QVariant &v : m_columns) {
+        const QString name = v.toMap().value(u"name"_s).toString();
+        const int source = m_mapping.value(name, static_cast<int>(Default)).toInt();
+        if (source != Default)
+            out << Column{.name = name, .source = source, .type = {}};
+    }
+    return out;
 }
 
 CsvFormat CsvImport::format() const
@@ -299,6 +404,15 @@ QVariantMap CsvImport::autoMapping() const
 QStringList CsvImport::problems() const
 {
     QStringList out;
+    if (m_createTable) {
+        if (m_table.isEmpty() || ObjectPath::fromVariant(m_table).last().name.trimmed().isEmpty())
+            out << tr("Name the new table.");
+        else if (m_newColumns.isEmpty())
+            out << tr("No column is imported.");
+        else if (const Result<DdlPlan> p = plan(); !p)
+            out << p.error().message;
+        return out;
+    }
     bool any = false;
     for (const QVariant &v : m_columns) {
         const QVariantMap column = v.toMap();
@@ -321,13 +435,14 @@ bool CsvImport::convertible(const QString &column, const QString &text) const
     if (const QString nullText = m_options.value(u"nullText"_s).toString();
         !nullText.isEmpty() && text == nullText)
         return true;
-    for (const QVariant &v : m_columns) {
+    for (const QVariant &v : m_createTable ? m_newColumns : m_columns) {
         const QVariantMap c = v.toMap();
         if (c.value(u"name"_s).toString() != column)
             continue;
         ColumnInfo info;
-        info.kind = static_cast<ValueKind>(c.value(u"kind"_s).toInt());
         info.nativeType = c.value(u"type"_s).toString();
+        info.kind = m_createTable ? kindOfType(info.nativeType)
+                                  : static_cast<ValueKind>(c.value(u"kind"_s).toInt());
         switch (info.kind) {
         case ValueKind::Int:
         case ValueKind::UInt:
@@ -352,11 +467,8 @@ QString CsvImport::statementPreview() const
     const bool dollar = s->driver()->id() == u"postgres"_s;
     QStringList names;
     QStringList marks;
-    for (const QVariant &v : m_columns) {
-        const QString name = v.toMap().value(u"name"_s).toString();
-        if (m_mapping.value(name, static_cast<int>(Default)).toInt() == Default)
-            continue;
-        names << d.quoteIdentifier(name);
+    for (const Column &c : targetColumns()) {
+        names << d.quoteIdentifier(c.name);
         marks << (dollar ? u"$%1"_s.arg(marks.size() + 1) : u"?"_s);
     }
     if (names.isEmpty())
@@ -364,6 +476,222 @@ QString CsvImport::statementPreview() const
     return u"INSERT INTO %1 (%2) VALUES (%3)"_s.arg(
         d.qualifiedName(ObjectPath::fromVariant(m_table)), names.join(u", "_s),
         marks.join(u", "_s));
+}
+
+QString CsvImport::identifier(const QString &text, const QString &fallback)
+{
+    QString out;
+    for (const QChar c : text.trimmed().toLower()) {
+        if (c.isLetterOrNumber())
+            out += c;
+        else if (!out.endsWith(u'_'))
+            out += u'_';
+    }
+    while (out.startsWith(u'_'))
+        out.remove(0, 1);
+    while (out.endsWith(u'_'))
+        out.chop(1);
+    return out.isEmpty() ? fallback : out;
+}
+
+QString CsvImport::inferType(const QString &driverId, const QStringList &values)
+{
+    const bool mysql = driverId == u"mysql"_s;
+    const bool sqlite = driverId == u"sqlite"_s;
+    const auto text = [&](qsizetype longest) {
+        if (mysql)
+            return longest <= 255 ? u"varchar(255)"_s : u"text"_s;
+        return sqlite ? u"TEXT"_s : u"text"_s;
+    };
+    qsizetype longest = 0;
+    for (const QString &v : values)
+        longest = qMax(longest, v.size());
+    if (values.isEmpty())
+        return text(longest);
+
+    bool whole = true;
+    bool fitsInt = true;
+    bool fitsBigint = true;
+    bool decimal = true;
+    qsizetype digits = 0; // before the point
+    qsizetype scale = 0; // after it
+    bool boolean = true;
+    bool date = true;
+    bool timestamp = true;
+    bool fraction = false; // timestamps with fractions of seconds
+    static const QStringList words{u"true"_s, u"false"_s, u"t"_s, u"f"_s, u"yes"_s, u"no"_s};
+    for (const QString &v : values) {
+        if (whole && !isWhole(v)) {
+            whole = false;
+        } else if (whole) {
+            bool ok = false;
+            const qlonglong n = v.toLongLong(&ok);
+            fitsBigint = fitsBigint && ok;
+            fitsInt = fitsInt && ok && n >= std::numeric_limits<qint32>::min()
+                && n <= std::numeric_limits<qint32>::max();
+        }
+        if (decimal) {
+            const qsizetype point = v.indexOf(u'.');
+            QStringView intPart = QStringView(v).left(point < 0 ? v.size() : point);
+            const QStringView fracPart = point < 0 ? QStringView() : QStringView(v).mid(point + 1);
+            const bool signedPart = intPart.startsWith(u'-') || intPart.startsWith(u'+');
+            const QStringView unsignedPart = signedPart ? intPart.mid(1) : intPart;
+            const bool fracDigits
+                = std::ranges::all_of(fracPart, [](QChar c) { return c >= u'0' && c <= u'9'; });
+            // "0.5", "12", "-3.25"; not ".5", "1.", "1e5" or "007".
+            decimal = fracDigits && (point < 0 || !fracPart.isEmpty())
+                && (isWhole(intPart) || unsignedPart == u"0"_s);
+            if (decimal) {
+                digits = qMax(digits, unsignedPart.size());
+                scale = qMax(scale, fracPart.size());
+            }
+        }
+        if (boolean)
+            boolean = words.contains(v.toLower());
+        const bool isDate = v.size() == 10 && QDate::fromString(v, Qt::ISODate).isValid();
+        if (date)
+            date = isDate;
+        if (timestamp && !isDate) {
+            // "2024-05-01 10:30", "2024-05-01T10:30:00.250"; with an offset it stays text.
+            QString t = v;
+            if (t.size() > 10 && t.at(10) == u' ')
+                t[10] = u'T';
+            const QStringView time = QStringView(t).mid(11);
+            const bool offset = time.contains(u'Z') || time.contains(u'+') || time.contains(u'-');
+            timestamp = t.size() >= 16 && t.at(10) == u'T' && !offset
+                && QDateTime::fromString(t, Qt::ISODateWithMs).isValid();
+            fraction = fraction || time.contains(u'.');
+        }
+    }
+    if (whole && fitsInt)
+        return sqlite ? u"INTEGER"_s : (mysql ? u"int"_s : u"integer"_s);
+    if (whole && fitsBigint)
+        return sqlite ? u"INTEGER"_s : u"bigint"_s;
+    if (decimal) {
+        if (sqlite)
+            return u"NUMERIC"_s;
+        if (!mysql)
+            return u"numeric"_s;
+        // MySQL's DECIMAL alone is DECIMAL(10, 0): the precision the values need.
+        const qsizetype s = qMin<qsizetype>(scale, 30);
+        return u"decimal(%1,%2)"_s.arg(qMin<qsizetype>(digits + s, 65)).arg(s);
+    }
+    if (boolean)
+        return sqlite ? u"BOOLEAN"_s : u"boolean"_s;
+    if (date)
+        return sqlite ? u"DATE"_s : u"date"_s;
+    if (timestamp) {
+        if (sqlite)
+            return u"DATETIME"_s;
+        return mysql ? (fraction ? u"datetime(6)"_s : u"datetime"_s) : u"timestamp"_s;
+    }
+    return text(longest);
+}
+
+QVariantList CsvImport::inferColumns(const QVariantList &rows) const
+{
+    const QString driver = driverId();
+    const QString nullText = m_options.value(u"nullText"_s).toString();
+    const bool emptyIsNull = m_options.value(u"emptyIsNull"_s, true).toBool();
+    QVariantList out;
+    QSet<QString> taken;
+    for (int i = 0; i < m_csvColumns.size(); ++i) {
+        QString name = identifier(m_csvColumns.at(i), u"column_%1"_s.arg(i + 1));
+        for (int n = 2; taken.contains(name); ++n)
+            name = identifier(m_csvColumns.at(i), u"column_%1"_s.arg(i + 1)) + u"_%1"_s.arg(n);
+        taken.insert(name);
+        QStringList values;
+        for (const QVariant &row : rows) {
+            const QStringList fields = row.toStringList();
+            if (i >= fields.size())
+                continue;
+            const QString &v = fields.at(i);
+            if ((emptyIsNull && v.isEmpty()) || (!nullText.isEmpty() && v == nullText))
+                continue;
+            values << v;
+        }
+        out << QVariantMap{
+            {u"name"_s, name}, {u"type"_s, inferType(driver, values)}, {u"source"_s, i}};
+    }
+    return out;
+}
+
+QString CsvImport::tableNameFromFile() const
+{
+    return identifier(QFileInfo(m_file).completeBaseName(), u"imported"_s);
+}
+
+Result<DdlPlan> CsvImport::plan() const
+{
+    const Session *s = session();
+    if (!s || !s->driver()) {
+        DbError e;
+        e.message = tr("Not connected.");
+        return tl::unexpected(e);
+    }
+    const ObjectPath path = ObjectPath::fromVariant(m_table);
+    TableDef def;
+    def.kind = kind::Table;
+    def.schema = path.find(kind::Schema);
+    if (def.schema.isEmpty())
+        def.schema = path.find(kind::Database);
+    def.name = path.isRoot() ? QString() : path.last().name.trimmed();
+    for (const Column &c : targetColumns()) {
+        ColumnDef col;
+        col.name = c.name;
+        col.type = c.type;
+        col.nullable = c.name != m_primaryKey;
+        def.columns << col;
+    }
+    if (!m_primaryKey.isEmpty())
+        def.primaryKey = {m_primaryKey};
+    TableChange change;
+    change.after = def;
+    change.origins.fill(QString(), def.columns.size());
+    return s->driver()->dialect().tableChanges(change);
+}
+
+QVariantMap CsvImport::createPlan() const
+{
+    const Result<DdlPlan> p = plan();
+    if (!p)
+        return {{u"sql"_s, QString()}, {u"error"_s, p.error().message}};
+    QStringList steps;
+    for (const DdlStep &step : p->steps)
+        steps << step.sql + u';';
+    return {{u"sql"_s, steps.join(u"\n"_s)}, {u"error"_s, QString()}};
+}
+
+QStringList CsvImport::typeChoices() const
+{
+    Session *s = session();
+    const ObjectPath path = ObjectPath::fromVariant(m_table);
+    CatalogCache *cache = s ? s->catalogFor(path.find(kind::Database)) : nullptr;
+    const std::optional<EditChoices> choices
+        = cache ? cache->editChoices(choicesPathOf(path)) : std::nullopt;
+    return choices ? choices->types : QStringList{};
+}
+
+void CsvImport::loadTypes()
+{
+    Session *s = session();
+    const ObjectPath path = choicesPathOf(ObjectPath::fromVariant(m_table));
+    CatalogCache *cache = s ? s->catalogFor(path.find(kind::Database)) : nullptr;
+    if (!cache || path.isRoot())
+        return;
+    if (cache->editChoices(path)) {
+        emit typeChoicesChanged();
+        return;
+    }
+    QObject::disconnect(m_typesLoaded);
+    m_typesLoaded = connect(cache, &CatalogCache::loaded, this,
+                            [this, path](CatalogCache::What what, const ObjectPath &loaded) {
+                                if (what == CatalogCache::What::EditChoices && loaded == path) {
+                                    QObject::disconnect(m_typesLoaded);
+                                    emit typeChoicesChanged();
+                                }
+                            });
+    cache->loadEditChoices(path);
 }
 
 int CsvImport::rowsPerStatement(const QString &driverId, int columns)
@@ -405,6 +733,21 @@ void CsvImport::start()
         finish(State::Failed, tr("Unknown encoding: %1").arg(f.encoding));
         return;
     }
+    // A new table: its DDL, checked here; it runs in the task.
+    DdlPlan createPlan;
+    if (m_createTable) {
+        if (const QStringList problems = this->problems(); !problems.isEmpty()) {
+            finish(State::Failed, problems.first());
+            return;
+        }
+        Result<DdlPlan> p = plan();
+        if (!p) {
+            finish(State::Failed, p.error().message);
+            return;
+        }
+        createPlan = std::move(*p);
+    }
+    const bool creating = m_createTable;
     const bool multiple = s->driver()->capabilities().has(Capability::MultipleDatabases);
     m_tabId = u"import:%1"_s.arg(++g_imports);
     ConnectionWorker *worker = s->workerForTab(m_tabId, multiple ? m_database : QString());
@@ -426,8 +769,16 @@ void CsvImport::start()
     const ObjectPath path = ObjectPath::fromVariant(m_table);
     const QString table = dialect.qualifiedName(path);
     const QString begin = dialect.beginTransactionSql();
-    const QString deleteSql = m_deleteFirst ? u"DELETE FROM "_s + table : QString();
-    const QVariantMap mapping = m_mapping;
+    const QString deleteSql = m_deleteFirst && !creating ? u"DELETE FROM "_s + table : QString();
+    // A new table's columns from newColumns; an existing table's as mapped (read in the task).
+    const QVariantMap mapping = [this] {
+        if (!m_createTable)
+            return m_mapping;
+        QVariantMap out;
+        for (const Column &c : targetColumns())
+            out.insert(c.name, c.source);
+        return out;
+    }();
     const CsvFormat csv = format();
     const QString nullText = m_options.value(u"nullText"_s).toString();
     const bool emptyIsNull = m_options.value(u"emptyIsNull"_s, true).toBool();
@@ -472,10 +823,46 @@ void CsvImport::start()
             return std::nullopt;
         };
 
+        // A new table: created inside the transaction where DDL is transactional; otherwise
+        // (MySQL) before it, committed, and dropped again if the import fails.
+        bool created = false;
+        const auto create = [&]() -> bool {
+            for (const DdlStep &step : createPlan.steps) {
+                if (const auto e = exec(step.sql, {}, StatementOrigin::User)) {
+                    fail(e->message);
+                    return false;
+                }
+            }
+            created = true;
+            return true;
+        };
+        const bool createFirst = creating && !createPlan.transactional;
+        const auto rollback = [&] {
+            exec(u"ROLLBACK"_s, {}, StatementOrigin::Internal);
+            if (created && createFirst)
+                exec(u"DROP TABLE "_s + table, {}, StatementOrigin::User);
+        };
+        if (createFirst && !create()) {
+            report(o, true);
+            return;
+        }
+        if (const auto e = exec(begin, {}, StatementOrigin::Internal)) {
+            fail(e->message);
+            rollback();
+            report(o, true);
+            return;
+        }
+        if (creating && !createFirst && !create()) {
+            rollback();
+            report(o, true);
+            return;
+        }
+
         // The columns written, in the table's order.
         Result<TableDef> def = c->catalog().table(path);
         if (!def) {
             fail(def.error().message);
+            rollback();
             report(o, true);
             return;
         }
@@ -486,6 +873,7 @@ void CsvImport::start()
                 if (required(col)) {
                     fail(
                         tr("%1 needs a value: it has no default and can't be NULL.").arg(col.name));
+                    rollback();
                     report(o, true);
                     return;
                 }
@@ -501,6 +889,7 @@ void CsvImport::start()
         }
         if (targets.isEmpty()) {
             fail(tr("No column is imported."));
+            rollback();
             report(o, true);
             return;
         }
@@ -508,6 +897,7 @@ void CsvImport::start()
         QFile in(file);
         if (!in.open(QIODevice::ReadOnly)) {
             fail(tr("Can't read %1: %2").arg(file, in.errorString()));
+            rollback();
             report(o, true);
             return;
         }
@@ -530,15 +920,6 @@ void CsvImport::start()
             return head + tuples.join(u", "_s);
         };
         QString fullSql; // for full batches, built once
-
-        if (const auto e = exec(begin, {}, StatementOrigin::Internal)) {
-            fail(e->message);
-            report(o, true);
-            return;
-        }
-        const auto rollback = [&] {
-            exec(u"ROLLBACK"_s, {}, StatementOrigin::Internal);
-        };
         if (!deleteSql.isEmpty()) {
             if (const auto e = exec(deleteSql, {}, StatementOrigin::User)) {
                 rollback();
@@ -676,6 +1057,14 @@ void CsvImport::finish(State state, const QString &error, qint64 errorLine)
     release();
     m_state = state;
     m_finalElapsed = m_timer.isValid() ? m_timer.elapsed() : 0;
+    // A new table: the tree lists it (or, dropped again, not).
+    if (m_createTable && state != State::Idle) {
+        const ObjectPath path = ObjectPath::fromVariant(m_table);
+        Session *s = session();
+        if (CatalogCache *cache = s ? s->catalogFor(path.find(kind::Database)) : nullptr;
+            cache && path.depth() > 1)
+            cache->invalidate(path.parent());
+    }
     emit progressChanged();
     if (state == State::Finished)
         emit finished();
