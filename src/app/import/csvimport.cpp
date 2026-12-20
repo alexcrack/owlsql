@@ -251,6 +251,7 @@ void CsvImport::loadTable()
                 columns << QVariantMap{
                     {u"name"_s, col.name},
                     {u"type"_s, col.type},
+                    {u"kind"_s, static_cast<int>(col.kind)},
                     {u"nullable"_s, col.nullable},
                     {u"hasDefault"_s, !col.defaultExpr.isEmpty() || col.autoIncrement},
                     {u"generated"_s, !col.generatedExpr.isEmpty()},
@@ -311,6 +312,58 @@ QStringList CsvImport::problems() const
     if (!any && !m_columns.isEmpty())
         out << tr("No column is imported.");
     return out;
+}
+
+bool CsvImport::convertible(const QString &column, const QString &text) const
+{
+    if (text.isEmpty() && m_options.value(u"emptyIsNull"_s, true).toBool())
+        return true;
+    if (const QString nullText = m_options.value(u"nullText"_s).toString();
+        !nullText.isEmpty() && text == nullText)
+        return true;
+    for (const QVariant &v : m_columns) {
+        const QVariantMap c = v.toMap();
+        if (c.value(u"name"_s).toString() != column)
+            continue;
+        ColumnInfo info;
+        info.kind = static_cast<ValueKind>(c.value(u"kind"_s).toInt());
+        info.nativeType = c.value(u"type"_s).toString();
+        switch (info.kind) {
+        case ValueKind::Int:
+        case ValueKind::UInt:
+        case ValueKind::Double:
+        case ValueKind::Decimal:
+        case ValueKind::Bool:
+        case ValueKind::Bytes:
+            return convert(info, text).kind() != ValueKind::Text;
+        default:
+            return true;
+        }
+    }
+    return true;
+}
+
+QString CsvImport::statementPreview() const
+{
+    const Session *s = session();
+    if (!s || !s->driver() || m_table.isEmpty())
+        return {};
+    const IDialect &d = s->driver()->dialect();
+    const bool dollar = s->driver()->id() == u"postgres"_s;
+    QStringList names;
+    QStringList marks;
+    for (const QVariant &v : m_columns) {
+        const QString name = v.toMap().value(u"name"_s).toString();
+        if (m_mapping.value(name, static_cast<int>(Default)).toInt() == Default)
+            continue;
+        names << d.quoteIdentifier(name);
+        marks << (dollar ? u"$%1"_s.arg(marks.size() + 1) : u"?"_s);
+    }
+    if (names.isEmpty())
+        return {};
+    return u"INSERT INTO %1 (%2) VALUES (%3)"_s.arg(
+        d.qualifiedName(ObjectPath::fromVariant(m_table)), names.join(u", "_s),
+        marks.join(u", "_s));
 }
 
 int CsvImport::rowsPerStatement(const QString &driverId, int columns)

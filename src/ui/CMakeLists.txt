@@ -28,6 +28,7 @@ qt_add_qml_module(owlsql_ui
         qml/WelcomePage.qml
         qml/WorkspaceTabBar.qml
         qml/ConfirmDialog.qml
+        qml/CsvImportDialog.qml
         qml/ConnectionField.qml
         qml/DataGrid.qml
         qml/JsonConstructor.qml

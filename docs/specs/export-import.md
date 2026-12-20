@@ -1,6 +1,6 @@
 # Export and import (decision 246)
 
-Status: in progress (§9): a1, a2 and b1 built.
+Status: in progress (§9): a1, a2, b1 and b2 built.
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
@@ -19,8 +19,10 @@ transfer; exporting many tables at once and other import formats are left out (�
   - **Object tab:** the table or view with the tab's WHERE filter and sort — every row, not the
     page. Columns hidden in the grid are left out (§2 Columns).
   - **Query result:** the result's statement (§3.2).
-- **Import CSV…** (command `table.importCsv`):
-  - into an existing table: the tree's context menu on a table, the object tab's toolbar;
+- **Import CSV…** (command `table.importCsv`, no default shortcut; the palette and **File** menu
+  when the current tab is a table's):
+  - into an existing table: the tree's context menu on a table (connected sessions), the object
+    tab's toolbar (tables, not views);
   - into a new table (slice b3): the tree's context menu on a database, schema or the Tables
     group.
   - Production sessions: allowed, with the confirmation of §5.3.
@@ -119,8 +121,8 @@ transfer; exporting many tables at once and other import formats are left out (�
 ```
 ┌ Import into customers ───────────────────────────────────────────────────────┐
 │ File        [ ~/Downloads/customers.csv                            ] [Browse…]  │
-│ Delimiter [Auto: ; ▾]  Quote [ " ▾]  Encoding [Auto: UTF-8 ▾]  ☑ Header row     │
-│ NULL as [        ]   ☑ Empty text is NULL   Skip first [0] lines               │
+│ Read as     Delimiter [Semicolon ▾]  Quote [" ▾]  Encoding [UTF-8 ▾]  ☑ Header row │
+│             NULL as [    ]  ☑ Empty is NULL  Skip lines [0]                      │
 │ ─ Columns ──────────────────────────────────────────────────────────────────── │
 │ Table column      Type          From CSV                Sample                  │
 │ id                integer       [ id            ▾]      1                       │
@@ -130,7 +132,8 @@ transfer; exporting many tables at once and other import formats are left out (�
 │ ─ Preview (first 100 rows) ───────────────────────────────────────────────── │
 │ id │ full_name │ email              │ signup                                    │
 │ …                                                                              │
-│ ☐ Delete the table's rows first          1 240 rows    [Cancel]  [Import]       │
+│ 1 value(s) in the preview won't convert to their column's type; the server decides. │
+│ ☐ Delete the table's rows first                        [Cancel]  [Import]       │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -146,11 +149,19 @@ transfer; exporting many tables at once and other import formats are left out (�
   of the INSERT: the column's default or NULL; also for generated columns) or `(NULL)`. A
   required column (not nullable, without a default, not generated or auto-incremented) left out
   is an error before Import. Sample: the first row's value.
-- **Preview**: the parsed rows as a grid; cells that won't convert to the column's type are
-  marked (§5.1), with how many in the footer.
+- **File**: typed, or **Browse…**; choosing one detects how it is read (the options are set from
+  it, then changeable) and matches the columns again, as does changing the header option.
+- **Preview**: the first 100 parsed rows as a grid, line breaks in a field shown as spaces;
+  cells of a mapped column that won't convert to its type (numbers, booleans, binary — §5.1;
+  other types are the server's to convert) are marked, with how many under it, as a warning: the
+  server decides. A reading error (an unclosed quote, an unknown encoding) replaces the
+  preview's title and stops Import. The file isn't counted before Import (that would read it
+  twice); the progress gives the rows.
 - **Delete the table's rows first** (off): `DELETE FROM` in the same transaction.
-- **Import** turns the dialog into progress: rows written, the line being read; **Cancel**
-  rolls back. Done: `Imported 1 240 rows into customers in 0.8 s`, and the table's object tab,
+- **Import** (needs a file, the table's columns, and no problem: a required column left to
+  `(default)`, or no column imported, listed in red) turns the dialog into progress: rows
+  written, the line read, the time; **Cancel Import** rolls back. The dialog can't be closed
+  while it runs. After a failure or Cancel, **Back** returns to the form. Done: `Imported 1 240 rows into customers in 0.8 s`, and the table's object tab,
   if open, reloads. Failed: the line number and the server's message (which names the column
   when the engine does); nothing is kept. A line with fewer fields than a mapped column needs
   fails with its line, as does an unclosed quote.
@@ -193,8 +204,9 @@ import there drops the new table. The SQL is shown before it runs.
 
 ### 5.3 Production sessions
 
-Before Import: a confirmation with the target, the row count, whether rows are deleted first,
-and the first statement (as for other writes, decision 102).
+Before Import: a confirmation with the file, the table and the session's name, whether every
+row is deleted first, and the statement as it runs for one row (`INSERT INTO … (…) VALUES (?,
+?), …`; `CsvImport::statementPreview()`), as for other writes (decision 102).
 
 ## 6. API
 
@@ -268,8 +280,11 @@ and the first statement (as for other writes, decision 102).
   Rows line, the columns, the CSV and SQL previews, every filtered row written, the remembered
   options, the replace question; a query result run again (JSON Lines) and one that writes
   exported from the grid with its warning; an endless query closed into the status bar item,
-  back to the dialog and cancelled with no file left; light and dark screenshots. b2: the Import
-  dialog with detection, mapping and the preview, an import.
+  back to the dialog and cancelled with no file left; light and dark screenshots.
+  `csvImportDialog`: from an object tab, a file's delimiter detected, its columns matched by
+  name, a value that won't convert marked, a required column left out stopping Import, an
+  import reloading the tab; on a production session the confirmation with the statement and
+  Delete first, nothing run; light and dark screenshots.
 
 ## 8. Not in v1
 
@@ -289,6 +304,6 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
   - **b1.** App: `CsvReader` with detection, `CsvImport` into an existing table — mapping,
     conversion, batched INSERTs in one transaction, errors by line. No UI. Built.
   - **b2.** UI: the Import dialog for an existing table, from the tree and the object tab; the
-    prod confirmation.
+    prod confirmation. Built.
   - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL.
 - **c.** XLSX export — the writer and its library chosen then.

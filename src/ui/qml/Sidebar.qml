@@ -19,6 +19,8 @@ Rectangle {
     signal structureRequested(string sessionId, var path, string name)
     // New Table… (decision 216): `tables` is the path of the Tables group it goes in.
     signal newTableRequested(string sessionId, var tables)
+    // Import CSV… into a table (specs/export-import.md §1).
+    signal importRequested(string sessionId, var path)
     // Find in Database… / Find in Table… (specs/find-in-database.md §1): `database` empty for the
     // session's; `options` {scope, includeViews, table}: the schema or SQLite database picked
     // (empty: all), views included, the one table's path (null: all).
@@ -370,6 +372,15 @@ Rectangle {
             enabled: contextMenu.isOpen
             text: qsTr("New Table…")
             onTriggered: root.newTableRequested(contextMenu.sessionId, contextMenu.tablesPath)
+        }
+        MenuItem {
+            objectName: "importCsvMenuItem"
+            visible: contextMenu.onObject && contextMenu.row?.kind === "table"
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: Commands.title("table.importCsv")
+            onTriggered: root.importRequested(contextMenu.sessionId, ObjectTree.pathOf(
+                                                  contextMenu.index))
         }
         MenuItem {
             objectName: "findMenuItem"
