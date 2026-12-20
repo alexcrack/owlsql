@@ -21,6 +21,8 @@ Rectangle {
     signal newTableRequested(string sessionId, var tables)
     // Import CSV… into a table (specs/export-import.md §1).
     signal importRequested(string sessionId, var path)
+    // Import CSV into a new table in `tables` (a Tables group's path).
+    signal importNewRequested(string sessionId, var tables)
     // Find in Database… / Find in Table… (specs/find-in-database.md §1): `database` empty for the
     // session's; `options` {scope, includeViews, table}: the schema or SQLite database picked
     // (empty: all), views included, the one table's path (null: all).
@@ -337,6 +339,23 @@ Rectangle {
             return [];
         }
 
+        // Where Import CSV into a new table puts it: a database's Tables group (engines without
+        // schemas), a schema's or the Tables group itself; empty elsewhere.
+        readonly property var importNewPath: {
+            if (!index || !onObject || row?.kind === "table")
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            if (last?.kind === "database" && Sessions.info(sessionId).schemas === false)
+                return path.concat([
+                                       {
+                                           kind: "group",
+                                           name: "tables"
+                                       }
+                                   ]);
+            return tablesPath;
+        }
+
         // What Find in Database… / Find in Table… searches from this row, or null.
         readonly property var findTarget: index ? root.findTargetOf(index) : null
 
@@ -381,6 +400,14 @@ Rectangle {
             text: Commands.title("table.importCsv")
             onTriggered: root.importRequested(contextMenu.sessionId, ObjectTree.pathOf(
                                                   contextMenu.index))
+        }
+        MenuItem {
+            objectName: "importCsvNewMenuItem"
+            visible: contextMenu.importNewPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("Import CSV into New Table…")
+            onTriggered: root.importNewRequested(contextMenu.sessionId, contextMenu.importNewPath)
         }
         MenuItem {
             objectName: "findMenuItem"

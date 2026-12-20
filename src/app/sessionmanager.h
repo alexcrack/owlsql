@@ -140,7 +140,7 @@ public:
     // "" (closed) | "connecting" | "needsPassword" | "needsHostKey" | "connected" | "failed"
     Q_INVOKABLE QString state(const QString &sessionId) const;
     // { id, name, level, tag, state, error, product, version, driverName, driverId, via,
-    // multipleDatabases } — empty when unknown.
+    // multipleDatabases, schemas } — empty when unknown.
     Q_INVOKABLE QVariantMap info(const QString &sessionId) const;
     // The database the user last expanded in the object tree for an open session ("" until
     // then): new query tabs start on it and idle ones follow it.

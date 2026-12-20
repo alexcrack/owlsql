@@ -1,6 +1,6 @@
 # Export and import (decision 246)
 
-Status: in progress (§9): a1, a2, b1 and b2 built.
+Status: in progress (§9): a1, a2 and b built; c (XLSX) to do.
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
@@ -23,8 +23,8 @@ transfer; exporting many tables at once and other import formats are left out (�
   when the current tab is a table's):
   - into an existing table: the tree's context menu on a table (connected sessions), the object
     tab's toolbar (tables, not views);
-  - into a new table (slice b3): the tree's context menu on a database, schema or the Tables
-    group.
+  - into a new table (**Import CSV into New Table…**): the tree's context menu on a schema, a
+    Tables group, or a database of an engine without schemas (MySQL, SQLite); connected sessions.
   - Production sessions: allowed, with the confirmation of §5.3.
 
 ## 2. The Export dialog
@@ -166,15 +166,56 @@ transfer; exporting many tables at once and other import formats are left out (�
   when the engine does); nothing is kept. A line with fewer fields than a mapped column needs
   fails with its line, as does an unclosed quote.
 
-### 4.1 Into a new table (slice b3)
+### 4.1 Into a new table (decision 251)
 
-The Columns section becomes the new table's: **Name** (from the file name), and per CSV column
-a name (the header, made a valid identifier) and a type, inferred from every row read for the
-preview — integer, bigint, decimal, boolean, date, timestamp, else text (`VARCHAR` / `TEXT` per
-engine) — editable from the engine's type list; **Primary key** none or one column. The table is
-created with the structure editor's DDL (`IDialect::tableChanges()`, decision 212) in the same
-transaction where the engine allows it (PostgreSQL, SQLite); MySQL commits DDL, so a failed
-import there drops the new table. The SQL is shown before it runs.
+```
+┌ Import into a new table ─────────────────────────────────────────────────────┐
+│ File        [ ~/Downloads/Orders 2026.csv                          ] [Browse…]  │
+│ Table       [ orders_2026                                                    ]  │
+│ Read as     …                                                                  │
+│ Column            Type              Key   From CSV                             │
+│ [ id         ]    [ integer     ▾]  ☑     Order Id · 1                        │
+│ [ customer   ]    [ text        ▾]  ☐     Customer · Alice                     │
+│ SQL   CREATE TABLE "public"."orders_2026" (                                     │
+│           "id" integer NOT NULL, …                                             │
+│ ─ Preview (first 100 rows) ───────────────────────────────────────────────── │
+│                                                        [Cancel]  [Import]       │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Table**: the file's name made an identifier (`Orders 2026.csv` → `orders_2026`), replaced
+  when another file is chosen unless edited.
+- **Columns**, one per CSV column: a **name** (its header lowered, characters other than letters
+  and digits as `_`, made unique: `full_name_2`; `column_3` without a header), a **type**
+  (inferred; typed or picked from the structure editor's list for the schema or database,
+  decision 217) and **Key** (none by default; one column, which is then NOT NULL). Changing how
+  the file is read (delimiter, header, NULL text…) infers them again.
+- **Inferred types**, from the preview's rows (NULLs left out) — every value must read as the
+  type, else the next one; none: text:
+
+  | Values | PostgreSQL | MySQL | SQLite |
+  |---|---|---|---|
+  | whole numbers in 32 bits | `integer` | `int` | `INTEGER` |
+  | whole numbers in 64 bits | `bigint` | `bigint` | `INTEGER` |
+  | numbers with `.` decimals (or larger) | `numeric` | `decimal(p,s)` sized to them | `NUMERIC` |
+  | `true` `false` `t` `f` `yes` `no` | `boolean` | `boolean` | `BOOLEAN` |
+  | ISO dates | `date` | `date` | `DATE` |
+  | ISO date and time (dates too), no offset | `timestamp` | `datetime` (`datetime(6)` with fractions) | `DATETIME` |
+  | anything else | `text` | `varchar(255)`, longer: `text` | `TEXT` |
+
+  Numbers with leading zeros (`007`), exponents, `.5` or `1.` stay text; `0` and `1` alone are
+  integers.
+- **SQL**: the CREATE TABLE as it will run, updated as the columns change (or `—` while it can't
+  be made). What stops Import: no table name, no column, or the DDL refused (an empty or
+  duplicate column name, a column without a type), listed in red.
+- The table is created with the structure editor's DDL (`IDialect::tableChanges()`, decisions
+  212, 216) as the first steps of the import, inside its transaction where the engine allows it
+  (PostgreSQL, SQLite: a failed import leaves no table); MySQL commits DDL, so there it runs
+  before the transaction and a failed import drops the table again. A table of that name
+  already there fails with the server's message.
+- Done: `Created orders and imported 1 240 rows in 0.8 s`, the tree lists the table, and
+  **Open Table** opens it. Production sessions confirm first with the CREATE TABLE and the
+  INSERT (§5.3). Delete first doesn't apply.
 
 ## 5. How import runs
 
@@ -206,7 +247,8 @@ import there drops the new table. The SQL is shown before it runs.
 
 Before Import: a confirmation with the file, the table and the session's name, whether every
 row is deleted first, and the statement as it runs for one row (`INSERT INTO … (…) VALUES (?,
-?), …`; `CsvImport::statementPreview()`), as for other writes (decision 102).
+?), …`; `CsvImport::statementPreview()`), as for other writes (decision 102). Into a new table:
+the table's name, its CREATE TABLE (`createPlan()`) and the INSERT.
 
 ## 6. API
 
@@ -240,7 +282,10 @@ row is deleted first, and the statement as it runs for one row (`INSERT INTO …
     required), `csvColumns`; `detect()`, `preview(rows)` ({columns, rows, lines, error}),
     `autoMapping()`, `problems()`; `start()`, `cancel()`; `state`, `running`, `rows`, `line`,
     `elapsedMs`, `error`, `errorLine`; `finished()`; `static rowsPerStatement(driver,
-    columns)`. b3 adds the new table.
+    columns)`. Into a new table (§4.1): `createTable`, `table` the new table's path,
+    `newColumns` ([{name, type, source}]), `primaryKey`, `typeChoices` (after `loadTypes()`);
+    `inferColumns(rows)`, `tableNameFromFile()`, `createPlan()` ({sql, error}); `static
+    inferType(driver, values)`, `static identifier(text, fallback)`.
 - Core: none so far (a1 changed only the MySQL driver's prepared fetch). The limit of bound
   parameters per statement is kept in `CsvImport` by driver id; if more needs it, it goes on
   `IDialect` with coreApi bumped.
@@ -270,12 +315,15 @@ row is deleted first, and the statement as it runs for one row (`INSERT INTO …
   more than two batches, a bad row in the third batch rolling everything back (the DELETE too)
   with its line number, Delete first, Cancel, failures (a short line, an unclosed quote, a
   required column, no file, an unknown encoding, not connected), the connection released, rows
-  per statement; b3: the new table's inferred types.
+  per statement; the inferred types per engine, identifiers; into a new table — its columns,
+  CREATE TABLE, key, the rows in, a failure leaving no table, an existing name refused.
 - `tst_session_servers` (PostgreSQL, MySQL): an export as JSON with the engines' types (JSON,
   numeric, timestamps, bytea / VARBINARY, a 100 000-character text whole), and as SQL INSERT run
   back into a copy of the table, identical; an import with the engines' types (decimal,
   timestamp, date, boolean, binary, a default), a duplicate key on line 902 named and nothing
-  kept, and a 200-column table at 327 rows (65 400 parameters) per INSERT.
+  kept, and a 200-column table at 327 rows (65 400 parameters) per INSERT; into a new table
+  with the inferred types as the engine stores them, and a failing one leaving no table
+  (MySQL: dropped again).
 - `tst_ui_smoke` (`exportDialog`): from an object tab with a filter and a hidden column, the
   Rows line, the columns, the CSV and SQL previews, every filtered row written, the remembered
   options, the replace question; a query result run again (JSON Lines) and one that writes
@@ -284,7 +332,10 @@ row is deleted first, and the statement as it runs for one row (`INSERT INTO …
   `csvImportDialog`: from an object tab, a file's delimiter detected, its columns matched by
   name, a value that won't convert marked, a required column left out stopping Import, an
   import reloading the tab; on a production session the confirmation with the statement and
-  Delete first, nothing run; light and dark screenshots.
+  Delete first, nothing run; light and dark screenshots. `csvImportNewTable`: the name and
+  columns from a file, a type changed marking a cell, a key that follows a rename, the CREATE
+  TABLE shown, no name stopping Import, the table created and opened, the production question
+  with the CREATE; light and dark screenshots.
 
 ## 8. Not in v1
 
@@ -305,5 +356,6 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
     conversion, batched INSERTs in one transaction, errors by line. No UI. Built.
   - **b2.** UI: the Import dialog for an existing table, from the tree and the object tab; the
     prod confirmation. Built.
-  - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL.
+  - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL
+    (decision 251). Built.
 - **c.** XLSX export — the writer and its library chosen then.

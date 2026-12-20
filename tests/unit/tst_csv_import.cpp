@@ -382,6 +382,152 @@ private slots:
         QCOMPARE(i->statementPreview(), QString());
     }
 
+    // §4.1: a new table's types from its values, on each engine.
+    void inferType_data()
+    {
+        QTest::addColumn<QStringList>("values");
+        QTest::addColumn<QString>("postgres");
+        QTest::addColumn<QString>("mysql");
+        QTest::addColumn<QString>("sqlite");
+        const auto row = [](const char *name, const QStringList &values, const QString &pg,
+                            const QString &my, const QString &lite) {
+            QTest::newRow(name) << values << pg << my << lite;
+        };
+        row("none", {}, u"text"_s, u"varchar(255)"_s, u"TEXT"_s);
+        row("integer", {u"1"_s, u"-20"_s, u"0"_s, u"+3"_s}, u"integer"_s, u"int"_s, u"INTEGER"_s);
+        row("bigint", {u"1"_s, u"3000000000"_s}, u"bigint"_s, u"bigint"_s, u"INTEGER"_s);
+        row("too big", {u"99999999999999999999"_s}, u"numeric"_s, u"decimal(20,0)"_s, u"NUMERIC"_s);
+        row("decimal", {u"1"_s, u"-12.5"_s, u"0.125"_s}, u"numeric"_s, u"decimal(5,3)"_s,
+            u"NUMERIC"_s);
+        row("leading zeros", {u"007"_s, u"12"_s}, u"text"_s, u"varchar(255)"_s, u"TEXT"_s);
+        row("exponent", {u"1e5"_s}, u"text"_s, u"varchar(255)"_s, u"TEXT"_s);
+        row("no digits after the point", {u"1."_s}, u"text"_s, u"varchar(255)"_s, u"TEXT"_s);
+        row("boolean", {u"true"_s, u"F"_s, u"yes"_s, u"No"_s}, u"boolean"_s, u"boolean"_s,
+            u"BOOLEAN"_s);
+        row("0 and 1", {u"0"_s, u"1"_s}, u"integer"_s, u"int"_s, u"INTEGER"_s);
+        row("date", {u"2024-02-29"_s}, u"date"_s, u"date"_s, u"DATE"_s);
+        row("not a date", {u"2023-02-29"_s}, u"text"_s, u"varchar(255)"_s, u"TEXT"_s);
+        row("timestamp", {u"2024-05-01 10:30"_s, u"2024-05-02T08:00:00"_s, u"2024-05-03"_s},
+            u"timestamp"_s, u"datetime"_s, u"DATETIME"_s);
+        row("fractions", {u"2024-05-01 10:30:00.250"_s}, u"timestamp"_s, u"datetime(6)"_s,
+            u"DATETIME"_s);
+        row("with an offset", {u"2024-05-01T10:30:00+02:00"_s}, u"text"_s, u"varchar(255)"_s,
+            u"TEXT"_s);
+        row("long text", {QString(300, u'x')}, u"text"_s, u"text"_s, u"TEXT"_s);
+    }
+
+    void inferType()
+    {
+        QFETCH(QStringList, values);
+        QFETCH(QString, postgres);
+        QFETCH(QString, mysql);
+        QFETCH(QString, sqlite);
+        QCOMPARE(CsvImport::inferType(u"postgres"_s, values), postgres);
+        QCOMPARE(CsvImport::inferType(u"mysql"_s, values), mysql);
+        QCOMPARE(CsvImport::inferType(u"sqlite"_s, values), sqlite);
+    }
+
+    void identifier()
+    {
+        QCOMPARE(CsvImport::identifier(u" Full Name "_s, u"x"_s), u"full_name"_s);
+        QCOMPARE(CsvImport::identifier(u"E-mail (work)"_s, u"x"_s), u"e_mail_work"_s);
+        QCOMPARE(CsvImport::identifier(u"Цена, ₽"_s, u"x"_s), u"цена"_s);
+        QCOMPARE(CsvImport::identifier(u"--"_s, u"column_2"_s), u"column_2"_s);
+    }
+
+    // §4.1: the columns from the file, the CREATE TABLE, the rows in, the tree told.
+    void intoNewTable()
+    {
+        exec(u"DROP TABLE IF EXISTS sales_2024"_s);
+        const QString file = write(u"Sales 2024.csv"_s,
+                                   "Id,Full Name,Amount,Paid,Day,Full name\n"
+                                   "1,Ann,12.50,yes,2024-01-02,a\n"
+                                   "2,Bo,,no,2024-01-03,b\n"
+                                   "3,Cy,7,,2024-01-04,\n");
+        auto i = importer(file);
+        i->setOptions(i->detect());
+        QCOMPARE(i->tableNameFromFile(), u"sales_2024"_s);
+        QVariantList path = personPath().mid(0, 1);
+        path << QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, u"sales_2024"_s}};
+        i->setTable(path);
+        i->setCreateTable(true);
+        QCOMPARE(i->problems(), QStringList{u"No column is imported."_s});
+
+        const QVariantList columns = i->inferColumns(i->preview().value(u"rows"_s).toList());
+        QStringList described;
+        for (const QVariant &v : columns) {
+            const QVariantMap c = v.toMap();
+            described << u"%1 %2 %3"_s.arg(c.value(u"name"_s).toString(),
+                                           c.value(u"type"_s).toString(),
+                                           c.value(u"source"_s).toString());
+        }
+        QCOMPARE(described,
+                 (QStringList{u"id INTEGER 0"_s, u"full_name TEXT 1"_s, u"amount NUMERIC 2"_s,
+                              u"paid BOOLEAN 3"_s, u"day DATE 4"_s, u"full_name_2 TEXT 5"_s}));
+        i->setNewColumns(columns);
+        i->setPrimaryKey(u"id"_s);
+        QVERIFY(i->problems().isEmpty());
+        QVERIFY(!i->convertible(u"amount"_s, u"1,5"_s));
+        QVERIFY(i->convertible(u"amount"_s, u"1.5"_s));
+        const QString sql = i->createPlan().value(u"sql"_s).toString();
+        QVERIFY2(sql.startsWith(u"CREATE TABLE \"main\".\"sales_2024\""_s), qPrintable(sql));
+        QVERIFY2(sql.contains(u"PRIMARY KEY"_s), qPrintable(sql));
+        QCOMPARE(
+            i->statementPreview(),
+            u"INSERT INTO \"main\".\"sales_2024\" (\"id\", \"full_name\", \"amount\", \"paid\", "
+            u"\"day\", \"full_name_2\") VALUES (?, ?, ?, ?, ?, ?)"_s);
+
+        // Duplicate names are the dialect's to refuse.
+        QVariantList twice = columns;
+        QVariantMap second = twice.at(1).toMap();
+        second.insert(u"name"_s, u"id"_s);
+        twice[1] = second;
+        i->setNewColumns(twice);
+        QCOMPARE(i->problems().size(), 1);
+        i->setNewColumns(columns);
+        i->loadTypes();
+        QTRY_VERIFY(i->typeChoices().contains(u"INTEGER"_s));
+
+        i->start();
+        QVERIFY(done(*i));
+        QVERIFY2(i->error().isEmpty(), qPrintable(i->error()));
+        QCOMPARE(i->state(), CsvImport::State::Finished);
+        QCOMPARE(i->rows(), 3);
+        QCOMPARE(rows(u"SELECT id, full_name, amount, paid, day, full_name_2 FROM sales_2024 "
+                      u"ORDER BY id"_s),
+                 (QStringList{u"1|Ann|12.5|1|2024-01-02|a"_s, u"2|Bo|∅|0|2024-01-03|b"_s,
+                              u"3|Cy|7|∅|2024-01-04|∅"_s}));
+        QCOMPARE(rows(u"SELECT pk FROM pragma_table_info('sales_2024') WHERE name = 'id'"_s),
+                 QStringList{u"1"_s});
+
+        // A failure takes the table with it: one transaction (a duplicate key on line 3).
+        exec(u"DROP TABLE sales_2024"_s);
+        auto failing = importer(write(u"dup.csv"_s, "id,name\n1,a\n1,b\n"));
+        failing->setOptions(failing->detect());
+        failing->setTable(path);
+        failing->setCreateTable(true);
+        failing->setNewColumns(failing->inferColumns(failing->preview().value(u"rows"_s).toList()));
+        failing->setPrimaryKey(u"id"_s);
+        failing->start();
+        QVERIFY(done(*failing));
+        QCOMPARE(failing->state(), CsvImport::State::Failed);
+        QCOMPARE(failing->errorLine(), 3);
+        QCOMPARE(rows(u"SELECT count(*) FROM sqlite_master WHERE name = 'sales_2024'"_s),
+                 QStringList{u"0"_s});
+
+        // An existing table of that name: the server's error, nothing changed.
+        auto exists = importer(write(u"person.csv"_s, "a\n1\n"));
+        exists->setOptions(exists->detect());
+        QVariantList personTable = personPath();
+        exists->setTable(personTable);
+        exists->setCreateTable(true);
+        exists->setNewColumns(exists->inferColumns(exists->preview().value(u"rows"_s).toList()));
+        exists->start();
+        QVERIFY(done(*exists));
+        QCOMPARE(exists->state(), CsvImport::State::Failed);
+        QVERIFY2(exists->error().contains(u"already exists"_s), qPrintable(exists->error()));
+    }
+
     void rowsPerStatement()
     {
         QCOMPARE(CsvImport::rowsPerStatement(u"postgres"_s, 5), 500);
