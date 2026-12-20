@@ -164,8 +164,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     decision 231 (#67).
   - [x] c. Importers map the tools' tunnel settings — decision 232 (#68).
   - [x] d. `~/.ssh/config` host aliases and jump hosts (ProxyJump) — decision 233 (#69).
-- [ ] Export and import (specs/export-import.md, decision 246):
-  - [ ] a. Export from the grid — every row of an object tab or query result, CSV / TSV / JSON /
+- [x] Export and import (specs/export-import.md, decision 246):
+  - [x] a. Export from the grid — every row of an object tab or query result, CSV / TSV / JSON /
     JSON Lines / SQL INSERT, one dialog with a preview:
     - [x] a1. App: the writers (Copy As moved onto them), `DataExport` on its own connection
       (decision 247) — #83.
@@ -175,7 +175,6 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       — #85.
     - [x] b2. UI: the Import dialog for an existing table; the prod confirmation. (decision 250) — #86
     - [x] b3. Into a new table with inferred types (decision 251) — #87.
-  - [ ] c. XLSX export.
 - [x] Snippets — decision 224 (#59).
 - [x] Find in database (specs/find-in-database.md, decision 239):
   - [x] a. The Find tab over the current database (decision 240):
@@ -205,6 +204,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] ERD
 - [ ] Schema diff
 - [ ] Backup / restore
+- [ ] XLSX export (specs/export-import.md §8, decision 252)
 - [ ] SQL Server, DuckDB, ClickHouse, ODBC drivers
 - [ ] Public plugin SDK
 - [ ] User theme files
