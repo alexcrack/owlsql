@@ -1,11 +1,11 @@
 # Export and import (decision 246)
 
-Status: in progress (§9): a1, a2 and b built; c (XLSX) to do.
+Status: built (§9): a and b; XLSX export moved after 1.0 (decision 252).
 
 Get a table's or a query's rows out to a file, and a CSV file's rows into a table. **Export**
 writes every row the grid stands for — not only the loaded page — to CSV, TSV, JSON, JSON Lines
-or SQL INSERT, from one dialog with a preview; XLSX comes later (§9). **Import** reads a CSV file
-into an existing table, mapping its columns, or into a new table created from it. Like
+or SQL INSERT, from one dialog with a preview; XLSX comes after 1.0 (§8). **Import** reads a CSV
+file into an existing table, mapping its columns, or into a new table created from it. Like
 DataGrip's Export Data / Import, HeidiSQL's Export grid rows / Import CSV file, DBeaver's data
 transfer; exporting many tables at once and other import formats are left out (§8).
 
@@ -339,10 +339,10 @@ the table's name, its CREATE TABLE (`createPlan()`) and the INSERT.
 
 ## 8. Not in v1
 
-XLSX (a later slice, §9); exporting several tables at once or a whole database (dump / backup
-is post-1.0); export straight from the editor without the grid; HTML, XML, Markdown files
-(Markdown stays in Copy As); import from JSON, XLSX or SQL files; `COPY` / `LOAD DATA` fast
-paths; upsert / skip-duplicates on import; saved export / import profiles; compression.
+XLSX export (after 1.0, decision 252); exporting several tables at once or a whole database (dump /
+backup is post-1.0); export straight from the editor without the grid; HTML, XML, Markdown files
+(Markdown stays in Copy As); import from JSON, XLSX or SQL files; `COPY` / `LOAD DATA` fast paths;
+upsert / skip-duplicates on import; saved export / import profiles; compression.
 
 ## 9. Slices
 
@@ -358,4 +358,4 @@ paths; upsert / skip-duplicates on import; saved export / import profiles; compr
     prod confirmation. Built.
   - **b3.** Into a new table: inferred types, the table created from the structure editor's DDL
     (decision 251). Built.
-- **c.** XLSX export — the writer and its library chosen then.
+- **c.** XLSX export — moved after 1.0 (decision 252); its library is chosen then.
