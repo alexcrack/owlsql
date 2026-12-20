@@ -1,0 +1,288 @@
+# Database objects (decision 253)
+
+Status: planned (§10).
+
+Open, create, change and drop the objects of a database beyond tables: views and materialized views,
+functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
+server's users and roles with their privileges (decision 021). Each opens in an **object editor**: a
+form for its parts, an editor for its body where it has one, and a **DDL** tab with the whole
+statement in the SQL editor, editable. Changes are staged and previewed as SQL before they run, as
+in the structure editor (decision 212). Like DataGrip's Modify object dialogs and source editing,
+DBeaver's object editors and pgAdmin's Properties dialogs; debugging routines, editing several
+objects at once and comparing schemas are left out (§9).
+
+## 1. Opening objects
+
+- **From the tree.** Every node of a kind in §3 opens its editor on double-click or Enter, and from
+  **Open** in its context menu. Tables, views and materialized views keep opening their data (the
+  object tab); their context menu's **Edit Structure…** (tables) becomes **Edit View…** / **Edit
+  Materialized View…** for views, and F4 does the same. An editor already open for the object is
+  brought to the front.
+- **New.** The context menu of a group (Views, Functions, Procedures, Triggers, Sequences, Types,
+  Extensions, Events, Roles / Users), and of an object in one, has **New View…**, **New Function…**
+  and so on: an editor on an object that doesn't exist yet, in that schema or database (a trigger:
+  on the table it was opened from, or picked in the form). `table.new`'s pattern (decision 216): the
+  tab's path ends in the new object's kind with an empty name.
+- **Drop… and Rename…** in the context menu of every object of these kinds (and in the editor's
+  toolbar): a dialog with the statement (`DROP FUNCTION f(integer)`, with **Cascade** where the
+  engine has it), run after the safety guards' confirmation on a production session (decision 194).
+  Rename is offered where the engine can rename that kind (`ALTER … RENAME TO`; MySQL `RENAME TABLE`
+  for views, not routines).
+- **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
+  (and **Roles** on MySQL 8 / MariaDB) under a MySQL one; SQLite has none. They are read on demand
+  like the other groups; without the privilege to read them the group shows the error as its one
+  row.
+- The command palette finds these objects by name like tables (`ICatalog::search()` extended to
+  them) and opens their editors.
+
+## 2. The object editor
+
+A workspace tab kind, `"object-editor"` (`ObjectEditorTab.qml`), titled `<name> · <Kind>`
+(`active_users · View`, `New Function`), with the kind's icon. One tab per object; restored with the
+workspace like structure tabs (reloaded, staged edits dropped).
+
+```
+┌ recent_orders · View ─────────────────────────────────────────────────────────┐
+│ [Definition] [Columns] [DDL]                          ⟳  ▤ Open data  ⋯ Drop… │
+├───────────────────────────────────────────────────────────────────────────────┤
+│ Name     [recent_orders        ]   Schema [shop ▾]                             │
+│ Options  ☐ Security barrier  ☐ Security invoker   Check option [None ▾]        │
+│ Comment  [Orders of the last 30 days                                    ]      │
+│ ┌ Query ─────────────────────────────────────────────────────────────────────┐ │
+│ │ SELECT o.id, o.customer_id, o.total                                        │ │
+│ │   FROM shop.orders o                                                       │ │
+│ │  WHERE o.created_at > now() - interval '30 days'                           │ │
+│ └────────────────────────────────────────────────────────────────────────────┘ │
+├───────────────────────────────────────────────────────────────────────────────┤
+│ 2 changes                              [Discard] [Open in Query Tab] [Apply]   │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Definition**: the kind's form (§3) — typed fields, checkboxes and choices from the engine
+  (`EditChoices`), lists edited like the structure editor's (`StructureList` / `StructurePanel`,
+  decision 217) — and, for kinds with a body, the **body editor**: the SQL editor (highlighting,
+  completion against the session's catalog, formatting) filling the rest of the tab. A body in a
+  language other than SQL or PL/pgSQL (plpython, plv8…) is edited as plain text.
+- Kind-specific tabs where they help: **Columns** (views, read-only: name, type, nullable, as the
+  structure editor lists them), **Privileges** (roles, §3.6), **Dependencies** (what uses the object
+  and what it uses, from `pg_depend` / `information_schema`; read-only, each row opens its object)
+  for views, functions, types and sequences.
+- **DDL**: the SQL editor with **what Apply will run** — the statements of the staged change when
+  there is one, else the object's `CREATE` text (`ICatalog::ddl()`). It is **editable**. While it
+  shows the generated text, it follows the form. Once typed in, it is **edited by hand**: a banner
+  says "Apply runs the DDL as written; the form is not updated" with **Back to the form** (dropping
+  the hand edits), the form is read-only, and Apply runs the text as a script (`split()`, one
+  statement at a time, in a transaction where the engine has transactional DDL). The form is never
+  parsed back from SQL.
+- The **staged bar** (as the structure tab's): the number of changes, **Discard**, **Open in Query
+  Tab** (the statements in a new query tab, nothing run) and **Apply**. Apply previews the
+  statements when the session is production or a step is destructive (a dropped and recreated
+  routine, a dropped attribute…), as the structure editor does (decision 213: on production an "I
+  understand" tick, elsewhere marked red and Apply asks once); then runs them on the session's
+  connection for that database, reloads the editor, refreshes its tree group, and on failure keeps
+  the edits and shows the error under the bar with the failing statement.
+- The toolbar: reload (asks first when edits are staged), the kind's actions (**Open data** for
+  views, **Refresh** for materialized views, **Run…** for functions and procedures, **Set value…**
+  for sequences), and **⋯** with Rename…, Drop…, Copy DDL.
+- Objects the session can't change (system schemas, extension members, a read-only session) open
+  with the form and DDL read-only and a note saying why.
+
+## 3. Kinds
+
+Fields are listed per kind; each engine shows the fields it has (§4). Every kind with a comment in
+its engine has **Comment**.
+
+### 3.1 Views and materialized views
+
+- Name, schema, the **query** (body editor). PostgreSQL: **Security barrier**, **Security invoker**
+  (15+), **Check option** (None / Local / Cascaded). MySQL: **Algorithm** (Undefined / Merge /
+  Temptable), **Definer**, **SQL security** (Definer / Invoker), **Check option**. SQLite: only the
+  query (no `OR REPLACE`: drop and create, in one transaction).
+- Materialized views (PostgreSQL): **With data**, **Tablespace**, **Access method**, the **Indexes**
+  list as in the structure editor; toolbar **Refresh** (with **Concurrently** when it has a unique
+  index) runs `REFRESH MATERIALIZED VIEW`. A changed query recreates the view (`DROP` + `CREATE`,
+  indexes recreated, a destructive step: dependents block it unless Cascade).
+- A view's changed query is `CREATE OR REPLACE VIEW` where the engine allows the change (PostgreSQL
+  keeps column names and types: a changed column is recreated with a destructive step), else `ALTER
+  VIEW` (MySQL) or drop and create.
+
+### 3.2 Functions and procedures
+
+- Name, schema; **Arguments**: a list of mode (In / Out / InOut / Variadic, as the engine has them),
+  name, type (the types picker), default; **Returns** (functions): a type, `SETOF` a type, or
+  `TABLE` with its own column list, or `trigger` / `event_trigger`; **Language** (from
+  `pg_language`; MySQL: SQL). PostgreSQL: **Volatility** (Volatile / Stable / Immutable),
+  **Strict**, **Security definer**, **Leakproof**, **Parallel** (Unsafe / Restricted / Safe),
+  **Cost**, **Rows**, the `SET` configuration list. MySQL: **Deterministic**, **Data access**
+  (Contains SQL / No SQL / Reads SQL data / Modifies SQL data), **SQL security**, **Definer**.
+- The **body** in the body editor (PostgreSQL's `$$ … $$` content or a SQL-standard `BEGIN ATOMIC`
+  body; MySQL's routine body).
+- Applying: PostgreSQL `CREATE OR REPLACE` while the signature (name, argument types, return type)
+  is unchanged; a changed signature is `DROP` + `CREATE` in one transaction, destructive (dependents
+  and grants are lost: the preview says so). MySQL has no `OR REPLACE` for routines: `DROP` +
+  `CREATE` (not transactional — the old routine is gone if the new one fails, said in the preview),
+  unless only characteristics changed (`ALTER FUNCTION … COMMENT …`); MariaDB uses `CREATE OR
+  REPLACE`.
+- **Run…**: a query tab with `SELECT schema.f(…)` / `CALL schema.p(…)` and one placeholder per
+  argument (sql-editor.md's parameters dialog asks for them when it runs).
+- Overloads (PostgreSQL) are separate objects; their editors are titled with the argument types.
+
+### 3.3 Triggers and events
+
+- Triggers: name, **table** (or view), **Timing** (Before / After / Instead of), **Events** (Insert,
+  Update with optional columns, Delete, Truncate), **For each** (Row / Statement), **When**
+  condition. PostgreSQL: the **function** to execute (a picker of trigger functions, with **Edit
+  function** opening its editor) and its arguments, **Enabled** (Origin / Always / Replica /
+  Disabled), transition tables (`REFERENCING`). MySQL: **Order** (Follows / Precedes another
+  trigger), **Definer**, the body. SQLite: the body (`BEGIN … END`).
+- Applying: `CREATE OR REPLACE TRIGGER` on PostgreSQL 14+ and MariaDB; elsewhere `DROP` + `CREATE`
+  (in one transaction where DDL is transactional). Enabling or disabling is `ALTER TABLE … ENABLE /
+  DISABLE TRIGGER`.
+- Events (MySQL): name, **Schedule** (At a time / Every n units with Starts and Ends), **On
+  completion preserve**, **Status** (Enabled / Disabled / Disabled on replica), **Definer**, the
+  body. `ALTER EVENT` for every change but the name's.
+
+### 3.4 Sequences
+
+- PostgreSQL (and MariaDB 10.3+, listed under a **Sequences** group the MySQL tree gains): name,
+  schema, **Data type**, **Start**, **Increment**, **Minimum**, **Maximum**, **Cache**, **Cycle**,
+  **Owned by** (a table column), and the **current value** read-only. `ALTER SEQUENCE` for each
+  change; toolbar **Set value…** (`setval` / `ALTER SEQUENCE … RESTART`) after a confirmation.
+
+### 3.5 Types and extensions (PostgreSQL)
+
+- **Enum**: the values list in order; new values added anywhere (`ADD VALUE … BEFORE / AFTER`),
+  renamed (`RENAME VALUE`); removing one isn't possible in PostgreSQL, and the list says so.
+- **Domain**: base type, **Default**, **Not null**, **Collation**, the **Checks** list (`ALTER
+  DOMAIN … ADD / DROP CONSTRAINT`).
+- **Composite**: the attributes list (name, type, collation) — `ALTER TYPE … ADD / DROP / ALTER /
+  RENAME ATTRIBUTE`.
+- **Range**: subtype, operator class, collation, canonical and difference functions; created only
+  (`CREATE TYPE … AS RANGE`), changed by drop and create.
+- **Extensions**: **New Extension…** picks from `pg_available_extensions` (name, default version,
+  comment, installed); fields **Schema**, **Version** (`ALTER EXTENSION … UPDATE TO`), **Cascade**
+  on create. The editor lists the extension's member objects read-only.
+
+### 3.6 Users, roles and privileges
+
+- **PostgreSQL roles**: name, **Can log in**, **Password** (set or change; never shown; sent as
+  `PASSWORD` with the server's encryption, `\password`-style SCRAM hashing client-side when the
+  server supports it), **Valid until**, **Connection limit**, **Superuser**, **Create databases**,
+  **Create roles**, **Inherit**, **Replication**, **Bypass RLS**; **Member of** and **Members**
+  lists (with **Admin option**).
+- **MySQL users**: user name and **host** (`'app'@'%'`), **Authentication plugin**, password,
+  **Account locked**, **Password expires** (never / default / after n days / now), resource limits
+  (queries, updates, connections per hour, user connections), **Roles granted** and the default
+  roles (MySQL 8, MariaDB).
+- The **Privileges** tab: a grid of objects × privileges with a checkbox per cell and a **Grant
+  option** mark — rows are the server (MySQL global), databases, schemas, tables / views (and
+  columns on request), sequences, functions; columns are the privileges that apply to that row's
+  kind (SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, USAGE, EXECUTE, CREATE,
+  CONNECT, TEMPORARY, ALL…). Rows are added for objects picked from the catalog; only objects with a
+  privilege granted are listed at first. PostgreSQL's **default privileges** (`ALTER DEFAULT
+  PRIVILEGES`) are a second section. Each changed cell is a `GRANT` / `REVOKE` in the staged
+  changes.
+- Applying: `CREATE ROLE` / `ALTER ROLE` / `CREATE USER` / `ALTER USER`, `GRANT` / `REVOKE`. A
+  password is never shown in the DDL tab or in history (`PASSWORD '•••'` there; the real text only
+  in the statement sent), and never stored.
+- Drop: PostgreSQL refuses while the role owns objects; the dialog offers `REASSIGN OWNED BY … TO …`
+  and `DROP OWNED BY` as explicit, destructive steps.
+
+## 4. Engines
+
+| | PostgreSQL 13+ | MySQL 5.7+ / MariaDB 10.6+ | SQLite |
+|---|---|---|---|
+| Views | ✓ (`OR REPLACE`; security invoker 15+) | ✓ (`OR REPLACE` / `ALTER VIEW`) | ✓ (drop + create) |
+| Materialized views | ✓ | — | — |
+| Functions, procedures | ✓ | ✓ (drop + create; MariaDB `OR REPLACE`) | — |
+| Triggers | ✓ (`OR REPLACE` 14+) | ✓ (drop + create; MariaDB `OR REPLACE`) | ✓ |
+| Events | — | ✓ | — |
+| Sequences | ✓ | MariaDB 10.3+ | — |
+| Types, extensions | ✓ | — | — |
+| Users / roles, privileges | ✓ roles | ✓ users; roles on MySQL 8 / MariaDB | — |
+| DDL in a transaction | ✓ | — (each statement commits) | ✓ |
+
+Non-transactional plans (MySQL) run step by step; the preview says that a failure part-way leaves
+the earlier steps done, and the error names the step that failed.
+
+## 5. How changes run
+
+- Each editor keeps the object as read (**before**) and as edited (**after**); the dialect turns the
+  pair into a `DdlPlan` (decision 213: steps with `sql`, `destructive` and `note`, and whether it is
+  transactional) — `IDialect::objectChanges(ObjectChange)` per kind, the way `tableChanges()` serves
+  tables. An empty `before` creates; the plan's checks (names set, arguments named once, a body
+  present…) come back as errors shown in the form.
+- Reading goes through the session's `CatalogCache` on the database's connection, like
+  `TableStructure`; Apply runs on that connection (`runTask`), then invalidates the object's tree
+  group and the completion cache.
+- A plan that drops and recreates an object others depend on (a view used by views, a function used
+  by a trigger) is refused by the server unless **Cascade** is ticked in the preview; the preview
+  lists the dependents (§2 Dependencies) so it's clear what Cascade drops.
+- Hand-edited DDL (§2) skips the plan: the script runs as written, statement by statement, in one
+  transaction on engines with transactional DDL.
+
+## 6. API
+
+- **Core** (`coreApiVersion` bumps per slice):
+  - `ICatalog::view()`, `routine()`, `trigger()`, `event()`, `sequence()`, `type()`, `extension()`,
+    `role()` → `ViewDef`, `RoutineDef`, `TriggerDef` (extended from today's table-level one),
+    `EventDef`, `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with `PrivilegeDef` rows;
+    `ICatalog::dependencies(path)`; `children()` lists Roles / Users and MariaDB's Sequences;
+    `editChoices()` gains languages, trigger functions, privileges per object kind, authentication
+    plugins.
+  - `IDialect::objectChanges(const ObjectChange &)` → `Result<DdlPlan>`, `ObjectChange{before,
+    after}` holding one of the `*Def`s; `IDialect::objectEditFeatures()` says which kinds and fields
+    the engine edits (as `tableEditFeatures()`); `dropSql(path, cascade)`, `renameSql(path, name)`.
+- **App**: `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`, `before` /
+  `after` as `QVariantMap`, `set(field, value)`, list edits, `plan()` → {steps, error}, `ddlText`,
+  `handEdited`, `apply()`, `reload()`; state and errors as `TableStructure`'s. `ObjectActions` for
+  Drop… / Rename… / Refresh / Set value… from the tree.
+- **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
+  `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
+  `PrivilegeGrid.qml`), `DropObjectDialog.qml`.
+
+## 7. Safety
+
+- Production sessions always preview (decision 194); destructive steps are confirmed as in the
+  structure editor (decision 213); a read-only session opens every editor read-only.
+- Passwords: typed into a password field, kept only in the staged change until Apply, masked in the
+  DDL tab, previews, the log and history.
+- Drop dialogs say what goes with the object (Cascade's dependents, a role's owned objects).
+
+## 8. Testing
+
+- Unit (`tst_object_ddl`): every engine's `objectChanges()` per kind — create, each field changed,
+  rename, the drop-and-create fallbacks with their destructive flags, the checks' errors — compared
+  with expected SQL; `ObjectEditor` against the fake driver: staging, the DDL tab following the
+  form, hand edits taking over and Back to the form, apply and reload.
+- Integration (`tst_object_editors`, per server URL): each kind created, changed and dropped on
+  PostgreSQL 13 and 18, MySQL 8.4 (and MariaDB where set); read back with `ICatalog::*()` equal to
+  what was applied; a role created with a password logs in; grants seen in the Privileges grid.
+  SQLite views and triggers in the unit tests on a file database.
+- UI (`tst_ui_smoke`): per kind, the editor opened from the tree, a field changed and the DDL
+  following, Apply on a production session showing the preview; New… from a group; Drop with
+  Cascade; light and dark screenshots.
+
+## 9. Not in v1
+
+Debugging routines (PL/pgSQL debugger is post-1.0); editing several objects at once; schema compare
+and migration scripts; operators, operator classes, casts, collations, aggregates' own form
+(aggregates open read-only), foreign data wrappers, publications / subscriptions, event triggers,
+policies (RLS) beyond what the table structure shows, tablespaces; MySQL's `mysql.*` tables edited
+directly; ownership changes beyond `OWNER TO` in the form.
+
+## 10. Slices
+
+- **a.** The object editor shell and views (decision 253):
+  - **a1.** Core + app: `ViewDef`, `ICatalog::view()`, `objectChanges()` for views on the three
+    engines, `dropSql()` / `renameSql()`; `ObjectEditor`.
+  - **a2.** UI: `ObjectEditorTab` (Definition / Columns / DDL, the staged bar, hand-edited DDL), the
+    view form, Edit View… / New View… / Drop… / Rename… in the tree, F4.
+  - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab.
+- **b.** Functions and procedures: `RoutineDef`, the routine form with arguments and body, Run…,
+  MySQL's drop-and-create path.
+- **c.** Triggers and MySQL events.
+- **d.** Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
+- **e.** Users and roles:
+  - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords.
+  - **e2.** The Privileges grid with GRANT / REVOKE; PostgreSQL default privileges.

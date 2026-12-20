@@ -191,8 +191,19 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] b3. Find tabs restored with the workspace ("Run the search again"); Copy SQL (decision 245) — #81.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
-- [ ] Views / matviews, functions / procedures / triggers, users / roles / grants,
-  sequences / types / extensions.
+- [ ] Database objects (specs/database-objects.md, decision 253):
+  - [ ] a. The object editor and views:
+    - [ ] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::objectChanges()` for views,
+      drop / rename SQL; `ObjectEditor`.
+    - [ ] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
+      form; Edit View… / New View… / Drop… / Rename… in the tree.
+    - [ ] a3. Materialized views (indexes, Refresh); the Dependencies tab.
+  - [ ] b. Functions and procedures: arguments, returns, options, body; Run….
+  - [ ] c. Triggers and MySQL events.
+  - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
+  - [ ] e. Users and roles:
+    - [ ] e1. Roles / Users in the tree; their forms, membership, passwords.
+    - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
   opt-in crash reports.
 - [ ] Docs site, polish, accessibility pass.
