@@ -195,8 +195,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [ ] a. The object editor and views:
     - [x] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::viewChanges()` and
       `dropObject()`, `ObjectEditor` (decision 254) — #90.
-    - [ ] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
-      form; Edit View… / New View… / Drop… / Rename… in the tree.
+    - [x] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
+      form; Edit View… / New View… / Drop… / Rename… in the tree (decision 255) — #91.
     - [ ] a3. Materialized views (indexes, Refresh); the Dependencies tab.
   - [ ] b. Functions and procedures: arguments, returns, options, body; Run….
   - [ ] c. Triggers and MySQL events.
