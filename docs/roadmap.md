@@ -193,8 +193,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
 - [ ] Database objects (specs/database-objects.md, decision 253):
   - [ ] a. The object editor and views:
-    - [ ] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::objectChanges()` for views,
-      drop / rename SQL; `ObjectEditor`.
+    - [x] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::viewChanges()` and
+      `dropObject()`, `ObjectEditor` (decision 254) — #90.
     - [ ] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
       form; Edit View… / New View… / Drop… / Rename… in the tree.
     - [ ] a3. Materialized views (indexes, Refresh); the Dependencies tab.
