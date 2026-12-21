@@ -428,6 +428,102 @@ Result<DdlPlan> PgDialect::tableChanges(const TableChange &change) const
     return plan;
 }
 
+ObjectEditFeatures PgDialect::objectEditFeatures() const
+{
+    return {.dropCascade = true,
+            .views = true,
+            .viewComments = true,
+            .checkOption = true,
+            .securityBarrier = true,
+            .securityInvoker = true,
+            .algorithm = false,
+            .definer = false,
+            .replaceView = true};
+}
+
+namespace {
+
+// A step that only runs `sql`.
+DdlStep step(const QString &sql)
+{
+    return DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false};
+}
+
+// CREATE [OR REPLACE] VIEW with its column list, options, query and check option.
+QString createView(const PgDialect &dialect, const ViewDef &v, bool orReplace)
+{
+    QString sql = QStringLiteral("CREATE %1VIEW %2.%3")
+                      .arg(orReplace ? QStringLiteral("OR REPLACE ") : QString(),
+                           dialect.quoteIdentifier(v.schema), dialect.quoteIdentifier(v.name));
+    if (!v.columnNames.isEmpty())
+        sql += QStringLiteral(" (%1)").arg(quoteList(dialect, v.columnNames));
+    QStringList options;
+    if (v.securityBarrier)
+        options << QStringLiteral("security_barrier = true");
+    if (v.securityInvoker)
+        options << QStringLiteral("security_invoker = true");
+    if (!options.isEmpty())
+        sql += QStringLiteral(" WITH (%1)").arg(options.join(QStringLiteral(", ")));
+    QString query = v.query.trimmed();
+    while (query.endsWith(u';'))
+        query = query.chopped(1).trimmed();
+    sql += QStringLiteral(" AS\n") + query;
+    if (!v.checkOption.isEmpty())
+        sql += QStringLiteral("\nWITH %1 CHECK OPTION").arg(v.checkOption);
+    return sql;
+}
+
+} // namespace
+
+Result<DdlPlan> PgDialect::viewChanges(const ViewChange &change) const
+{
+    if (Result<void> ok = checkViewChange(change); !ok)
+        return fail(ok.error());
+    const ViewDef &before = change.before;
+    const ViewDef &after = change.after;
+    if (after.kind != kind::View)
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Editing materialized views is not available yet."));
+    const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
+    const auto comment = [&] {
+        return step(QStringLiteral("COMMENT ON VIEW %1 IS %2")
+                        .arg(name, commentText(*this, after.comment)));
+    };
+    DdlPlan plan;
+    plan.transactional = true;
+    if (change.creates()) {
+        plan.steps << step(createView(*this, after, false));
+        if (!after.comment.isEmpty())
+            plan.steps << comment();
+        return plan;
+    }
+    if (after.name != before.name)
+        plan.steps << step(QStringLiteral("ALTER VIEW %1.%2 RENAME TO %3")
+                               .arg(quoteIdentifier(before.schema), quoteIdentifier(before.name),
+                                    quoteIdentifier(after.name)));
+    const bool defined = after.query.trimmed() != before.query.trimmed()
+        || after.columnNames != before.columnNames || after.checkOption != before.checkOption
+        || after.securityBarrier != before.securityBarrier
+        || after.securityInvoker != before.securityInvoker;
+    if (change.recreate) {
+        plan.steps << DdlStep{.sql = QStringLiteral("DROP VIEW %1").arg(name),
+                              .destructive = true,
+                              .note = QStringLiteral("Drops view %1 and creates it again: what "
+                                                     "was granted on it is lost")
+                                          .arg(after.name),
+                              .failIfRows = false};
+        plan.steps << step(createView(*this, after, false));
+        if (!after.comment.isEmpty())
+            plan.steps << comment();
+        return plan;
+    }
+    if (defined)
+        plan.steps << step(createView(*this, after, true));
+    if (after.comment != before.comment)
+        plan.steps << comment();
+    return plan;
+}
+
 bool PgDialect::needsQuoting(QStringView name) const
 {
     return SqlDialect::needsQuoting(name)

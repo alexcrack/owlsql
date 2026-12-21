@@ -240,4 +240,11 @@ Result<QList<SearchTable>> ICatalog::searchableColumns(const ObjectPath &contain
     return out;
 }
 
+Result<ViewDef> ICatalog::view(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Editing views is not available for this engine."));
+}
+
 } // namespace owl

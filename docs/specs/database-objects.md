@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: planned (§10).
+Status: in progress (§10): a1 built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -102,9 +102,15 @@ its engine has **Comment**.
   list as in the structure editor; toolbar **Refresh** (with **Concurrently** when it has a unique
   index) runs `REFRESH MATERIALIZED VIEW`. A changed query recreates the view (`DROP` + `CREATE`,
   indexes recreated, a destructive step: dependents block it unless Cascade).
-- A view's changed query is `CREATE OR REPLACE VIEW` where the engine allows the change (PostgreSQL
-  keeps column names and types: a changed column is recreated with a destructive step), else `ALTER
-  VIEW` (MySQL) or drop and create.
+- A changed query, column list or option is `CREATE OR REPLACE VIEW` on PostgreSQL and MySQL;
+  MySQL restates the algorithm, definer and SQL security as read, so they stay. PostgreSQL refuses a
+  query whose existing columns change (a column taken out, renamed or retyped): **Recreate** in the
+  form drops the view and creates it again instead, a destructive step (what was granted on it goes;
+  views using it block it). A rename is `ALTER VIEW … RENAME TO` (PostgreSQL) or `RENAME TABLE`
+  (MySQL). SQLite has neither: every change drops the view and creates it again in one transaction,
+  then its INSTEAD OF triggers (dropped with it); a rename loses them, as they name the old view (a
+  destructive step). MySQL and SQLite views have no comments. **Security invoker** needs PostgreSQL
+  15; older servers refuse it when applied.
 
 ### 3.2 Functions and procedures
 
@@ -209,34 +215,50 @@ the earlier steps done, and the error names the step that failed.
 
 - Each editor keeps the object as read (**before**) and as edited (**after**); the dialect turns the
   pair into a `DdlPlan` (decision 213: steps with `sql`, `destructive` and `note`, and whether it is
-  transactional) — `IDialect::objectChanges(ObjectChange)` per kind, the way `tableChanges()` serves
-  tables. An empty `before` creates; the plan's checks (names set, arguments named once, a body
-  present…) come back as errors shown in the form.
-- Reading goes through the session's `CatalogCache` on the database's connection, like
-  `TableStructure`; Apply runs on that connection (`runTask`), then invalidates the object's tree
-  group and the completion cache.
+  transactional) with one method per kind, the way `tableChanges()` serves tables —
+  `IDialect::viewChanges(ViewChange{before, after, recreate})` for views. A `before` without a name
+  creates; the plan's checks (a name and a query, a known check option, the same schema, column
+  names once…) come back as the preview's error.
+- Reading is a task on the database's connection (`ICatalog::view()` and `ddl()`), not cached: an
+  editor reads its object when it opens, on Reload, after Apply, and when the catalog cache drops
+  the object's path (F5, DDL run elsewhere on the session) while no edit is staged. Apply runs the
+  plan on that connection the way the structure editor does (`runDdlPlan()`, shared with it): its
+  settings, one transaction when it is transactional, stopping at the first failure, which is
+  reported with its statement; refused while a transaction is open on that connection (the data
+  tab's). Then the object's tree group is invalidated, so the tree lists it under its new name and
+  the editor reads it again.
 - A plan that drops and recreates an object others depend on (a view used by views, a function used
   by a trigger) is refused by the server unless **Cascade** is ticked in the preview; the preview
   lists the dependents (§2 Dependencies) so it's clear what Cascade drops.
-- Hand-edited DDL (§2) skips the plan: the script runs as written, statement by statement, in one
-  transaction on engines with transactional DDL.
+- Hand-edited DDL (§2) skips the plan: the script is split into statements (`IDialect::split()`)
+  that run as written, in one transaction on engines with transactional DDL. The tab keeps its path:
+  names in a typed script aren't read back.
 
 ## 6. API
 
-- **Core** (`coreApiVersion` bumps per slice):
-  - `ICatalog::view()`, `routine()`, `trigger()`, `event()`, `sequence()`, `type()`, `extension()`,
-    `role()` → `ViewDef`, `RoutineDef`, `TriggerDef` (extended from today's table-level one),
-    `EventDef`, `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with `PrivilegeDef` rows;
-    `ICatalog::dependencies(path)`; `children()` lists Roles / Users and MariaDB's Sequences;
-    `editChoices()` gains languages, trigger functions, privileges per object kind, authentication
-    plugins.
-  - `IDialect::objectChanges(const ObjectChange &)` → `Result<DdlPlan>`, `ObjectChange{before,
-    after}` holding one of the `*Def`s; `IDialect::objectEditFeatures()` says which kinds and fields
-    the engine edits (as `tableEditFeatures()`); `dropSql(path, cascade)`, `renameSql(path, name)`.
-- **App**: `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`, `before` /
-  `after` as `QVariantMap`, `set(field, value)`, list edits, `plan()` → {steps, error}, `ddlText`,
-  `handEdited`, `apply()`, `reload()`; state and errors as `TableStructure`'s. `ObjectActions` for
-  Drop… / Rename… / Refresh / Set value… from the tree.
+- **Core** (`coreApiVersion` bumps per slice; 20 for a1):
+  - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
+    securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers}`
+    (unsupported by default). Later slices: `routine()`, `trigger()`, `event()`, `sequence()`,
+    `type()`, `extension()`, `role()` → `RoutineDef`, `TriggerDef` (extended from today's
+    table-level one), `EventDef`, `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with
+    `PrivilegeDef` rows; `ICatalog::dependencies(path)`; `children()` lists Roles / Users and
+    MariaDB's Sequences; `editChoices()` gains languages, trigger functions, privileges per object
+    kind, authentication plugins.
+  - `IDialect::viewChanges(ViewChange)` → `Result<DdlPlan>` (and per kind later: `routineChanges()`
+    …); `checkViewChange()` holds the checks every engine shares. `IDialect::objectEditFeatures()`
+    → `ObjectEditFeatures` says which kinds and fields the engine edits (views, comments, check
+    option, security barrier / invoker, algorithm, definer, whether views are replaced in place,
+    `DROP … CASCADE`). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
+    (views, materialized views, tables; more kinds with their slices). A rename is an edit of the
+    name through the kind's `*Changes()`.
+- **App**: `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`, `creating`,
+  `original` / `values` as maps, `changed`, `recreate`, `columns`, `features`, `lockReason`,
+  `set(field, value)`, `statements`, `previewError`, `destructive`, `transactional`, `ddl`,
+  `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`, `apply()` with `applying`,
+  `applyError`, `failedStatement` and `applied(path)`; loading and errors as `TableStructure`'s.
+  `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for it and the structure editor. Drop…
+  from the tree runs `dropObject()` the same way (a2).
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
   `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
   `PrivilegeGrid.qml`), `DropObjectDialog.qml`.
@@ -251,14 +273,19 @@ the earlier steps done, and the error names the step that failed.
 
 ## 8. Testing
 
-- Unit (`tst_object_ddl`): every engine's `objectChanges()` per kind — create, each field changed,
-  rename, the drop-and-create fallbacks with their destructive flags, the checks' errors — compared
-  with expected SQL; `ObjectEditor` against the fake driver: staging, the DDL tab following the
-  form, hand edits taking over and Back to the form, apply and reload.
-- Integration (`tst_object_editors`, per server URL): each kind created, changed and dropped on
-  PostgreSQL 13 and 18, MySQL 8.4 (and MariaDB where set); read back with `ICatalog::*()` equal to
-  what was applied; a role created with a password logs in; grants seen in the Privileges grid.
-  SQLite views and triggers in the unit tests on a file database.
+- Unit: each engine's dialect test (`tst_pg_dialect`, `tst_mysql_dialect`, `tst_sqlite_dialect`)
+  plans every kind — create, each field changed, rename, the drop-and-create fallbacks with their
+  destructive flags, the checks' errors — compared with expected SQL, and `dropObject()`.
+  `tst_sqlite_catalog` reads SQLite views (column list, query, triggers; `parseCreateView()` on
+  temp, quoted and commented texts) and runs their plans: a changed query keeps the triggers, a
+  rename loses them. `tst_table_browser` drives `ObjectEditor` on a SQLite session: the CREATE text,
+  an edit's statements in the DDL tab, hand edits taking over (the form refusing edits) and Back to
+  the form, apply and the reload, a failing script naming its statement and rolled back, a new view
+  created, a table refused.
+- Integration (`tst_pg_catalog`, `tst_mysql_catalog`, per server URL): each kind read, then created,
+  changed and dropped with the dialect's plans on PostgreSQL 13 and 18 and MySQL 8.4 (MariaDB where
+  set), read back equal to what was applied; later: a role created with a password logs in, grants
+  seen in the Privileges grid.
 - UI (`tst_ui_smoke`): per kind, the editor opened from the tree, a field changed and the DDL
   following, Apply on a production session showing the preview; New… from a group; Drop with
   Cascade; light and dark screenshots.
@@ -274,8 +301,9 @@ directly; ownership changes beyond `OWNER TO` in the form.
 ## 10. Slices
 
 - **a.** The object editor shell and views (decision 253):
-  - **a1.** Core + app: `ViewDef`, `ICatalog::view()`, `objectChanges()` for views on the three
-    engines, `dropSql()` / `renameSql()`; `ObjectEditor`.
+  - **a1.** Core + app: `ViewDef`, `ICatalog::view()`, `viewChanges()` for views on the three
+    engines, `dropObject()`; `ObjectEditor`; `runDdlPlan()` shared with the structure editor
+    (decision 254). Built.
   - **a2.** UI: `ObjectEditorTab` (Definition / Columns / DDL, the staged bar, hand-edited DDL), the
     view form, Edit View… / New View… / Drop… / Rename… in the tree, F4.
   - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab.

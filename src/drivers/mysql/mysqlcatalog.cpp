@@ -489,6 +489,43 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s}};
 }
 
+Result<ViewDef> MySqlCatalog::view(const ObjectPath &path)
+{
+    const std::optional<Target> target = targetOf(path);
+    if (!target || target->kind != kind::View || path.last().kind != kind::View)
+        return fail(badPath(path));
+    auto rows = query(m_conn,
+                      u"SELECT VIEW_DEFINITION, CHECK_OPTION, DEFINER, SECURITY_TYPE "
+                      "FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"_s,
+                      {Value::text(target->database), Value::text(target->name)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    ViewDef v;
+    v.schema = target->database;
+    v.name = target->name;
+    v.query = text(r.at(0)).trimmed();
+    if (const QString check = text(r.at(1)).toUpper(); check != u"NONE")
+        v.checkOption = check;
+    v.definer = text(r.at(2));
+    v.sqlSecurity = text(r.at(3)).toUpper();
+    // MySQL's information_schema has no algorithm; SHOW CREATE VIEW starts with it.
+    Result<QString> create = showCreate(u"VIEW"_s, qualified(v.schema, v.name), 1);
+    if (!create)
+        return fail(create.error());
+    static const QRegularExpression algorithm(u"\\bALGORITHM\\s*=\\s*(\\w+)"_s,
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (const QRegularExpressionMatch m = algorithm.match(*create); m.hasMatch())
+        v.algorithm = m.captured(1).toUpper();
+    Result<TableDef> columns = table(path);
+    if (!columns)
+        return fail(columns.error());
+    v.columns = columns->columns;
+    return v;
+}
+
 Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
 {
     const std::optional<Target> target = targetOf(path);

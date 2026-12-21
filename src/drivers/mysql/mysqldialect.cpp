@@ -609,6 +609,107 @@ Result<DdlPlan> MySqlDialect::tableChanges(const TableChange &change) const
     return plan;
 }
 
+ObjectEditFeatures MySqlDialect::objectEditFeatures() const
+{
+    return {.dropCascade = false,
+            .views = true,
+            .viewComments = false,
+            .checkOption = true,
+            .securityBarrier = false,
+            .securityInvoker = false,
+            .algorithm = true,
+            .definer = true,
+            .replaceView = true};
+}
+
+namespace {
+
+// A step that only runs `sql`.
+DdlStep step(const QString &sql)
+{
+    return DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false};
+}
+
+// "user@host" (as information_schema has it) as DEFINER takes it: `user`@`host`; CURRENT_USER
+// as it is.
+QString definerClause(const MySqlDialect &dialect, const QString &definer)
+{
+    if (definer.compare(u"CURRENT_USER"_s, Qt::CaseInsensitive) == 0
+        || definer.compare(u"CURRENT_USER()"_s, Qt::CaseInsensitive) == 0)
+        return u"CURRENT_USER"_s;
+    const qsizetype at = definer.lastIndexOf(u'@');
+    if (at < 0)
+        return dialect.quoteIdentifier(definer);
+    return dialect.quoteIdentifier(definer.left(at)) + u'@'
+        + dialect.quoteIdentifier(definer.mid(at + 1));
+}
+
+QString createView(const MySqlDialect &dialect, const ViewDef &v, bool orReplace)
+{
+    QString sql = orReplace ? u"CREATE OR REPLACE"_s : u"CREATE"_s;
+    if (!v.algorithm.isEmpty())
+        sql += u" ALGORITHM = "_s + v.algorithm;
+    if (!v.definer.isEmpty())
+        sql += u" DEFINER = "_s + definerClause(dialect, v.definer);
+    if (!v.sqlSecurity.isEmpty())
+        sql += u" SQL SECURITY "_s + v.sqlSecurity;
+    sql += u" VIEW %1.%2"_s.arg(dialect.quoteIdentifier(v.schema), dialect.quoteIdentifier(v.name));
+    if (!v.columnNames.isEmpty())
+        sql += u" (%1)"_s.arg(quoteList(dialect, v.columnNames));
+    QString query = v.query.trimmed();
+    while (query.endsWith(u';'))
+        query = query.chopped(1).trimmed();
+    sql += u" AS\n"_s + query;
+    if (!v.checkOption.isEmpty())
+        sql += u"\nWITH %1 CHECK OPTION"_s.arg(v.checkOption);
+    return sql;
+}
+
+} // namespace
+
+Result<DdlPlan> MySqlDialect::viewChanges(const ViewChange &change) const
+{
+    if (Result<void> ok = checkViewChange(change); !ok)
+        return fail(ok.error());
+    const ViewDef &before = change.before;
+    const ViewDef &after = change.after;
+    static const QStringList algorithms{QString(), u"UNDEFINED"_s, u"MERGE"_s, u"TEMPTABLE"_s};
+    if (!algorithms.contains(after.algorithm))
+        return fail(DbError::Category::Other, u"Unknown algorithm \"%1\"."_s.arg(after.algorithm));
+    static const QStringList securities{QString(), u"DEFINER"_s, u"INVOKER"_s};
+    if (!securities.contains(after.sqlSecurity))
+        return fail(DbError::Category::Other,
+                    u"Unknown SQL security \"%1\"."_s.arg(after.sqlSecurity));
+    if (after.comment != before.comment && !after.comment.isEmpty())
+        return fail(DbError::Category::Unsupported, u"MySQL views have no comments."_s);
+    DdlPlan plan;
+    if (change.creates()) {
+        plan.steps << step(createView(*this, after, false));
+        return plan;
+    }
+    if (after.name != before.name)
+        plan.steps << step(u"RENAME TABLE %1.%2 TO %1.%3"_s.arg(quoteIdentifier(before.schema),
+                                                                quoteIdentifier(before.name),
+                                                                quoteIdentifier(after.name)));
+    if (change.recreate) {
+        plan.steps << DdlStep{.sql = u"DROP VIEW %1.%2"_s.arg(quoteIdentifier(after.schema),
+                                                              quoteIdentifier(after.name)),
+                              .destructive = true,
+                              .note = u"Drops view %1 and creates it again: what was granted on "
+                                      "it is lost"_s.arg(after.name),
+                              .failIfRows = false};
+        plan.steps << step(createView(*this, after, false));
+        return plan;
+    }
+    const bool defined = after.query.trimmed() != before.query.trimmed()
+        || after.columnNames != before.columnNames || after.checkOption != before.checkOption
+        || after.algorithm != before.algorithm || after.definer != before.definer
+        || after.sqlSecurity != before.sqlSecurity;
+    if (defined)
+        plan.steps << step(createView(*this, after, true));
+    return plan;
+}
+
 QStringList MySqlDialect::completionKeywords(QStringView where) const
 {
     namespace c = completion;

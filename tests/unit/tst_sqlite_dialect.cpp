@@ -457,6 +457,57 @@ private slots:
         const QList<owl::SqlToken> comment = m_dialect.tokenize(u"/* open"_s);
         QVERIFY(comment.last().unterminated);
     }
+
+    // Views (decision 254): every change drops and creates the view in one transaction, then
+    // its triggers; a rename loses them (destructive).
+    void viewChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().views);
+        QVERIFY(!m_dialect.objectEditFeatures().replaceView);
+        owl::ViewDef view;
+        view.schema = u"main"_s;
+        view.name = u"cheap"_s;
+        view.columnNames = {u"id"_s, u"price"_s};
+        view.query = u"SELECT id, price FROM item WHERE price < 5;"_s;
+        view.triggers = {u"CREATE TRIGGER cheap_ins INSTEAD OF INSERT ON cheap BEGIN SELECT 1; "
+                         "END"_s};
+
+        owl::ViewChange change;
+        change.before.schema = u"main"_s;
+        change.after = view;
+        owl::Result<owl::DdlPlan> plan = m_dialect.viewChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE VIEW \"main\".\"cheap\" (\"id\", \"price\") AS\nSELECT id, "
+                             "price FROM item WHERE price < 5"_s});
+
+        change.before = view;
+        QVERIFY(m_dialect.viewChanges(change)->steps.isEmpty());
+        change.after.query = u"SELECT id, price FROM item WHERE price < 4"_s;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"DROP VIEW \"main\".\"cheap\""_s,
+                              u"CREATE VIEW \"main\".\"cheap\" (\"id\", \"price\") AS\nSELECT id, "
+                              "price FROM item WHERE price < 4"_s,
+                              view.triggers.first()}));
+        QVERIFY(!plan->steps.first().destructive);
+
+        change.after.name = u"cheaper"_s;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan).size(), 2);
+        QVERIFY(plan->steps.first().destructive);
+        QVERIFY(plan->steps.first().note.contains(u"1 trigger"_s));
+
+        change.after = view;
+        change.after.checkOption = u"LOCAL"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.columnNames = {u"id"_s, u"ID"_s};
+        QVERIFY(!m_dialect.viewChanges(change));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestSqliteDialect)

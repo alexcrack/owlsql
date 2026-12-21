@@ -803,6 +803,77 @@ Result<DdlPlan> SqlDialect::tableChanges(const TableChange &) const
                 u"Structure editing is not available for this engine yet."_s);
 }
 
+Result<void> checkViewChange(const ViewChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const ViewDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The view needs a name."_s);
+    if (after.query.trimmed().isEmpty())
+        return invalid(u"The view needs a query."_s);
+    static const QStringList checkOptions{QString(), u"LOCAL"_s, u"CASCADED"_s};
+    if (!checkOptions.contains(after.checkOption))
+        return invalid(u"Unknown check option \"%1\"."_s.arg(after.checkOption));
+    if (!change.creates()) {
+        if (after.kind != change.before.kind)
+            return invalid(u"A view can't change its kind."_s);
+        if (after.schema != change.before.schema)
+            return invalid(u"Moving a view to another schema is not supported."_s);
+    }
+    QSet<QString> seen;
+    for (const QString &column : after.columnNames) {
+        if (column.trimmed().isEmpty())
+            return invalid(u"Every column of the view's column list needs a name."_s);
+        const QString key = column.toLower();
+        if (seen.contains(key))
+            return invalid(u"The column \"%1\" is listed twice."_s.arg(column));
+        seen.insert(key);
+    }
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::viewChanges(const ViewChange &) const
+{
+    return fail(DbError::Category::Unsupported,
+                u"Editing views is not available for this engine."_s);
+}
+
+Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) const
+{
+    if (path.isRoot() || path.last().name.isEmpty())
+        return fail(DbError::Category::Other, u"Nothing to drop."_s);
+    const ObjectRef &last = path.last();
+    QString what;
+    QString noun;
+    if (last.kind == kind::View) {
+        what = u"VIEW"_s;
+        noun = u"view"_s;
+    } else if (last.kind == kind::MaterializedView) {
+        what = u"MATERIALIZED VIEW"_s;
+        noun = u"materialized view"_s;
+    } else if (last.kind == kind::Table) {
+        what = u"TABLE"_s;
+        noun = u"table"_s;
+    } else {
+        return fail(DbError::Category::Unsupported,
+                    u"Dropping a %1 is not supported."_s.arg(last.kind));
+    }
+    if (cascade && !objectEditFeatures().dropCascade)
+        return fail(DbError::Category::Unsupported, u"This engine has no DROP … CASCADE."_s);
+    DdlStep step;
+    step.sql = u"DROP %1 %2"_s.arg(what, qualifiedName(path));
+    if (cascade)
+        step.sql += u" CASCADE"_s;
+    step.destructive = true;
+    step.note = cascade ? u"Drops %1 %2 and everything that depends on it"_s.arg(noun, last.name)
+                        : u"Drops %1 %2"_s.arg(noun, last.name);
+    DdlPlan plan;
+    plan.steps << step;
+    return plan;
+}
+
 bool isReservedWord(QStringView word)
 {
     // Reserved in PostgreSQL, MySQL and SQLite alike, or in two of them where a name would read

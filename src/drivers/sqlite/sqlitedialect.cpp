@@ -468,6 +468,69 @@ Result<DdlPlan> SqliteDialect::tableChanges(const TableChange &change) const
     return plan;
 }
 
+ObjectEditFeatures SqliteDialect::objectEditFeatures() const
+{
+    return {.dropCascade = false,
+            .views = true,
+            .viewComments = false,
+            .checkOption = false,
+            .securityBarrier = false,
+            .securityInvoker = false,
+            .algorithm = false,
+            .definer = false,
+            .replaceView = false};
+}
+
+Result<DdlPlan> SqliteDialect::viewChanges(const ViewChange &change) const
+{
+    if (Result<void> ok = checkViewChange(change); !ok)
+        return fail(ok.error());
+    const ViewDef &before = change.before;
+    const ViewDef &after = change.after;
+    if (!after.checkOption.isEmpty())
+        return fail(DbError::Category::Unsupported, u"SQLite views have no check option."_s);
+    if (after.comment != before.comment && !after.comment.isEmpty())
+        return fail(DbError::Category::Unsupported, u"SQLite views have no comments."_s);
+    const auto name = [this](const ViewDef &v) {
+        return quoteIdentifier(v.schema) + u'.' + quoteIdentifier(v.name);
+    };
+    QString query = after.query.trimmed();
+    while (query.endsWith(u';'))
+        query = query.chopped(1).trimmed();
+    QString create = u"CREATE VIEW "_s + name(after);
+    if (!after.columnNames.isEmpty())
+        create += u" (%1)"_s.arg(quoteList(*this, after.columnNames));
+    create += u" AS\n"_s + query;
+    const auto plain = [](const QString &sql) {
+        return DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false};
+    };
+
+    DdlPlan plan;
+    plan.transactional = true;
+    if (change.creates()) {
+        plan.steps << plain(create);
+        return plan;
+    }
+    const bool changed = change.recreate || after.name != before.name
+        || after.query.trimmed() != before.query.trimmed()
+        || after.columnNames != before.columnNames;
+    if (!changed)
+        return plan;
+    const bool renamed = after.name != before.name;
+    DdlStep drop = plain(u"DROP VIEW "_s + name(before));
+    if (renamed && !before.triggers.isEmpty()) {
+        drop.destructive = true;
+        drop.note = u"Drops the %1 trigger(s) on view %2: they name it by its old name"_s.arg(
+            QString::number(before.triggers.size()), before.name);
+    }
+    plan.steps << drop << plain(create);
+    if (!renamed) {
+        for (const QString &trigger : before.triggers)
+            plan.steps << plain(trigger);
+    }
+    return plan;
+}
+
 QStringList SqliteDialect::completionKeywords(QStringView where) const
 {
     namespace c = completion;

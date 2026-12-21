@@ -104,6 +104,24 @@ class TestMySqlCatalog : public QObject
             exec(u"COMMIT"_s);
     }
 
+    // Runs a plan as the object editor does (decision 254).
+    void runPlan(const Result<DdlPlan> &plan)
+    {
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->steps.isEmpty());
+        if (plan->transactional)
+            exec(m_driver.dialect().beginTransactionSql());
+        for (const DdlStep &step : plan->steps)
+            exec(step.sql);
+        if (plan->transactional)
+            exec(u"COMMIT"_s);
+    }
+
+    ObjectPath viewPath(const QString &name) const
+    {
+        return groupPath(group::Views).child(ref(kind::View, name));
+    }
+
     static QStringList columnNames(const TableDef &table)
     {
         QStringList out;
@@ -453,6 +471,58 @@ private slots:
 
     // Structure editing (decision 212): one ALTER TABLE drops, renames, adds and moves columns
     // (ON UPDATE and expression defaults restated as they were), renames and comments the table.
+    // Views for their editor (decision 254): read with check option, definer, SQL security and
+    // algorithm; created, renamed and replaced (keeping the definer), dropped.
+    void views()
+    {
+        const Result<ViewDef> big = cat().view(viewPath(u"big_orders"_s));
+        QVERIFY2(big, qPrintable(big ? QString() : big.error().toString()));
+        QCOMPARE(big->schema, u"owl_cat"_s);
+        QVERIFY(big->query.contains(u"amount"_s));
+        QCOMPARE(big->columns.size(), 2);
+        QVERIFY(big->definer.contains(u'@'));
+        QCOMPARE(big->sqlSecurity, u"DEFINER"_s);
+        QCOMPARE(big->algorithm, u"UNDEFINED"_s);
+        QVERIFY(big->checkOption.isEmpty());
+        QVERIFY(!cat().view(tablePath(u"customer"_s)));
+
+        const IDialect &dialect = m_driver.dialect();
+        ViewDef fresh;
+        fresh.schema = u"owl_cat"_s;
+        fresh.name = u"owl_v"_s;
+        fresh.query = u"SELECT id, email FROM owl_cat.customer"_s;
+        fresh.algorithm = u"MERGE"_s;
+        fresh.sqlSecurity = u"INVOKER"_s;
+        fresh.checkOption = u"LOCAL"_s;
+        ViewChange change;
+        change.before.schema = u"owl_cat"_s;
+        change.after = fresh;
+        runPlan(dialect.viewChanges(change));
+        Result<ViewDef> read = cat().view(viewPath(u"owl_v"_s));
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QCOMPARE(read->algorithm, u"MERGE"_s);
+        QCOMPARE(read->sqlSecurity, u"INVOKER"_s);
+        QCOMPARE(read->checkOption, u"LOCAL"_s);
+        QCOMPARE(read->columns.size(), 2);
+        const QString definer = read->definer;
+        QVERIFY(!definer.isEmpty());
+
+        change = ViewChange{.before = *read, .after = *read, .recreate = false};
+        change.after.name = u"owl_v2"_s;
+        change.after.query = u"SELECT id FROM owl_cat.customer"_s;
+        change.after.checkOption.clear();
+        runPlan(dialect.viewChanges(change));
+        QVERIFY(!cat().view(viewPath(u"owl_v"_s)));
+        read = cat().view(viewPath(u"owl_v2"_s));
+        QVERIFY(read);
+        QCOMPARE(read->columns.size(), 1);
+        QVERIFY(read->checkOption.isEmpty());
+        QCOMPARE(read->definer, definer);
+
+        runPlan(dialect.dropObject(viewPath(u"owl_v2"_s), false));
+        QVERIFY(!cat().view(viewPath(u"owl_v2"_s)));
+    }
+
     void tableChanges()
     {
         // An expression default (MySQL 8.0.13+) must survive being restated.
