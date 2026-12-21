@@ -541,6 +541,49 @@ Result<TableDef> SqliteCatalog::table(const ObjectPath &path)
     return t;
 }
 
+Result<ViewDef> SqliteCatalog::view(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::View)
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    const QString db = ident(database);
+    const QString name = path.last().name;
+    auto rows = query(
+        m_conn,
+        QStringLiteral("SELECT sql FROM %1.sqlite_schema WHERE type = 'view' AND name = ?").arg(db),
+        {Value::text(name)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const QString create = text(rows->first().at(0));
+    const std::optional<CreateViewInfo> parsed = parseCreateView(create);
+    if (!parsed) {
+        DbError e;
+        e.message = QStringLiteral("The definition of view %1 could not be read.").arg(name);
+        return fail(e);
+    }
+    ViewDef v;
+    v.schema = database;
+    v.name = name;
+    v.columnNames = parsed->columnNames;
+    v.query = parsed->query;
+    auto triggers = query(m_conn,
+                          QStringLiteral("SELECT sql FROM %1.sqlite_schema WHERE type = 'trigger' "
+                                         "AND tbl_name = ? AND sql IS NOT NULL ORDER BY name")
+                              .arg(db),
+                          {Value::text(name)});
+    if (!triggers)
+        return fail(triggers.error());
+    for (const catalog::Row &row : *triggers)
+        v.triggers << text(row.at(0));
+    Result<TableDef> columns = table(path);
+    if (!columns)
+        return fail(columns.error());
+    v.columns = columns->columns;
+    return v;
+}
+
 Result<QString> SqliteCatalog::ddl(const ObjectPath &path)
 {
     if (path.isRoot())

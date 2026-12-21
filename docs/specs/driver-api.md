@@ -433,6 +433,13 @@ public:
 > in one catalog query per engine, a `children()` / `table()` walk by default.
 > `IDialect::findTextCondition(column, kind, text, TextMatch, matchCase)` renders one column's
 > match as SQL with literals.
+>
+> **`coreApiVersion` 20 (M3, decision 254):** object editors, views first
+> (specs/database-objects.md). `ICatalog::view(path)` → `ViewDef` (query, column list, comment,
+> check option, PostgreSQL security barrier / invoker, MySQL algorithm / definer / SQL security,
+> columns, SQLite's INSTEAD OF triggers). `IDialect::objectEditFeatures()`, `viewChanges(ViewChange)`
+> → `DdlPlan` (`checkViewChange()` shared) and `dropObject(path, cascade)`; `SqlDialect` leaves view
+> editing unsupported and drops views, materialized views and tables generically.
 
 ---
 

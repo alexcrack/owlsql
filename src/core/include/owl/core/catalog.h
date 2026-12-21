@@ -198,6 +198,32 @@ struct TableDef
     bool operator==(const TableDef &) const = default;
 };
 
+// A view or materialized view as its object editor shows it (specs/database-objects.md §3.1).
+// Fields an engine doesn't have stay empty.
+struct ViewDef
+{
+    QString schema; // PostgreSQL schema / MySQL database / SQLite database ("main")
+    QString name;
+    QString kind = QString(kind::View); // kind::View, kind::MaterializedView
+    QString query; // the SELECT as the server keeps it, without a trailing ';'
+    // A column list written after the name (SQLite keeps it apart from the query; PostgreSQL and
+    // MySQL fold it into the query's aliases).
+    QStringList columnNames;
+    QString comment; // PostgreSQL
+    QString checkOption; // "" (none), "LOCAL", "CASCADED"
+    bool securityBarrier = false; // PostgreSQL
+    bool securityInvoker = false; // PostgreSQL 15+
+    QString algorithm; // MySQL: "UNDEFINED", "MERGE", "TEMPTABLE"
+    QString definer; // MySQL: "user@host" as the server reports it
+    QString sqlSecurity; // MySQL: "DEFINER", "INVOKER"
+    QList<ColumnDef> columns; // what the view returns, read-only
+    // SQLite: the CREATE TRIGGER texts of the view's INSTEAD OF triggers, which go with it when it
+    // is dropped and so are created again with it.
+    QStringList triggers;
+
+    bool operator==(const ViewDef &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -299,7 +325,8 @@ public:
     // all attached. Engines answer in one catalog query where they can; by default children()
     // and table() for each object.
     virtual Result<QList<SearchTable>> searchableColumns(const ObjectPath &container);
-    // View and routine APIs join with the editors (M4).
+    // A view or materialized view for its object editor (decision 254). Unsupported by default.
+    virtual Result<ViewDef> view(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

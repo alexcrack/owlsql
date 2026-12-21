@@ -18,6 +18,11 @@ public:
     // keys off. No comments: SQLite has none.
     TableEditFeatures tableEditFeatures() const override;
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    // Views (decision 254): no OR REPLACE and no ALTER VIEW, so every change drops the view and
+    // creates it again in one transaction, then its INSTEAD OF triggers (dropped with it) — when
+    // the view is renamed they name the old one, so they are lost, a destructive step.
+    ObjectEditFeatures objectEditFeatures() const override;
+    Result<DdlPlan> viewChanges(const ViewChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // LIKE ignores case (ASCII letters only); matching case uses instr() / substr() instead,

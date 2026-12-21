@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "owl/core/catalog.h"
+#include "owl/core/dialect.h"
+
+#include <QObject>
+#include <QQmlEngine>
+#include <QQmlParserStatus>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <optional>
+
+namespace owl::app {
+
+class Session;
+class SessionManager;
+
+// One object of a database in its object editor tab (specs/database-objects.md §2, decision
+// 254): the object as read from the catalog and as edited, the statements the dialect makes of
+// the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
+// statements once something is, or what was typed into it by hand (which then takes over until
+// backToForm()). Views for now; the other kinds join with their slices.
+//   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
+// A path whose last part has no name is an object to create in the schema / database before it.
+class ObjectEditor
+    : public QObject
+    , public QQmlParserStatus
+{
+    Q_OBJECT
+    Q_INTERFACES(QQmlParserStatus)
+    QML_ELEMENT
+    Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY targetChanged FINAL)
+    Q_PROPERTY(QVariantList path READ path WRITE setPath NOTIFY targetChanged FINAL)
+    Q_PROPERTY(QString kind READ kind NOTIFY targetChanged FINAL) // "view", …
+    Q_PROPERTY(bool creating READ isCreating NOTIFY targetChanged FINAL)
+    Q_PROPERTY(QString driverId READ driverId NOTIFY targetChanged FINAL)
+    Q_PROPERTY(bool loading READ isLoading NOTIFY stateChanged FINAL)
+    Q_PROPERTY(QString error READ error NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool connected READ isConnected NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool loaded READ isLoaded NOTIFY definitionChanged FINAL)
+    // What the engine edits (ObjectEditFeatures by field name: views, viewComments,
+    // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
+    // dropCascade).
+    Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
+    // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
+    // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity }.
+    Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
+    // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
+    Q_PROPERTY(QStringList changed READ changed NOTIFY editsChanged FINAL)
+    // Drop the view and create it again rather than replace it (ViewChange::recreate).
+    Q_PROPERTY(bool recreate READ recreate WRITE setRecreate NOTIFY editsChanged FINAL)
+    // What the view returns, read-only: [{ name, type, nullable }].
+    Q_PROPERTY(QVariantList columns READ columns NOTIFY definitionChanged FINAL)
+    // Why the object can't be edited ("" when it can).
+    Q_PROPERTY(QString lockReason READ lockReason NOTIFY editsChanged FINAL)
+    Q_PROPERTY(int changeCount READ changeCount NOTIFY editsChanged FINAL)
+    // The statements Apply runs, or why there are none (an invalid edit).
+    Q_PROPERTY(QStringList statements READ statements NOTIFY editsChanged FINAL)
+    Q_PROPERTY(QString previewError READ previewError NOTIFY editsChanged FINAL)
+    // What the destructive steps lose; empty when none.
+    Q_PROPERTY(QStringList destructive READ destructive NOTIFY editsChanged FINAL)
+    Q_PROPERTY(bool transactional READ isTransactional NOTIFY editsChanged FINAL)
+    // The DDL tab: the CREATE text, the staged statements, or the hand-typed script.
+    Q_PROPERTY(QString ddl READ ddl NOTIFY editsChanged FINAL)
+    Q_PROPERTY(QString ddlError READ ddlError NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(bool handEdited READ isHandEdited NOTIFY editsChanged FINAL)
+    Q_PROPERTY(bool applying READ isApplying NOTIFY applyStateChanged FINAL)
+    Q_PROPERTY(QString applyError READ applyError NOTIFY applyStateChanged FINAL)
+    // The statement that failed, with applyError.
+    Q_PROPERTY(QString failedStatement READ failedStatement NOTIFY applyStateChanged FINAL)
+
+public:
+    explicit ObjectEditor(QObject *parent = nullptr);
+    // For tests: a manager other than the application's.
+    ObjectEditor(SessionManager *sessions, QObject *parent = nullptr);
+    ~ObjectEditor() override;
+
+    QString sessionId() const { return m_sessionId; }
+    void setSessionId(const QString &id);
+    QVariantList path() const { return m_path.toVariant(); }
+    void setPath(const QVariantList &path);
+    QString kind() const;
+    bool isCreating() const;
+    QString driverId() const;
+    bool isLoading() const { return m_loading; }
+    QString error() const { return m_error; }
+    bool isConnected() const;
+    bool isLoaded() const { return m_before.has_value(); }
+    QVariantMap features() const;
+    QVariantMap original() const;
+    QVariantMap values() const;
+    QStringList changed() const;
+    bool recreate() const { return m_recreate; }
+    void setRecreate(bool recreate);
+    QVariantList columns() const;
+    QString lockReason() const;
+    int changeCount() const;
+    QStringList statements() const;
+    QString previewError() const;
+    QStringList destructive() const;
+    bool isTransactional() const;
+    QString ddl() const;
+    QString ddlError() const { return m_ddlError; }
+    bool isHandEdited() const { return m_handEdited; }
+    bool isApplying() const { return m_applying; }
+    QString applyError() const { return m_applyError; }
+    QString failedStatement() const { return m_failedStatement; }
+    // The staged view edit as the dialect takes it.
+    ViewChange viewChange() const;
+
+    // Reads the object again; staged edits and hand edits are dropped.
+    Q_INVOKABLE void reload();
+    // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
+    // object is locked, or the DDL is edited by hand.
+    Q_INVOKABLE bool set(const QString &field, const QVariant &value);
+    // The DDL tab's text as typed: different from what it shows, it takes over (handEdited).
+    Q_INVOKABLE void setDdl(const QString &text);
+    // Drops the hand edits: the DDL tab follows the form again.
+    Q_INVOKABLE void backToForm();
+    Q_INVOKABLE void discard();
+    // Runs the statements (or the hand-typed script) on the database's connection; applied()
+    // or applyError after.
+    Q_INVOKABLE void apply();
+
+    void classBegin() override { }
+    void componentComplete() override;
+
+signals:
+    void targetChanged();
+    void stateChanged();
+    void definitionChanged();
+    void editsChanged();
+    void applyStateChanged();
+    // Apply succeeded; `path` is the object's path now (it changes with a rename or a create).
+    void applied(const QVariantList &path);
+
+private:
+    Session *session() const;
+    const IDialect *dialect() const;
+    void start();
+    void watch();
+    void sessionStateChanged(const QString &sessionId);
+    void setLoading(bool loading);
+    void setError(const QString &message);
+    void loaded(quint64 token, const Result<ViewDef> &view, const Result<QString> &ddl);
+    void editsUpdated();
+    void applyFinished(const QString &error, const QString &failedSql, const ObjectPath &newPath);
+
+    SessionManager *m_sessions = nullptr;
+    QString m_sessionId;
+    ObjectPath m_path;
+    bool m_complete = false;
+    bool m_loading = false;
+    quint64 m_token = 0; // the load whose answer counts
+    QString m_error;
+    std::optional<ViewDef> m_before;
+    ViewDef m_after;
+    bool m_recreate = false;
+    QString m_createText; // ICatalog::ddl()
+    QString m_ddlError;
+    bool m_handEdited = false;
+    QString m_handText;
+    std::optional<Result<DdlPlan>> m_plan; // rebuilt with every edit
+    bool m_applying = false;
+    QString m_applyError;
+    QString m_failedStatement;
+    QMetaObject::Connection m_invalidated;
+};
+
+} // namespace owl::app

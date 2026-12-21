@@ -498,6 +498,105 @@ private slots:
         change.after.foreignKeys[0].refColumns.clear();
         QVERIFY(!m_dialect.tableChanges(change));
     }
+
+    // Views (decision 254): CREATE with options and a check option, then a rename, CREATE OR
+    // REPLACE for the query and options, COMMENT ON VIEW, in one transaction; recreate drops
+    // first, a destructive step.
+    void viewChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().views);
+        QVERIFY(m_dialect.objectEditFeatures().replaceView);
+        owl::ViewDef view;
+        view.schema = u"shop"_s;
+        view.name = u"recent"_s;
+        view.query = u" SELECT id FROM orders;"_s;
+        view.securityBarrier = true;
+        view.checkOption = u"LOCAL"_s;
+        view.comment = u"Last month's"_s;
+
+        owl::ViewChange change;
+        change.before.schema = u"shop"_s;
+        change.after = view;
+        owl::Result<owl::DdlPlan> plan = m_dialect.viewChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE VIEW \"shop\".\"recent\" WITH (security_barrier = true) AS\n"
+                              "SELECT id FROM orders\nWITH LOCAL CHECK OPTION"_s,
+                              u"COMMENT ON VIEW \"shop\".\"recent\" IS 'Last month''s'"_s}));
+
+        change.before = view;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.isEmpty());
+
+        change.after.name = u"latest"_s;
+        change.after.query = u"SELECT id, total FROM orders"_s;
+        change.after.checkOption.clear();
+        change.after.securityInvoker = true;
+        change.after.comment.clear();
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"ALTER VIEW \"shop\".\"recent\" RENAME TO \"latest\""_s,
+                              u"CREATE OR REPLACE VIEW \"shop\".\"latest\" WITH (security_barrier "
+                              "= true, security_invoker = true) AS\nSELECT id, total FROM orders"_s,
+                              u"COMMENT ON VIEW \"shop\".\"latest\" IS NULL"_s}));
+        QVERIFY(!plan->steps.at(1).destructive);
+
+        change.after = view;
+        change.recreate = true;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan).size(), 3);
+        QCOMPARE(sql(plan).at(0), u"DROP VIEW \"shop\".\"recent\""_s);
+        QVERIFY(plan->steps.at(0).destructive);
+        QVERIFY(sql(plan).at(1).startsWith(u"CREATE VIEW "_s));
+
+        // Invalid: no name, no query, another schema, an unknown check option; materialized
+        // views aren't edited yet.
+        change.recreate = false;
+        change.after = view;
+        change.after.name = u" "_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.query = u"  "_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.schema = u"public"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.checkOption = u"SOMETIMES"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.before.kind = change.after.kind = owl::kind::MaterializedView;
+        change.after.comment = u"x"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+    }
+
+    void dropObject()
+    {
+        const owl::ObjectPath schema
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Schema, .name = u"shop"_s, .oid = {}});
+        const owl::ObjectPath view
+            = schema.child({.kind = owl::kind::Group, .name = owl::group::Views, .oid = {}})
+                  .child({.kind = owl::kind::View, .name = u"recent"_s, .oid = {}});
+        owl::Result<owl::DdlPlan> plan = m_dialect.dropObject(view, false);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan), QStringList{u"DROP VIEW \"shop\".\"recent\""_s});
+        QVERIFY(plan->steps.first().destructive);
+        plan = m_dialect.dropObject(view, true);
+        QCOMPARE(sql(plan), QStringList{u"DROP VIEW \"shop\".\"recent\" CASCADE"_s});
+        const owl::ObjectPath matview
+            = schema
+                  .child(
+                      {.kind = owl::kind::Group, .name = owl::group::MaterializedViews, .oid = {}})
+                  .child({.kind = owl::kind::MaterializedView, .name = u"totals"_s, .oid = {}});
+        QCOMPARE(sql(m_dialect.dropObject(matview, false)),
+                 QStringList{u"DROP MATERIALIZED VIEW \"shop\".\"totals\""_s});
+        QVERIFY(!m_dialect.dropObject(schema, false));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

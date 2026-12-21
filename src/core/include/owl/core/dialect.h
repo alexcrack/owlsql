@@ -175,6 +175,39 @@ struct TableEditFeatures
     bool comments = false; // table and column comments
 };
 
+// A view edit (decision 254): the view as loaded and as edited. A `before` without a name is a
+// view to create. `recreate`: drop the view and create it again, for a query whose columns
+// change in a way CREATE OR REPLACE refuses; destructive, as what was granted on it goes too.
+struct ViewChange
+{
+    ViewDef before;
+    ViewDef after;
+    bool recreate = false;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks what every engine needs of a view edit: a name and a query, a known check option, the
+// same kind and schema as before (moving a view is not an edit), unique column names.
+Result<void> checkViewChange(const ViewChange &change);
+
+// Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
+// with each kind's slice.
+struct ObjectEditFeatures
+{
+    bool dropCascade = false; // DROP … CASCADE takes the dependents along
+    bool views = false; // views are created, changed, renamed and dropped
+    bool viewComments = false;
+    bool checkOption = false; // WITH LOCAL / CASCADED CHECK OPTION
+    bool securityBarrier = false; // PostgreSQL
+    bool securityInvoker = false; // PostgreSQL 15+
+    bool algorithm = false; // MySQL
+    bool definer = false; // MySQL: DEFINER and SQL SECURITY
+    // CREATE OR REPLACE changes a view in place, keeping what was granted on it and what
+    // depends on it; otherwise every change drops and creates it.
+    bool replaceView = false;
+};
+
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
 // (the editor uses it for splitting and completion). docs/specs/driver-api.md §5.
 class IDialect
@@ -208,6 +241,12 @@ public:
     // reorder the engine can't do…).
     virtual TableEditFeatures tableEditFeatures() const = 0;
     virtual Result<DdlPlan> tableChanges(const TableChange &change) const = 0;
+    // Object editing (decision 254): what can be edited, the statements for a view edit (a
+    // rename is an edit of the name), and for dropping the object at `path` — one destructive
+    // step; `cascade` only where objectEditFeatures().dropCascade.
+    virtual ObjectEditFeatures objectEditFeatures() const = 0;
+    virtual Result<DdlPlan> viewChanges(const ViewChange &change) const = 0;
+    virtual Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -247,6 +286,10 @@ public:
     QList<SqlToken> tokenize(QStringView sql) const override;
     TableEditFeatures tableEditFeatures() const override { return {}; }
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    ObjectEditFeatures objectEditFeatures() const override { return {}; }
+    Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
+    // DROP VIEW / MATERIALIZED VIEW / TABLE with the qualified name (and CASCADE).
+    Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

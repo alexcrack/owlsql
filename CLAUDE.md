@@ -64,8 +64,9 @@ Layers, each a CMake target (`src/`):
   `Keybindings`, `UiState`); the QML singletons (`Sessions`, `Settings`, `Buffers`, `Snippets`,
   `UiState`, …) resolve to those instances through `create()`. View models: `TableBrowser`
   (object tab grid with staged edits), `QueryRunner`, `ResultModel`, `ObjectTree`,
-  `TableStructure` (structure editor → DDL), `PaletteModel`. Importers of other tools'
-  connection files are in `app/importers/` (one `ConnectionImporter` each).
+  `TableStructure` (structure editor → DDL), `ObjectEditor` (views and other objects → DDL),
+  `PaletteModel`. Importers of other tools' connection files are in `app/importers/` (one
+  `ConnectionImporter` each).
 - **`theme/` (`OwlSql.Theme`).** `Theme` singleton with tokens from
   `resources/themes/owl-{light,dark}.json`, the icon provider (Tabler icons), `OwlIcon`.
 - **`style/` (`OwlSql.Style`).** A custom Qt Quick Controls style built on QtQuick.Templates

@@ -615,6 +615,60 @@ Result<QString> PgCatalog::relationOid(const ObjectPath &path)
     return fail(e);
 }
 
+Result<ViewDef> PgCatalog::view(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot()
+        || (path.last().kind != kind::View && path.last().kind != kind::MaterializedView))
+        return fail(badPath(path));
+    Result<QString> oid = relationOid(path);
+    if (!oid)
+        return fail(oid.error());
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT c.relname, n.nspname, c.relkind, "
+                                     "pg_get_viewdef(c.oid, true), "
+                                     "obj_description(c.oid, 'pg_class'), "
+                                     "array_to_string(c.reloptions, chr(1)) "
+                                     "FROM pg_catalog.pg_class c "
+                                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                     "WHERE c.oid = $1::oid AND c.relkind IN ('v', 'm')"),
+                      {Value::text(*oid)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    ViewDef v;
+    v.name = text(r.at(0));
+    v.schema = text(r.at(1));
+    v.kind = text(r.at(2)) == u"m" ? QString(kind::MaterializedView) : QString(kind::View);
+    v.query = text(r.at(3)).trimmed();
+    if (v.query.endsWith(u';'))
+        v.query.chop(1);
+    v.comment = text(r.at(4));
+    // name=value pairs as written ("security_barrier" alone, "=on", "=true"…).
+    for (const QString &option : text(r.at(5)).split(QChar(1), Qt::SkipEmptyParts)) {
+        const qsizetype eq = option.indexOf(u'=');
+        const QString name = option.left(eq).trimmed().toLower();
+        const QString value = eq < 0 ? QStringLiteral("true") : option.mid(eq + 1).trimmed();
+        static const QStringList truthy{QStringLiteral("true"), QStringLiteral("on"),
+                                        QStringLiteral("1"), QStringLiteral("yes")};
+        const bool on = truthy.contains(value.toLower());
+        if (name == u"security_barrier")
+            v.securityBarrier = on;
+        else if (name == u"security_invoker")
+            v.securityInvoker = on;
+        else if (name == u"check_option")
+            v.checkOption = value.toUpper();
+    }
+    Result<TableDef> columns = table(path);
+    if (!columns)
+        return fail(columns.error());
+    v.columns = columns->columns;
+    return v;
+}
+
 Result<TableDef> PgCatalog::table(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)

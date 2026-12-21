@@ -2,6 +2,7 @@
 #include "tablestructure.h"
 
 #include "appcontext.h"
+#include "ddlrun.h"
 #include "owl/core/catalogcache.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/driver.h"
@@ -1292,112 +1293,24 @@ void TableStructure::discard()
 void TableStructure::apply()
 {
     Session *s = session();
-    ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
     const std::optional<TableDef> &def = m_def;
     const std::optional<Result<DdlPlan>> &planned = m_plan;
-    if (m_applying || !worker || !s->driver() || !def || !planned || !planned->has_value()
-        || (*planned)->steps.isEmpty() || !lockReason().isEmpty())
+    if (m_applying || !s || !def || !planned || !planned->has_value() || (*planned)->steps.isEmpty()
+        || !lockReason().isEmpty())
         return;
-    const DdlPlan plan = **planned;
-    const QString begin = s->driver()->dialect().beginTransactionSql();
-    const ExecOptions options = s->defaultExecOptions();
     ObjectPath newPath = m_path;
     if (m_name != def->name && !newPath.isRoot()) {
         newPath.parts.last().name = m_name;
         newPath.parts.last().oid.clear(); // a new table's tab key (decision 216)
     }
+    const bool started = runDdlPlan(
+        s, m_path.find(kind::Database), **planned, this,
+        [this, newPath](const QString &error, const QString &) { applyFinished(error, newPath); });
+    if (!started)
+        return;
     m_applying = true;
     m_applyError.clear();
     emit applyStateChanged();
-
-    QPointer<TableStructure> self(this);
-    worker->runTask([self, worker, plan, begin, options, newPath](IConnection *c) {
-        QString error;
-        // Runs `sql`; `firstValue` gets the first row's first value, `hasRows` whether there was
-        // one.
-        const auto exec = [&](const QString &sql, StatementOrigin origin,
-                              QString *firstValue = nullptr, bool *hasRows = nullptr) -> bool {
-            Result<std::unique_ptr<IResultCursor>> r
-                = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
-            if (!r) {
-                error = r.error().message;
-                return false;
-            }
-            if (firstValue || hasRows) {
-                Result<RowBatch> batch = (*r)->fetch(1);
-                if (!batch) {
-                    error = batch.error().message;
-                    (*r)->close();
-                    return false;
-                }
-                const bool any = batch->rowCount() > 0 && batch->columnCount > 0;
-                if (hasRows)
-                    *hasRows = any;
-                if (firstValue && any) {
-                    const Value &v = batch->at(0, 0);
-                    *firstValue
-                        = v.kind() == ValueKind::Int ? QString::number(v.toInt()) : v.toText();
-                }
-            }
-            (*r)->close();
-            return true;
-        };
-        if (!c) {
-            error = tr("Not connected");
-        } else if (c->txState() != TxState::Idle) {
-            error = tr("A transaction is open on this database's connection (the data tab): "
-                       "commit or roll it back first.");
-        } else {
-            QStringList restores;
-            bool ok = true;
-            for (const DdlSetting &setting : plan.settings) {
-                QString value;
-                ok = exec(setting.read, StatementOrigin::Internal, &value);
-                if (ok && value.isEmpty()) {
-                    error = tr("“%1” returned nothing.").arg(setting.read);
-                    ok = false;
-                }
-                if (!ok || !exec(setting.set, StatementOrigin::User)) {
-                    ok = false;
-                    break;
-                }
-                restores.prepend(setting.restore.arg(value));
-            }
-            if (ok && (!plan.transactional || exec(begin, StatementOrigin::Internal))) {
-                for (const DdlStep &step : plan.steps) {
-                    bool rows = false;
-                    ok = exec(step.sql, StatementOrigin::User, nullptr,
-                              step.failIfRows ? &rows : nullptr);
-                    if (ok && rows) {
-                        error = step.note;
-                        ok = false;
-                    }
-                    if (!ok)
-                        break;
-                }
-                if (plan.transactional) {
-                    if (ok) {
-                        ok = exec(u"COMMIT"_s, StatementOrigin::Internal);
-                    } else {
-                        const QString failed = error;
-                        exec(u"ROLLBACK"_s, StatementOrigin::Internal);
-                        error = failed;
-                    }
-                }
-            }
-            const QString failed = error;
-            for (const QString &restore : restores)
-                exec(restore, StatementOrigin::Internal);
-            error = failed;
-        }
-        QMetaObject::invokeMethod(
-            worker,
-            [self, error, newPath] {
-                if (self)
-                    self->applyFinished(error, newPath);
-            },
-            Qt::QueuedConnection);
-    });
 }
 
 void TableStructure::applyFinished(const QString &error, const ObjectPath &newPath)

@@ -19,6 +19,11 @@ public:
     // Drops, renames, column changes, adds, comments and the table's rename, in one
     // transaction (DDL is transactional). New columns go last: existing ones can't move.
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    // Views (decision 254): a rename, CREATE OR REPLACE VIEW for the query and options, COMMENT
+    // ON VIEW, in one transaction; `recreate` drops and creates the view instead (a query whose
+    // columns change). Materialized views: drop only, for now.
+    ObjectEditFeatures objectEditFeatures() const override;
+    Result<DdlPlan> viewChanges(const ViewChange &change) const override;
     // Unquoted names fold to lower case: upper case letters need quotes too.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

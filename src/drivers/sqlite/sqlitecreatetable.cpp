@@ -232,4 +232,63 @@ std::optional<CreateTableInfo> parseCreateTable(const QString &sql)
     return out;
 }
 
+std::optional<CreateViewInfo> parseCreateView(const QString &sql)
+{
+    const std::optional<QList<Token>> lexed = tokenize(sql);
+    if (!lexed)
+        return std::nullopt;
+    const QList<Token> &tokens = *lexed;
+    // CREATE [TEMP | TEMPORARY] VIEW [IF NOT EXISTS] [schema .] name [(columns)] AS query
+    qsizetype i = 0;
+    const auto word = [&](QLatin1StringView w) {
+        if (i < tokens.size() && isWord(tokens.at(i), w)) {
+            ++i;
+            return true;
+        }
+        return false;
+    };
+    if (!word(QLatin1StringView("CREATE")))
+        return std::nullopt;
+    if (!word(QLatin1StringView("TEMP")))
+        word(QLatin1StringView("TEMPORARY"));
+    if (!word(QLatin1StringView("VIEW")))
+        return std::nullopt;
+    if (word(QLatin1StringView("IF"))
+        && !(word(QLatin1StringView("NOT")) && word(QLatin1StringView("EXISTS"))))
+        return std::nullopt;
+    const auto isName = [&](qsizetype at) {
+        return at < tokens.size()
+            && (tokens.at(at).kind == Token::Kind::Word || tokens.at(at).kind == Token::Kind::Quoted
+                || tokens.at(at).kind == Token::Kind::String);
+    };
+    if (!isName(i))
+        return std::nullopt;
+    ++i;
+    if (i < tokens.size() && isPunct(tokens.at(i), u'.')) {
+        if (!isName(i + 1))
+            return std::nullopt;
+        i += 2;
+    }
+    CreateViewInfo out;
+    if (i < tokens.size() && isPunct(tokens.at(i), u'(')) {
+        const qsizetype close = closingParen(tokens, i);
+        if (close < 0)
+            return std::nullopt;
+        for (qsizetype j = i + 1; j < close; ++j) {
+            if (isPunct(tokens.at(j), u','))
+                continue;
+            if (!isName(j))
+                return std::nullopt;
+            out.columnNames << tokens.at(j).text;
+        }
+        i = close + 1;
+    }
+    if (!word(QLatin1StringView("AS")) || i >= tokens.size())
+        return std::nullopt;
+    out.query = sql.mid(tokens.at(i).start).trimmed();
+    while (out.query.endsWith(u';'))
+        out.query = out.query.chopped(1).trimmed();
+    return out;
+}
+
 } // namespace owl::sqlite

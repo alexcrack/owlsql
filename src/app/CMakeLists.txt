@@ -22,12 +22,14 @@ qt_add_qml_module(owlsql_app
         importers/heidisqlimporter.h importers/heidisqlimporter.cpp
         importers/pgadminimporter.h importers/pgadminimporter.cpp
         importers/workbenchimporter.h importers/workbenchimporter.cpp
+        objecteditor.h objecteditor.cpp
         objectsearch.h objectsearch.cpp
         palettemodel.h palettemodel.cpp
         editorcontroller.h editorcontroller.cpp
         sqlcompleter.h sqlcompleter.cpp
         completionsource.h completionsource.cpp
         databasesearch.h databasesearch.cpp
+        ddlrun.h ddlrun.cpp
         export/exportwriter.h export/exportwriter.cpp
         export/dataexport.h export/dataexport.cpp
         import/csvreader.h import/csvreader.cpp

@@ -4,6 +4,7 @@
 // ResultModel's headers, copy text and selection stats; filtering, sorting, quick-filter
 // conditions, Copy as… formats and column order / visibility (M1.11b).
 #include "appdatabase.h"
+#include "objecteditor.h"
 #include "owl/core/driverregistry.h"
 #include "resultmodel.h"
 #include "secretstore.h"
@@ -588,6 +589,101 @@ private slots:
         QCOMPARE(targetRows(u"SELECT name FROM sqlite_schema WHERE tbl_name = 'fresh' "
                             u"AND type = 'index'"_s),
                  QStringList{u"fresh_idx1"_s});
+    }
+
+    // A view in its object editor (decision 254): read with its CREATE text; an edit makes the
+    // statements, which the DDL tab shows; typing into the DDL takes over until back to the form;
+    // apply runs it and reads the view again; a new view is created and the editor follows it.
+    void objectEditor()
+    {
+        ObjectEditor editor(m_manager.get());
+        editor.setSessionId(m_sessionId);
+        editor.setPath(pathTo(u"view"_s, u"cheap"_s));
+        editor.componentComplete();
+        QTRY_VERIFY(editor.isLoaded());
+        QCOMPARE(editor.error(), QString());
+        QCOMPARE(editor.kind(), u"view"_s);
+        QVERIFY(!editor.isCreating());
+        QCOMPARE(editor.lockReason(), QString());
+        QCOMPARE(editor.original().value(u"query"_s).toString(),
+                 u"SELECT name, price FROM item WHERE price < 6"_s);
+        QCOMPARE(editor.columns().size(), 2);
+        QVERIFY(editor.ddl().startsWith(u"CREATE VIEW cheap"_s));
+        QCOMPARE(editor.changeCount(), 0);
+        QVERIFY(editor.statements().isEmpty());
+        QVERIFY(!editor.features().value(u"viewComments"_s).toBool());
+        QVERIFY(!editor.set(u"comment"_s, u"no comments in SQLite"_s));
+
+        QVERIFY(editor.set(u"query"_s, u"SELECT name, price FROM item WHERE price < 7"_s));
+        QCOMPARE(editor.changed(), QStringList{u"query"_s});
+        QCOMPARE(editor.statements().size(), 2); // drop and create
+        QVERIFY(editor.ddl().startsWith(u"DROP VIEW \"main\".\"cheap\";\n\nCREATE VIEW"_s));
+        QVERIFY(editor.isTransactional());
+
+        // Typed into the DDL: it takes over; back to the form brings the statements again.
+        const QString typed = u"DROP VIEW cheap; CREATE VIEW cheap AS SELECT name, price FROM "
+                              "item WHERE price < 8;"_s;
+        editor.setDdl(typed);
+        QVERIFY(editor.isHandEdited());
+        QCOMPARE(editor.ddl(), typed);
+        QCOMPARE(editor.statements().size(), 2);
+        QCOMPARE(editor.statements().last(),
+                 u"CREATE VIEW cheap AS SELECT name, price FROM item WHERE price < 8"_s);
+        QVERIFY(!editor.set(u"name"_s, u"x"_s)); // the form waits for back to the form
+        editor.backToForm();
+        QVERIFY(!editor.isHandEdited());
+        QCOMPARE(editor.changed(), QStringList{u"query"_s});
+
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_VERIFY(!editor.isApplying());
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QCOMPARE(applied.count(), 1);
+        QTRY_VERIFY(editor.ddl().contains(u"price < 7"_s));
+        QCOMPARE(editor.changeCount(), 0);
+
+        // A hand-typed script that fails names its statement and keeps the edit.
+        editor.setDdl(u"DROP VIEW cheap; CREATE VIEW cheap AS SELEC 1"_s);
+        editor.apply();
+        QTRY_VERIFY(!editor.isApplying());
+        QVERIFY(!editor.applyError().isEmpty());
+        QVERIFY(editor.failedStatement().startsWith(u"CREATE VIEW cheap"_s));
+        QVERIFY(editor.isHandEdited());
+        QCOMPARE(targetRows(u"SELECT name FROM sqlite_schema WHERE name = 'cheap'"_s),
+                 QStringList{u"cheap"_s}); // rolled back
+        editor.discard();
+        QVERIFY(!editor.isHandEdited());
+
+        // A new view.
+        ObjectEditor created(m_manager.get());
+        created.setSessionId(m_sessionId);
+        created.setPath(pathTo(u"view"_s, QString()));
+        created.componentComplete();
+        QVERIFY(created.isCreating());
+        QVERIFY(created.isLoaded());
+        QCOMPARE(created.values().value(u"schema"_s).toString(), u"main"_s);
+        QVERIFY(created.set(u"query"_s, u"SELECT 1 AS one"_s));
+        QVERIFY(created.previewError().contains(u"name"_s));
+        QVERIFY(created.set(u"name"_s, u"fresh_view"_s));
+        QCOMPARE(created.statements(),
+                 QStringList{u"CREATE VIEW \"main\".\"fresh_view\" AS\nSELECT 1 AS one"_s});
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_VERIFY(!created.isApplying());
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QCOMPARE(createdSpy.count(), 1);
+        QVERIFY(!created.isCreating());
+        QTRY_VERIFY(created.ddl().startsWith(u"CREATE VIEW"_s));
+        QCOMPARE(created.columns().size(), 1);
+        execInTarget({u"DROP VIEW fresh_view"_s});
+
+        // Not a view: says so.
+        ObjectEditor table(m_manager.get());
+        table.setSessionId(m_sessionId);
+        table.setPath(pathTo(u"table"_s, u"item"_s));
+        table.componentComplete();
+        QVERIFY(!table.error().isEmpty());
+        QVERIFY(!table.isLoaded());
     }
 
     void errorsAndDisconnecting()

@@ -121,6 +121,19 @@ class TestPgCatalog : public QObject
             exec(u"COMMIT"_s);
     }
 
+    // Runs a plan as the object editor does (decision 254).
+    void runPlan(const Result<DdlPlan> &plan)
+    {
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->steps.isEmpty());
+        if (plan->transactional)
+            exec(m_driver.dialect().beginTransactionSql());
+        for (const DdlStep &step : plan->steps)
+            exec(step.sql);
+        if (plan->transactional)
+            exec(u"COMMIT"_s);
+    }
+
     static QStringList columnNames(const TableDef &table)
     {
         QStringList out;
@@ -498,6 +511,74 @@ private slots:
                     .table(nodePath(group::Tables, u"events"_s))
                     ->options.value(u"partitioned"_s)
                     .toBool());
+    }
+
+    // Views for their editor (decision 254): read with options and comment; created, renamed,
+    // replaced, recreated and dropped with the dialect's plans, each read back.
+    void views()
+    {
+        const Result<ViewDef> big = cat().view(nodePath(group::Views, u"big_orders"_s));
+        QVERIFY2(big, qPrintable(big ? QString() : big.error().toString()));
+        QCOMPARE(big->schema, u"owl_cat"_s);
+        QCOMPARE(big->kind, QString(kind::View));
+        QVERIFY(big->query.startsWith(u"SELECT"_s));
+        QVERIFY(!big->query.endsWith(u';'));
+        QCOMPARE(big->columns.size(), 2);
+        QVERIFY(!big->securityBarrier);
+        QVERIFY(big->checkOption.isEmpty());
+        const Result<ViewDef> totals
+            = cat().view(nodePath(group::MaterializedViews, u"order_totals"_s));
+        QVERIFY(totals);
+        QCOMPARE(totals->kind, QString(kind::MaterializedView));
+        QVERIFY(!cat().view(nodePath(group::Tables, u"customer"_s)));
+
+        const IDialect &dialect = m_driver.dialect();
+        ViewDef fresh;
+        fresh.schema = u"owl_cat"_s;
+        fresh.name = u"owl_v"_s;
+        fresh.query = u"SELECT id, email FROM owl_cat.customer"_s;
+        fresh.securityBarrier = true;
+        fresh.checkOption = u"LOCAL"_s;
+        fresh.comment = u"Editor's view"_s;
+        ViewChange change;
+        change.before.schema = u"owl_cat"_s;
+        change.after = fresh;
+        runPlan(dialect.viewChanges(change));
+        Result<ViewDef> read = cat().view(nodePath(group::Views, u"owl_v"_s));
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QVERIFY(read->securityBarrier);
+        QCOMPARE(read->checkOption, u"LOCAL"_s);
+        QCOMPARE(read->comment, u"Editor's view"_s);
+        QCOMPARE(read->columns.size(), 2);
+
+        // Renamed, a column added at the end, options changed: in place.
+        change = ViewChange{.before = *read, .after = *read, .recreate = false};
+        change.after.name = u"owl_v2"_s;
+        change.after.query = u"SELECT id, email, name FROM owl_cat.customer"_s;
+        change.after.securityBarrier = false;
+        change.after.checkOption = u"CASCADED"_s;
+        runPlan(dialect.viewChanges(change));
+        QVERIFY(nodePath(group::Views, u"owl_v"_s).isRoot());
+        read = cat().view(nodePath(group::Views, u"owl_v2"_s));
+        QVERIFY(read);
+        QVERIFY(!read->securityBarrier);
+        QCOMPARE(read->checkOption, u"CASCADED"_s);
+        QCOMPARE(read->columns.size(), 3);
+        QCOMPARE(read->comment, u"Editor's view"_s); // a rename keeps it
+
+        // A column taken out needs the view recreated.
+        change = ViewChange{.before = *read, .after = *read, .recreate = true};
+        change.after.query = u"SELECT id FROM owl_cat.customer"_s;
+        runPlan(dialect.viewChanges(change));
+        read = cat().view(nodePath(group::Views, u"owl_v2"_s));
+        QVERIFY(read);
+        QCOMPARE(read->columns.size(), 1);
+        QCOMPARE(read->comment, u"Editor's view"_s);
+
+        exec(u"CREATE VIEW owl_cat.owl_v3 AS SELECT * FROM owl_cat.owl_v2"_s);
+        runPlan(dialect.dropObject(nodePath(group::Views, u"owl_v2"_s), true));
+        QVERIFY(nodePath(group::Views, u"owl_v2"_s).isRoot());
+        QVERIFY(nodePath(group::Views, u"owl_v3"_s).isRoot()); // went with it
     }
 
     void ddlOfEveryKind()

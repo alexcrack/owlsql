@@ -34,4 +34,14 @@ struct CreateTableInfo
 
 std::optional<CreateTableInfo> parseCreateTable(const QString &sql);
 
+// A view's CREATE VIEW text split into its column list and its query (decision 254): what the
+// view editor edits and creates again. nullopt when the text isn't a CREATE VIEW it can follow.
+struct CreateViewInfo
+{
+    QStringList columnNames;
+    QString query; // from SELECT / WITH / VALUES on, without a trailing ';'
+};
+
+std::optional<CreateViewInfo> parseCreateView(const QString &sql);
+
 } // namespace owl::sqlite

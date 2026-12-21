@@ -461,6 +461,67 @@ private slots:
         change.after.indexes[2].columns = {u"code(10)"_s};
         QVERIFY(sql(m_dialect.tableChanges(change)).value(0).contains(u"(`code`(10))"_s));
     }
+
+    // Views (decision 254): CREATE with algorithm, definer and SQL security; RENAME TABLE, then
+    // CREATE OR REPLACE restating them; nothing transactional; no comments, no CASCADE.
+    void viewChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().views);
+        QVERIFY(!m_dialect.objectEditFeatures().viewComments);
+        QVERIFY(!m_dialect.objectEditFeatures().dropCascade);
+        owl::ViewDef view;
+        view.schema = u"shop"_s;
+        view.name = u"recent"_s;
+        view.query = u"select `id` AS `id` from `shop`.`orders`"_s;
+        view.algorithm = u"UNDEFINED"_s;
+        view.definer = u"app@%"_s;
+        view.sqlSecurity = u"DEFINER"_s;
+
+        owl::ViewChange change;
+        change.before.schema = u"shop"_s;
+        change.after = view;
+        owl::Result<owl::DdlPlan> plan = m_dialect.viewChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(!plan->transactional);
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE ALGORITHM = UNDEFINED DEFINER = `app`@`%` SQL SECURITY "
+                             "DEFINER VIEW `shop`.`recent` AS\nselect `id` AS `id` from "
+                             "`shop`.`orders`"_s});
+
+        change.before = view;
+        change.after.name = u"latest"_s;
+        change.after.checkOption = u"CASCADED"_s;
+        change.after.sqlSecurity = u"INVOKER"_s;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"RENAME TABLE `shop`.`recent` TO `shop`.`latest`"_s,
+                              u"CREATE OR REPLACE ALGORITHM = UNDEFINED DEFINER = `app`@`%` SQL "
+                              "SECURITY INVOKER VIEW `shop`.`latest` AS\nselect `id` AS `id` from "
+                              "`shop`.`orders`\nWITH CASCADED CHECK OPTION"_s}));
+
+        // Only the name: RENAME TABLE alone.
+        change.after = view;
+        change.after.name = u"latest"_s;
+        QCOMPARE(sql(m_dialect.viewChanges(change)),
+                 QStringList{u"RENAME TABLE `shop`.`recent` TO `shop`.`latest`"_s});
+
+        change.after = view;
+        change.after.comment = u"x"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.algorithm = u"FAST"_s;
+        QVERIFY(!m_dialect.viewChanges(change));
+
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"shop"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Views, .oid = {}})
+                  .child({.kind = owl::kind::View, .name = u"recent"_s, .oid = {}});
+        QCOMPARE(sql(m_dialect.dropObject(path, false)),
+                 QStringList{u"DROP VIEW `shop`.`recent`"_s});
+        QVERIFY(!m_dialect.dropObject(path, true));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestMySqlDialect)

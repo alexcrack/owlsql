@@ -2,6 +2,7 @@
 // The SQLite catalog on an in-memory fixture schema: tree levels, TableDef (keys, uniques, foreign
 // keys, indexes incl. partial / expression ones, triggers, generated columns), DDL; the structure
 // editor's plans (decision 215) run against it: native ALTERs and the rebuild.
+#include "sqlitecreatetable.h"
 #include "sqlitedialect.h"
 #include "sqlitedriver.h"
 
@@ -558,6 +559,78 @@ private slots:
         QCOMPARE(tables->at(1).path.last().name, u"v"_s);
         QVERIFY(tables->at(1).columns.isEmpty());
         exec(u"DETACH broken"_s);
+    }
+
+    // A view for its editor (decision 254): the column list and query split out of the CREATE
+    // text, its INSTEAD OF triggers; a changed query recreates both, a rename loses the triggers.
+    void views()
+    {
+        exec(u"CREATE VIEW cheap (who, how_much) AS SELECT customer_id, amount FROM orders "
+             u"WHERE amount < 5"_s);
+        exec(u"CREATE TRIGGER cheap_insert INSTEAD OF INSERT ON cheap BEGIN "
+             u"INSERT INTO orders (customer_id, line, amount) VALUES (new.who, 1, new.how_much); "
+             u"END"_s);
+        const ObjectPath path
+            = mainPath().child(ref(kind::Group, group::Views)).child(ref(kind::View, u"cheap"_s));
+        Result<ViewDef> view = m_conn->catalog().view(path);
+        QVERIFY2(view, qPrintable(view ? QString() : view.error().toString()));
+        QCOMPARE(view->schema, u"main"_s);
+        QCOMPARE(view->columnNames, (QStringList{u"who"_s, u"how_much"_s}));
+        QCOMPARE(view->query, u"SELECT customer_id, amount FROM orders WHERE amount < 5"_s);
+        QCOMPARE(view->triggers.size(), 1);
+        QCOMPARE(view->columns.size(), 2);
+        QCOMPARE(view->columns.first().name, u"who"_s);
+        QVERIFY(!m_conn->catalog().view(tablePath(u"customer"_s)));
+
+        const sqlite::SqliteDialect dialect;
+        ViewChange change{.before = *view, .after = *view, .recreate = false};
+        change.after.query = u"SELECT customer_id, amount FROM orders WHERE amount < 10"_s;
+        QCOMPARE(run(*dialect.viewChanges(change)), QString());
+        view = m_conn->catalog().view(path);
+        QVERIFY(view);
+        QVERIFY(view->query.endsWith(u"< 10"_s));
+        QCOMPARE(view->triggers.size(), 1); // created again
+
+        change = ViewChange{.before = *view, .after = *view, .recreate = false};
+        change.after.name = u"cheaper"_s;
+        QCOMPARE(run(*dialect.viewChanges(change)), QString());
+        QVERIFY(!m_conn->catalog().view(path));
+        const ObjectPath renamed = path.parent().child(ref(kind::View, u"cheaper"_s));
+        view = m_conn->catalog().view(renamed);
+        QVERIFY(view);
+        QVERIFY(view->triggers.isEmpty());
+
+        QCOMPARE(run(*dialect.dropObject(renamed, false)), QString());
+        QVERIFY(!m_conn->catalog().view(renamed));
+    }
+
+    void parseCreateView_data()
+    {
+        QTest::addColumn<QString>("sql");
+        QTest::addColumn<QStringList>("columns");
+        QTest::addColumn<QString>("query");
+        QTest::newRow("plain") << u"CREATE VIEW v AS SELECT 1"_s << QStringList() << u"SELECT 1"_s;
+        QTest::newRow("temp, if not exists, schema, quotes")
+            << u"create temp view if not exists \"main\".[my v] (\"a\", `b`) as\n  with x as "
+               "(select 1) select * from x;"_s
+            << QStringList{u"a"_s, u"b"_s} << u"with x as (select 1) select * from x"_s;
+        QTest::newRow("comments") << u"CREATE /* c */ VIEW v -- note\nAS VALUES (1)"_s
+                                  << QStringList() << u"VALUES (1)"_s;
+        QTest::newRow("not a view") << u"CREATE TABLE t (x)"_s << QStringList() << QString();
+        QTest::newRow("no query") << u"CREATE VIEW v AS"_s << QStringList() << QString();
+    }
+
+    void parseCreateView()
+    {
+        QFETCH(QString, sql);
+        QFETCH(QStringList, columns);
+        QFETCH(QString, query);
+        const std::optional<sqlite::CreateViewInfo> info = sqlite::parseCreateView(sql);
+        QCOMPARE(info.has_value(), !query.isEmpty());
+        if (info) {
+            QCOMPARE(info->columnNames, columns);
+            QCOMPARE(info->query, query);
+        }
     }
 };
 

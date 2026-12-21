@@ -25,6 +25,11 @@ public:
     // FIRST / AFTER where a column moves, the table's COMMENT and RENAME TO. CHANGE restates the
     // whole definition (collation, AUTO_INCREMENT, ON UPDATE and comment included).
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
+    // Views (decision 254): RENAME TABLE for the name, CREATE OR REPLACE VIEW (with the
+    // algorithm, definer and SQL security read, so they stay) for the rest; each statement
+    // commits on its own. No comments, no CASCADE.
+    ObjectEditFeatures objectEditFeatures() const override;
+    Result<DdlPlan> viewChanges(const ViewChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)
