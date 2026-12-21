@@ -19,6 +19,10 @@ Rectangle {
     signal structureRequested(string sessionId, var path, string name)
     // New Table… (decision 216): `tables` is the path of the Tables group it goes in.
     signal newTableRequested(string sessionId, var tables)
+    // New View… (database-objects.md §1): an editor on a new `kind` object in `group`.
+    signal newObjectRequested(string sessionId, var group, string kind)
+    // Drop… / Rename… of the object at `path`: `action` is "drop" or "rename".
+    signal objectActionRequested(string sessionId, var path, string action)
     // Import CSV… into a table (specs/export-import.md §1).
     signal importRequested(string sessionId, var path)
     // Import CSV into a new table in `tables` (a Tables group's path).
@@ -356,6 +360,28 @@ Rectangle {
             return tablesPath;
         }
 
+        // Where New View… puts the view: the Views group itself, the one of a schema (or of a
+        // database on engines without schemas), or the one holding a view; empty elsewhere.
+        readonly property var viewsPath: {
+            if (!index || !onObject)
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            const views = {
+                kind: "group",
+                name: "views"
+            };
+            if (last?.kind === "group" && last.name === "views")
+                return path;
+            if (last?.kind === "schema" || (last?.kind === "database" && Sessions.info(sessionId).schemas
+                                            === false))
+                return path.concat([views]);
+            if (last?.kind === "view")
+                return path.slice(0, path.length - 1);
+            return [];
+        }
+        readonly property bool onView: onObject && ["view", "matview"].includes(row?.kind ?? "")
+
         // What Find in Database… / Find in Table… searches from this row, or null.
         readonly property var findTarget: index ? root.findTargetOf(index) : null
 
@@ -377,8 +403,10 @@ Rectangle {
             visible: contextMenu.onObject && ["table", "view", "matview"].includes(contextMenu.row
                                                                                    ?.kind ?? "")
             height: visible ? implicitHeight : 0
-            text: contextMenu.row?.kind === "table" ? qsTr("Edit Structure…") : qsTr(
-                                                          "Show Structure")
+            text: contextMenu.row?.kind === "table" ? qsTr("Edit Structure…") : contextMenu.row
+                                                      ?.kind === "matview" ? qsTr(
+                                                                                 "Edit Materialized View…") :
+                                                                             qsTr("Edit View…")
             onTriggered: {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
                 root.structureRequested(node.sessionId, node.path, node.name);
@@ -391,6 +419,33 @@ Rectangle {
             enabled: contextMenu.isOpen
             text: qsTr("New Table…")
             onTriggered: root.newTableRequested(contextMenu.sessionId, contextMenu.tablesPath)
+        }
+        MenuItem {
+            objectName: "newViewMenuItem"
+            visible: contextMenu.viewsPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New View…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.viewsPath,
+                                                 "view")
+        }
+        MenuItem {
+            objectName: "renameObjectMenuItem"
+            visible: contextMenu.onObject && contextMenu.row?.kind === "view"
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("Rename…")
+            onTriggered: root.objectActionRequested(contextMenu.sessionId, ObjectTree.pathOf(
+                                                        contextMenu.index), "rename")
+        }
+        MenuItem {
+            objectName: "dropObjectMenuItem"
+            visible: contextMenu.onView
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("Drop…")
+            onTriggered: root.objectActionRequested(contextMenu.sessionId, ObjectTree.pathOf(
+                                                        contextMenu.index), "drop")
         }
         MenuItem {
             objectName: "importCsvMenuItem"

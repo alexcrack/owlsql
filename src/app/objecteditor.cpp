@@ -33,17 +33,6 @@ QVariantMap viewMap(const ViewDef &v)
             {u"sqlSecurity"_s, v.sqlSecurity}};
 }
 
-// Schemas and databases whose objects belong to the server.
-bool isSystemSchema(const QString &driverId, const QString &schema)
-{
-    if (driverId == u"postgres")
-        return schema == u"pg_catalog" || schema == u"information_schema";
-    if (driverId == u"mysql")
-        return QStringList{u"mysql"_s, u"sys"_s, u"performance_schema"_s, u"information_schema"_s}
-            .contains(schema.toLower());
-    return false;
-}
-
 QString statementText(const QStringList &statements)
 {
     QString out;
@@ -53,6 +42,16 @@ QString statementText(const QStringList &statements)
 }
 
 } // namespace
+
+bool isSystemSchema(const QString &driverId, const QString &schema)
+{
+    if (driverId == u"postgres")
+        return schema == u"pg_catalog" || schema == u"information_schema";
+    if (driverId == u"mysql")
+        return QStringList{u"mysql"_s, u"sys"_s, u"performance_schema"_s, u"information_schema"_s}
+            .contains(schema.toLower());
+    return false;
+}
 
 ObjectEditor::ObjectEditor(QObject *parent)
     : ObjectEditor(AppContext::current()->sessionManager(), parent)

@@ -18,6 +18,7 @@ Item {
     property alias text: area.text
     property alias cursorPosition: area.cursorPosition
     property alias contentY: flick.contentY
+    property alias readOnly: area.readOnly
     // A scroll to restore once the text is laid out (the tab reopened, decision 228); -1: none.
     property real pendingScroll: -1
     property string driverId

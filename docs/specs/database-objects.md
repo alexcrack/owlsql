@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): a1 built.
+Status: in progress (§10): a1 and a2 built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -16,18 +16,22 @@ objects at once and comparing schemas are left out (§9).
 - **From the tree.** Every node of a kind in §3 opens its editor on double-click or Enter, and from
   **Open** in its context menu. Tables, views and materialized views keep opening their data (the
   object tab); their context menu's **Edit Structure…** (tables) becomes **Edit View…** / **Edit
-  Materialized View…** for views, and F4 does the same. An editor already open for the object is
-  brought to the front.
+  Materialized View…** for views, and F4, the data tab's Structure button and Shift+Enter in the
+  palette do the same (decision 255). An editor already open for the object is brought to the
+  front.
 - **New.** The context menu of a group (Views, Functions, Procedures, Triggers, Sequences, Types,
   Extensions, Events, Roles / Users), and of an object in one, has **New View…**, **New Function…**
   and so on: an editor on an object that doesn't exist yet, in that schema or database (a trigger:
   on the table it was opened from, or picked in the form). `table.new`'s pattern (decision 216): the
   tab's path ends in the new object's kind with an empty name.
 - **Drop… and Rename…** in the context menu of every object of these kinds (and in the editor's
-  toolbar): a dialog with the statement (`DROP FUNCTION f(integer)`, with **Cascade** where the
-  engine has it), run after the safety guards' confirmation on a production session (decision 194).
-  Rename is offered where the engine can rename that kind (`ALTER … RENAME TO`; MySQL `RENAME TABLE`
-  for views, not routines).
+  toolbar's ⋯): one dialog (`ObjectActionDialog`) with the statement (`DROP FUNCTION f(integer)`,
+  with **Cascade** where the engine has it), run from the dialog, which stays open with the error
+  when it fails; on a production session a drop needs an "I understand" tick (decision 194). Rename
+  asks for the new name and shows what it runs: the kind's `*Changes()` with the name changed
+  (`ALTER VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create); offered for views
+  (materialized views with a3, routines with b). After a drop the object's tabs close; after a
+  rename they follow the new name.
 - **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
   (and **Roles** on MySQL 8 / MariaDB) under a MySQL one; SQLite has none. They are read on demand
   like the other groups; without the privilege to read them the group shows the error as its one
@@ -252,16 +256,20 @@ the earlier steps done, and the error names the step that failed.
     `DROP … CASCADE`). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
     (views, materialized views, tables; more kinds with their slices). A rename is an edit of the
     name through the kind's `*Changes()`.
-- **App**: `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`, `creating`,
+- **App**: `ObjectAction` (Drop… / Rename…: `prepare(sessionId, path, "drop" | "rename")`,
+  `newName`, `canCascade` / `cascade`, `lockReason`, `statements`, `destructive`, `previewError`,
+  `run()` with `running`, `error`, `failedStatement` and `done(path)`). `ObjectEditor` (QML element,
+  one per tab): `sessionId`, `path`, `kind`, `creating`,
   `original` / `values` as maps, `changed`, `recreate`, `columns`, `features`, `lockReason`,
   `set(field, value)`, `statements`, `previewError`, `destructive`, `transactional`, `ddl`,
   `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`, `apply()` with `applying`,
   `applyError`, `failedStatement` and `applied(path)`; loading and errors as `TableStructure`'s.
-  `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for it and the structure editor. Drop…
-  from the tree runs `dropObject()` the same way (a2).
+  `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for both and the structure editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
   `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
-  `PrivilegeGrid.qml`), `DropObjectDialog.qml`.
+  `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors (`openObjectEditor()`,
+  `newObject()`; `openStructure()` sends views there) and moves or closes tabs after Apply, a rename
+  or a drop (`objectMoved()`, `objectDropped()`).
 
 ## 7. Safety
 
@@ -281,14 +289,16 @@ the earlier steps done, and the error names the step that failed.
   rename loses them. `tst_table_browser` drives `ObjectEditor` on a SQLite session: the CREATE text,
   an edit's statements in the DDL tab, hand edits taking over (the form refusing edits) and Back to
   the form, apply and the reload, a failing script naming its statement and rolled back, a new view
-  created, a table refused.
+  created, a table refused; and `ObjectAction`: a view renamed (drop and create) and dropped, a
+  failing drop keeping its error, a table's rename refused.
 - Integration (`tst_pg_catalog`, `tst_mysql_catalog`, per server URL): each kind read, then created,
   changed and dropped with the dialect's plans on PostgreSQL 13 and 18 and MySQL 8.4 (MariaDB where
   set), read back equal to what was applied; later: a role created with a password logs in, grants
   seen in the Privileges grid.
-- UI (`tst_ui_smoke`): per kind, the editor opened from the tree, a field changed and the DDL
-  following, Apply on a production session showing the preview; New… from a group; Drop with
-  Cascade; light and dark screenshots.
+- UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
+  and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
+  to the form, the Columns tab; New View… with its name focused, applied, the tab renamed; Drop…
+  from the editor's dialog closing the tab; light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
 
@@ -305,7 +315,8 @@ directly; ownership changes beyond `OWNER TO` in the form.
     engines, `dropObject()`; `ObjectEditor`; `runDdlPlan()` shared with the structure editor
     (decision 254). Built.
   - **a2.** UI: `ObjectEditorTab` (Definition / Columns / DDL, the staged bar, hand-edited DDL), the
-    view form, Edit View… / New View… / Drop… / Rename… in the tree, F4.
+    view form, Edit View… / New View… / Drop… / Rename… in the tree, F4; `ObjectAction` and
+    `ObjectActionDialog` (decision 255). Built.
   - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab.
 - **b.** Functions and procedures: `RoutineDef`, the routine form with arguments and body, Run…,
   MySQL's drop-and-create path.

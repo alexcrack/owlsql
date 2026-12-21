@@ -13,6 +13,8 @@
 #include "jsontreemodel.h"
 #include "keybindings.h"
 #include "logmodel.h"
+#include "objectaction.h"
+#include "objecteditor.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
 #include "resultmodel.h"
@@ -958,6 +960,111 @@ private slots:
         QTRY_COMPARE(window->property("tabCount").toInt(), 2);
         window->setProperty("currentTab", productTab);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        // A view in its object editor (database-objects.md §2): F4's path for views opens it;
+        // an edit shows in the DDL tab and the staged bar; typing into the DDL takes over.
+        {
+            const QVariantMap mainDb{{u"kind"_s, u"database"_s}, {u"name"_s, u"main"_s}};
+            const QVariantMap viewsGroup{{u"kind"_s, u"group"_s}, {u"name"_s, u"views"_s}};
+            const QVariantList viewPath{
+                mainDb, viewsGroup,
+                QVariantMap{{u"kind"_s, u"view"_s}, {u"name"_s, u"recent_orders"_s}}};
+            QVERIFY(QMetaObject::invokeMethod(window, "openStructure", Q_ARG(QString, shopId),
+                                              Q_ARG(QVariant, QVariant(viewPath)),
+                                              Q_ARG(QString, u"recent_orders"_s)));
+            QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+            QTRY_VERIFY(findItem(window->contentItem(), u"objectEditorTab"_s));
+            QQuickItem *editorTab = findItem(window->contentItem(), u"objectEditorTab"_s);
+            auto *viewEditor = editorTab->findChild<owl::app::ObjectEditor *>();
+            QVERIFY(viewEditor);
+            QTRY_VERIFY(viewEditor->isLoaded());
+            QCOMPARE(viewEditor->lockReason(), QString());
+            QQuickItem *nameField = findItem(editorTab, u"viewNameField"_s);
+            QVERIFY(nameField);
+            QCOMPARE(nameField->property("text").toString(), u"recent_orders"_s);
+            QVERIFY(!findItem(editorTab, u"viewCommentField"_s)->isVisible()); // SQLite
+            QVERIFY(!findItem(editorTab, u"viewCheckOption"_s)->isVisible());
+            QQuickItem *queryArea
+                = findItem(findItem(editorTab, u"viewQueryEditor"_s), u"sqlEditorArea"_s);
+            QVERIFY(queryArea);
+            QCOMPARE(queryArea->property("text").toString(), u"SELECT * FROM orders"_s);
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-view-"_s + theme);
+
+            // Typing the query stages it; the DDL follows.
+            queryArea->setProperty("text", u"SELECT * FROM orders WHERE id > 10"_s);
+            QTRY_COMPARE(viewEditor->changeCount(), 1);
+            QTRY_VERIFY(findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+            QQuickItem *ddlArea
+                = findItem(findItem(editorTab, u"objectEditorDdl"_s), u"sqlEditorArea"_s);
+            QVERIFY(ddlArea);
+            QTRY_VERIFY(ddlArea->property("text").toString().startsWith(u"DROP VIEW"_s));
+            QVERIFY(!viewEditor->isHandEdited());
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-staged-"_s + theme);
+            QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
+            sections->setProperty("currentIndex", 2);
+            ddlArea->setProperty("text",
+                                 u"DROP VIEW recent_orders;\nCREATE VIEW recent_orders "
+                                 u"AS SELECT id FROM orders;"_s);
+            QTRY_VERIFY(viewEditor->isHandEdited());
+            QTRY_VERIFY(findItem(editorTab, u"objectEditorHandBanner"_s)->isVisible());
+            QVERIFY(!nameField->isEnabled());
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-ddl-hand-"_s + theme);
+            viewEditor->backToForm();
+            QTRY_VERIFY(!findItem(editorTab, u"objectEditorHandBanner"_s)->isVisible());
+            QTRY_VERIFY(ddlArea->property("text").toString().startsWith(u"DROP VIEW"_s));
+            viewEditor->discard();
+            QTRY_COMPARE(queryArea->property("text").toString(), u"SELECT * FROM orders"_s);
+            QTRY_VERIFY(!findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+            sections->setProperty("currentIndex", 1);
+            QTRY_COMPARE(viewEditor->columns().size(), 2);
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-columns-"_s + theme);
+            owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
+            QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+            // New View…: the name field focused; Apply creates it and the tab follows.
+            QVERIFY(QMetaObject::invokeMethod(
+                window, "newObject", Q_ARG(QString, shopId),
+                Q_ARG(QVariant, QVariant(QVariantList{mainDb, viewsGroup})),
+                Q_ARG(QString, u"view"_s)));
+            QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+            QTRY_VERIFY(findItem(window->contentItem(), u"objectEditorTab"_s));
+            QQuickItem *newViewTab = findItem(window->contentItem(), u"objectEditorTab"_s);
+            auto *createdView = newViewTab->findChild<owl::app::ObjectEditor *>();
+            QVERIFY(createdView);
+            QTRY_VERIFY(createdView->isCreating() && createdView->isLoaded());
+            QTRY_VERIFY(findItem(newViewTab, u"viewNameField"_s)->hasActiveFocus());
+            QVERIFY(createdView->set(u"name"_s, u"cheap_products"_s));
+            QVERIFY(
+                createdView->set(u"query"_s, u"SELECT id, name FROM product WHERE price < 20"_s));
+            QTRY_VERIFY(findItem(newViewTab, u"objectEditorStaged"_s)->isVisible());
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-new-view-"_s + theme);
+            QVERIFY(QMetaObject::invokeMethod(newViewTab, "confirmApply"));
+            QTRY_VERIFY(!createdView->isCreating());
+            QCOMPARE(createdView->applyError(), QString());
+            QTRY_COMPARE(window->property("title").toString(), u"cheap_products · View — OwlSql"_s);
+
+            // Drop… from the viewEditor: the dialog with the statement; the tab closes.
+            QVERIFY(QMetaObject::invokeMethod(newViewTab, "dropRequested"));
+            auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+            QVERIFY(dialog);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            auto *action = dialog->findChild<owl::app::ObjectAction *>();
+            QVERIFY(action);
+            QCOMPARE(action->statements(), QStringList{u"DROP VIEW \"main\".\"cheap_products\""_s});
+            QTest::qWait(150);
+            saveShot(window, u"object-drop-dialog-"_s + theme);
+            action->run();
+            QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            window->setProperty("currentTab", productTab);
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        }
 
         // A query tab: highlighted SQL, the statement at the cursor tinted, run with Ctrl+Enter.
         QVERIFY(QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, shopId)));

@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Layouts
+import OwlSql.App
+import OwlSql.Style
+import OwlSql.Theme
+
+// An object of a database in its own workspace tab (specs/database-objects.md §2): the kind's
+// form (Definition), what it returns (Columns), and the DDL tab with what Apply runs — editable:
+// typed into, it takes over from the form until Back to the form. Edits are staged, previewed as
+// SQL and applied together (decision 254). Views for now.
+Rectangle {
+    id: root
+
+    required property string sessionId
+    required property var path
+
+    readonly property alias editor: objectEditor
+    readonly property int changeCount: objectEditor.changeCount
+    readonly property bool isProd: Sessions.info(sessionId).level === "prod"
+    readonly property string objectLabel: path.length > 0 ? path[path.length - 1].name : ""
+
+    // The view's data tab; SQL in a new query tab; Rename… / Drop… (the window's dialogs).
+    signal openData
+    signal openInQuery(string sql)
+    signal renameRequested
+    signal dropRequested
+    // Apply ran; `path` is the object's path now (a rename or a create changes it).
+    signal applied(var path)
+
+    // On production the SQL is confirmed first (a tick when a step is destructive); elsewhere
+    // only destructive changes ask (decision 213).
+    function confirmApply() {
+        if (objectEditor.statements.length === 0 || objectEditor.applying)
+            return;
+        if (root.isProd || objectEditor.destructive.length > 0) {
+            applyTick.checked = false;
+            applyDialog.open();
+        } else {
+            objectEditor.apply();
+        }
+    }
+
+    // Window commands (decision 220).
+    function requestApply() {
+        confirmApply();
+    }
+
+    function discardChanges() {
+        if (!objectEditor.applying)
+            objectEditor.discard();
+    }
+
+    function previewChanges() {
+        previewPane.shown = true;
+    }
+
+    function previewSql(): string {
+        return objectEditor.statements.length > 0 ? objectEditor.statements.join(";\n\n") + ";" :
+                                                    "";
+
+    }
+
+    function kindTitle(kind: string): string {
+        return kind === "matview" ? qsTr("Materialized View") : qsTr("View");
+    }
+
+    color: Theme.color.bgCanvas
+
+    ObjectEditor {
+        id: objectEditor
+
+        sessionId: root.sessionId
+        path: root.path
+        onApplied: path => root.applied(path)
+        onLoadedChanged: if (loaded && creating)
+                             viewForm.focusName()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // Name · kind, reload, the data tab and ⋯.
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: Theme.size.toolbar
+            color: Theme.color.bgSurface
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.space.l
+                anchors.rightMargin: Theme.space.s
+                spacing: Theme.space.m
+
+                OwlIcon {
+                    name: objectEditor.kind === "matview" ? "table-shortcut" : "eye"
+                    size: Theme.size.iconSmall
+                    color: Theme.color[Theme.objectColorKey(name)] ?? Theme.color.textSecondary
+                }
+
+                Label {
+                    objectName: "objectEditorTitle"
+                    text: objectEditor.creating ? qsTr("New %1").arg(root.kindTitle(
+                                                                         objectEditor.kind)) : (
+                                                      objectEditor.original.schema ? "%1.%2".arg(
+                                                                                         objectEditor.original.schema).arg(
+                                                                                         root.objectLabel) :
+                                                                                     root.objectLabel)
+                    font: Theme.font.title
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 480
+                }
+
+                Label {
+                    visible: !objectEditor.creating
+                    text: root.kindTitle(objectEditor.kind).toLowerCase()
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textMuted
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                BusyIndicator {
+                    visible: objectEditor.loading
+                    running: visible
+                    Layout.preferredWidth: Theme.size.iconSmall
+                    Layout.preferredHeight: Theme.size.iconSmall
+                }
+
+                ToolButton {
+                    objectName: "objectEditorReload"
+                    icon.name: "refresh"
+                    visible: !objectEditor.creating
+                    enabled: objectEditor.connected && !objectEditor.loading &&
+                             !objectEditor.applying
+                    ToolTip.text: qsTr("Reload the definition")
+                    onClicked: root.changeCount > 0 ? reloadDialog.open() : objectEditor.reload()
+                }
+
+                ToolButton {
+                    objectName: "objectEditorOpenData"
+                    visible: !objectEditor.creating
+                    icon.name: "table"
+                    ToolTip.text: qsTr("Open data")
+                    onClicked: root.openData()
+                }
+
+                ToolButton {
+                    id: moreButton
+
+                    objectName: "objectEditorMore"
+                    icon.name: "dots-vertical"
+                    visible: !objectEditor.creating
+                    ToolTip.text: qsTr("More")
+                    onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.color.borderDefault
+            }
+        }
+
+        TabBar {
+            id: sections
+
+            objectName: "objectEditorSections"
+            Layout.fillWidth: true
+
+            TabButton {
+                width: implicitWidth
+                text: qsTr("Definition")
+            }
+            TabButton {
+                width: visible ? implicitWidth : 0
+                visible: !objectEditor.creating
+                text: objectEditor.columns.length > 0 ? qsTr("Columns %1").arg(
+                                                            objectEditor.columns.length) : qsTr(
+                                                            "Columns")
+            }
+            TabButton {
+                objectName: "objectEditorDdlSection"
+                width: implicitWidth
+                text: objectEditor.handEdited ? qsTr("DDL (edited)") : qsTr("DDL")
+            }
+        }
+
+        // Not connected / failed / locked: what was loaded stays, with the reason above it.
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: notice.implicitHeight + 2 * Theme.space.s
+            visible: notice.text !== ""
+            color: objectEditor.error !== "" ? Theme.color.dangerSubtle : Theme.color.bgSunken
+
+            Label {
+                id: notice
+
+                objectName: "objectEditorNotice"
+                anchors.fill: parent
+                anchors.margins: Theme.space.s
+                anchors.leftMargin: Theme.space.l
+                wrapMode: Text.Wrap
+                color: objectEditor.error !== "" ? Theme.color.danger : Theme.color.textSecondary
+                text: objectEditor.error !== "" ? objectEditor.error : !objectEditor.connected ? qsTr(
+                                                                                                     "Not connected — connect the session to read the definition.") :
+                                                                                                 objectEditor.loaded
+                                                                                                 && objectEditor.lockReason
+                                                                                                 !== "" ? qsTr(
+                                                                                                              "Read-only: %1").arg(
+                                                                                                              objectEditor.lockReason) :
+                                                                                                          ""
+            }
+        }
+
+        // Hand-edited DDL takes over: the form is read-only and Apply runs the text.
+        Rectangle {
+            objectName: "objectEditorHandBanner"
+            Layout.fillWidth: true
+            implicitHeight: Theme.size.toolbar
+            visible: objectEditor.handEdited
+            color: Theme.color.warningSubtle
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.space.l
+                anchors.rightMargin: Theme.space.s
+                spacing: Theme.space.s
+
+                OwlIcon {
+                    name: "pencil"
+                    size: Theme.size.iconSmall
+                    color: Theme.color.warning
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Apply runs the DDL as written; the form is not updated.")
+                    elide: Text.ElideRight
+                }
+
+                Button {
+                    objectName: "objectEditorBackToForm"
+                    small: true
+                    text: qsTr("Back to the Form")
+                    enabled: !objectEditor.applying
+                    onClicked: objectEditor.backToForm()
+                }
+            }
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: sections.currentIndex
+
+            ViewForm {
+                id: viewForm
+
+                objectName: "viewForm"
+                editor: objectEditor
+            }
+
+            StructureList {
+                objectName: "objectEditorColumns"
+                emptyText: objectEditor.loaded ? qsTr("No columns") : ""
+                numbered: true
+                columns: [
+                    {
+                        title: qsTr("Name"),
+                        width: 240
+                    },
+                    {
+                        title: qsTr("Type"),
+                        width: 240,
+                        mono: true
+                    },
+                    {
+                        title: qsTr("Null"),
+                        width: 0
+                    }
+                ]
+                rows: objectEditor.columns.map(c => [c.name, c.type, c.nullable ? "✓" : ""])
+            }
+
+            ColumnLayout {
+                spacing: 0
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.space.s
+                    spacing: Theme.space.s
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: objectEditor.ddlError !== "" && root.changeCount === 0
+                              ? objectEditor.ddlError : objectEditor.handEdited ? qsTr(
+                                                                                      "Typed by hand: runs as written.") :
+                                                                                  root.changeCount
+                                                                                  > 0 ? qsTr(
+                                                                                            "What Apply runs. Type here to edit it by hand.") :
+                                                                                        qsTr("The object as the server has it now. Type here to edit it by hand.")
+                        color: objectEditor.ddlError !== "" && root.changeCount === 0
+                               ? Theme.color.danger : Theme.color.textMuted
+                        font: Theme.font.uiSmall
+                        elide: Text.ElideRight
+                    }
+
+                    Button {
+                        small: true
+                        text: qsTr("Copy")
+                        enabled: objectEditor.ddl !== ""
+                        onClicked: ObjectTree.copyText(objectEditor.ddl)
+                    }
+
+                    Button {
+                        objectName: "objectEditorDdlOpenInQuery"
+                        small: true
+                        text: qsTr("Open in Query Tab")
+                        enabled: objectEditor.ddl !== ""
+                        onClicked: root.openInQuery(objectEditor.ddl)
+                    }
+                }
+
+                SqlEditor {
+                    id: ddlEditor
+
+                    property bool syncing: false
+
+                    // Follows what Apply would run without echoing it back as a hand edit.
+                    function sync() {
+                        if (text === objectEditor.ddl)
+                            return;
+                        syncing = true;
+                        text = objectEditor.ddl;
+                        syncing = false;
+                    }
+
+                    objectName: "objectEditorDdl"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    readOnly: !objectEditor.loaded || objectEditor.lockReason !== ""
+                              || objectEditor.applying
+                    driverId: objectEditor.driverId
+                    sessionId: root.sessionId
+                    database: (root.path.find(p => p.kind === "database") ?? {}).name ?? ""
+                    onTextChanged: if (!syncing && text !== objectEditor.ddl)
+                                       objectEditor.setDdl(text)
+                    Component.onCompleted: sync()
+
+                    Connections {
+                        target: objectEditor
+
+                        function onEditsChanged() {
+                            ddlEditor.sync();
+                        }
+
+                        function onDefinitionChanged() {
+                            ddlEditor.sync();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Staged changes: count or the failure, Show SQL, Discard, Open in Query Tab, Apply.
+        Rectangle {
+            objectName: "objectEditorStaged"
+            Layout.fillWidth: true
+            implicitHeight: stagedColumn.implicitHeight
+            visible: root.changeCount > 0 || objectEditor.applyError !== ""
+            color: Theme.color.bgSurface
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.color.borderDefault
+            }
+
+            ColumnLayout {
+                id: stagedColumn
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 0
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.size.toolbar
+                    color: objectEditor.applyError !== "" ? Theme.color.dangerSubtle :
+                                                            Theme.color.warningSubtle
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space.s
+                        anchors.rightMargin: Theme.space.s
+                        spacing: Theme.space.s
+
+                        OwlIcon {
+                            name: objectEditor.applyError !== "" ? "alert-circle" : "pencil"
+                            size: Theme.size.iconSmall
+                            color: objectEditor.applyError !== "" ? Theme.color.danger :
+                                                                    Theme.color.warning
+                        }
+
+                        Label {
+                            objectName: "objectEditorStagedText"
+                            Layout.fillWidth: true
+                            text: objectEditor.applyError !== "" ? qsTr("Apply failed: %1").arg(
+                                                                       objectEditor.applyError) :
+                                                                   objectEditor.handEdited ? qsTr(
+                                                                                                 "DDL edited by hand") :
+                                                                                             qsTr("%n change(s) staged",
+                                                                                                  "", root.changeCount)
+                            color: objectEditor.applyError !== "" ? Theme.color.danger :
+                                                                    Theme.color.textPrimary
+                            elide: Text.ElideRight
+                        }
+
+                        BusyIndicator {
+                            visible: objectEditor.applying
+                            running: visible
+                            Layout.preferredWidth: Theme.size.iconSmall
+                            Layout.preferredHeight: Theme.size.iconSmall
+                        }
+
+                        Button {
+                            objectName: "objectEditorPreviewToggle"
+                            small: true
+                            variant: "ghost"
+                            visible: root.changeCount > 0
+                            text: previewPane.shown ? qsTr("Hide SQL") : qsTr("Show SQL")
+                            onClicked: previewPane.shown = !previewPane.shown
+                        }
+
+                        Button {
+                            objectName: "objectEditorDiscard"
+                            small: true
+                            text: qsTr("Discard")
+                            enabled: root.changeCount > 0 && !objectEditor.applying
+                            onClicked: objectEditor.discard()
+                        }
+
+                        Button {
+                            objectName: "objectEditorOpenInQuery"
+                            small: true
+                            text: qsTr("Open in Query Tab")
+                            enabled: objectEditor.statements.length > 0
+                            onClicked: root.openInQuery(root.previewSql())
+                        }
+
+                        Button {
+                            objectName: "objectEditorApply"
+                            small: true
+                            variant: "primary"
+                            text: qsTr("Apply")
+                            enabled: objectEditor.statements.length > 0 && !objectEditor.applying
+                            onClicked: root.confirmApply()
+                        }
+                    }
+                }
+
+                // The statement that failed.
+                Label {
+                    objectName: "objectEditorFailedStatement"
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.space.s
+                    visible: objectEditor.applyError !== "" && objectEditor.failedStatement !== ""
+                    text: objectEditor.failedStatement
+                    font: Theme.font.code
+                    color: Theme.color.danger
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
+                }
+
+                ColumnLayout {
+                    id: previewPane
+
+                    property bool shown: true
+
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.space.s
+                    visible: shown && root.changeCount > 0
+                    spacing: Theme.space.xs
+
+                    Label {
+                        objectName: "objectEditorPreviewError"
+                        Layout.fillWidth: true
+                        visible: objectEditor.previewError !== ""
+                        text: objectEditor.previewError
+                        color: Theme.color.danger
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: objectEditor.destructive
+
+                        delegate: Label {
+                            required property string modelData
+
+                            Layout.fillWidth: true
+                            text: "⚠ " + modelData
+                            color: Theme.color.danger
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: objectEditor.statements.length > 0
+                        text: objectEditor.transactional ? qsTr(
+                                                               "Runs in one transaction: all of it or none.") :
+                                                           objectEditor.statements.length > 1 ? qsTr(
+                                                                                                    "Runs one statement after the other: if one fails, those before it stay applied.") :
+                                                                                                qsTr("Runs as one statement: all of it or none.")
+                        font: Theme.font.uiSmall
+                        color: Theme.color.textMuted
+                    }
+
+                    // The DDL tab already shows the statements; here only while it isn't open.
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 150
+                        visible: objectEditor.statements.length > 0 && sections.currentIndex !== 2
+
+                        TextArea {
+                            id: previewText
+
+                            objectName: "objectEditorPreview"
+                            readOnly: true
+                            selectByMouse: true
+                            font: Theme.font.code
+                            text: root.previewSql()
+                        }
+                    }
+
+                    CodeHighlighter {
+                        textDocument: previewText.textDocument
+                        language: "sql:" + objectEditor.driverId
+                        dark: Theme.dark
+                    }
+                }
+            }
+        }
+    }
+
+    Menu {
+        id: moreMenu
+
+        MenuItem {
+            objectName: "objectEditorRename"
+            text: qsTr("Rename…")
+            enabled: objectEditor.lockReason === "" && objectEditor.kind === "view"
+            onTriggered: root.renameRequested()
+        }
+        MenuItem {
+            objectName: "objectEditorDrop"
+            text: qsTr("Drop…")
+            enabled: objectEditor.connected
+            onTriggered: root.dropRequested()
+        }
+        MenuItem {
+            text: qsTr("Copy DDL")
+            enabled: objectEditor.ddl !== ""
+            onTriggered: ObjectTree.copyText(objectEditor.ddl)
+        }
+    }
+
+    ConfirmDialog {
+        id: reloadDialog
+
+        title: qsTr("Reload Definition")
+        text: qsTr("Reload the definition? The %n staged change(s) are discarded.", "",
+                   root.changeCount)
+        confirmText: qsTr("Reload")
+        anchors.centerIn: parent
+        onConfirmed: objectEditor.reload()
+    }
+
+    // Production, or a step that loses something (decision 213): the SQL first; on production a
+    // destructive one needs the tick.
+    Dialog {
+        id: applyDialog
+
+        readonly property bool needsTick: root.isProd && objectEditor.destructive.length > 0
+
+        objectName: "objectEditorApplyDialog"
+        title: root.isProd ? qsTr("Apply on production?") : qsTr("Apply Changes?")
+        modal: true
+        width: 560
+        anchors.centerIn: parent
+        onAccepted: objectEditor.apply()
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.space.s
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: root.isProd ? qsTr("“%1” is a production session. These statements run:").arg(
+                                        Sessions.info(root.sessionId).name ?? "") : qsTr(
+                                        "These statements run:")
+            }
+
+            Repeater {
+                model: objectEditor.destructive
+
+                delegate: Label {
+                    required property string modelData
+
+                    Layout.fillWidth: true
+                    text: "⚠ " + modelData
+                    color: Theme.color.danger
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 200
+
+                TextArea {
+                    objectName: "objectEditorApplySql"
+                    readOnly: true
+                    selectByMouse: true
+                    font: Theme.font.code
+                    wrapMode: TextEdit.Wrap
+                    text: root.previewSql()
+                }
+            }
+
+            CheckBox {
+                id: applyTick
+
+                objectName: "objectEditorApplyTick"
+                visible: applyDialog.needsTick
+                text: qsTr("I understand what these statements drop")
+            }
+        }
+
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+
+            Button {
+                objectName: "objectEditorApplyConfirm"
+                text: qsTr("Apply")
+                variant: objectEditor.destructive.length > 0 ? "danger" : "primary"
+                enabled: !applyDialog.needsTick || applyTick.checked
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+    }
+}
