@@ -351,13 +351,30 @@ Result<QList<ObjectNode>> SqliteCatalog::children(const ObjectPath &path)
 // kind of index.
 Result<EditChoices> SqliteCatalog::editChoices(const ObjectPath &path)
 {
-    (void)path;
     static const QStringList types{
         u"INTEGER"_s, u"TEXT"_s,    u"REAL"_s,   u"BLOB"_s,     u"NUMERIC"_s,
         u"ANY"_s,     u"BOOLEAN"_s, u"DATE"_s,   u"DATETIME"_s, u"TIMESTAMP"_s,
         u"VARCHAR"_s, u"DECIMAL"_s, u"DOUBLE"_s, u"JSON"_s,
     };
-    return EditChoices{.types = types, .indexMethods = {}, .languages = {}};
+    // A trigger's table to pick: the database's tables and views.
+    QStringList tables;
+    const QString db = path.find(kind::Database);
+    if (!db.isEmpty()) {
+        auto rows = query(m_conn,
+                          QStringLiteral("SELECT name FROM %1.sqlite_schema "
+                                         "WHERE type IN ('table', 'view') "
+                                         "AND name NOT LIKE 'sqlite!_%' ESCAPE '!' ORDER BY name")
+                              .arg(ident(db)));
+        if (!rows)
+            return fail(rows.error());
+        for (const catalog::Row &row : *rows)
+            tables << text(row.at(0));
+    }
+    return EditChoices{.types = types,
+                       .indexMethods = {},
+                       .languages = {},
+                       .tables = tables,
+                       .triggerFunctions = {}};
 }
 
 Result<TableDef> SqliteCatalog::table(const ObjectPath &path)
@@ -610,12 +627,64 @@ QSet<QString> mentionedNames(const QString &sql)
 
 // SQLite keeps no dependencies (decision 256): what a view uses are the tables and views of its
 // database its SQL names; what uses an object, the views whose SQL names it.
+Result<TriggerDef> SqliteCatalog::trigger(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::Trigger)
+        return fail(badPath(path));
+    const QString db = path.find(kind::Database);
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT tbl_name, sql FROM %1.sqlite_schema "
+                                     "WHERE type = 'trigger' AND name = ?")
+                          .arg(ident(db)),
+                      {Value::text(path.last().name)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const QString table = text(rows->first().at(0));
+    const QString create = text(rows->first().at(1));
+    // Below a table, it must be that table's.
+    if (const QString parent = path.find(kind::Table);
+        !parent.isEmpty() && parent.compare(table, Qt::CaseInsensitive) != 0)
+        return fail(badPath(path));
+    const std::optional<CreateTriggerInfo> parsed = parseCreateTrigger(create);
+    if (!parsed) {
+        DbError e;
+        e.message = QStringLiteral("The definition of trigger %1 could not be read.")
+                        .arg(path.last().name);
+        return fail(e);
+    }
+    TriggerDef out;
+    out.schema = db;
+    out.name = path.last().name;
+    out.table = table;
+    out.timing = parsed->timing;
+    out.events = {parsed->event};
+    out.updateColumns = parsed->updateColumns;
+    out.when = parsed->when;
+    out.body = parsed->body;
+    out.definition = create;
+    return out;
+}
+
 Result<QList<DependencyDef>> SqliteCatalog::dependencies(const ObjectPath &path)
 {
-    if (path.isRoot() || (path.last().kind != kind::View && path.last().kind != kind::Table))
+    if (path.isRoot()
+        || (path.last().kind != kind::View && path.last().kind != kind::Table
+            && path.last().kind != kind::Trigger))
         return fail(badPath(path));
     const QString database = path.find(kind::Database);
-    const QString target = path.last().name;
+    // A trigger uses its table and what its body names.
+    QString target = path.last().name;
+    QSet<QString> triggerUses;
+    if (path.last().kind == kind::Trigger) {
+        Result<TriggerDef> t = trigger(path);
+        if (!t)
+            return fail(t.error());
+        target.clear();
+        triggerUses = mentionedNames(t->body + u' ' + t->when);
+        triggerUses.insert(t->table.toLower());
+    }
     auto rows = query(m_conn,
                       QStringLiteral("SELECT name, type, sql FROM %1.sqlite_schema "
                                      "WHERE type IN ('table', 'view') AND name NOT LIKE "
@@ -632,7 +701,7 @@ Result<QList<DependencyDef>> SqliteCatalog::dependencies(const ObjectPath &path)
                   .child({.kind = k, .name = text(r.at(0)), .oid = {}});
         return DependencyDef{.usedBy = usedBy, .object = {.path = objectPath, .icon = iconFor(k)}};
     };
-    QSet<QString> uses;
+    QSet<QString> uses = triggerUses;
     for (const catalog::Row &r : *rows) {
         if (text(r.at(0)).compare(target, Qt::CaseInsensitive) == 0 && text(r.at(1)) == u"view")
             uses = mentionedNames(text(r.at(2)));
@@ -645,6 +714,8 @@ Result<QList<DependencyDef>> SqliteCatalog::dependencies(const ObjectPath &path)
             continue;
         if (uses.contains(name.toLower()))
             out << found(r, false);
+        if (target.isEmpty())
+            continue; // a trigger: nothing uses it
         if (text(r.at(1)) == u"view" && mentionedNames(text(r.at(2))).contains(target.toLower()))
             usedBy << found(r, true);
     }

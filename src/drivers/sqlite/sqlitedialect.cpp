@@ -478,7 +478,59 @@ ObjectEditFeatures SqliteDialect::objectEditFeatures() const
             .securityInvoker = false,
             .algorithm = false,
             .definer = false,
-            .replaceView = false};
+            .replaceView = false,
+            .materializedViews = false,
+            .routines = false,
+            .routineOptions = false,
+            .routineCharacteristics = false,
+            .replaceRoutine = false,
+            .routineRename = false,
+            .routineOverloads = false,
+            .triggers = true,
+            .triggerFunction = false,
+            .triggerEvents = false,
+            .triggerTruncate = false,
+            .triggerStatements = false,
+            .triggerWhen = true,
+            .triggerColumns = true};
+}
+
+Result<DdlPlan> SqliteDialect::triggerChanges(const TriggerChange &change) const
+{
+    if (Result<void> ok = checkTriggerChange(change, objectEditFeatures()); !ok)
+        return fail(ok.error());
+    const TriggerDef &before = change.before;
+    const TriggerDef &after = change.after;
+    if (!after.comment.isEmpty())
+        return fail(DbError::Category::Unsupported, u"SQLite triggers have no comments."_s);
+    if (!change.creates() && after == before)
+        return DdlPlan{};
+    // CREATE TRIGGER "main"."t" … ON "table": the table is in the trigger's database, unqualified.
+    QStringList events;
+    const QString &event = after.events.first();
+    events << (event == u"UPDATE" && !after.updateColumns.isEmpty()
+                   ? u"UPDATE OF "_s + quoteList(*this, after.updateColumns)
+                   : event);
+    QString sql = u"CREATE TRIGGER %1.%2 %3 %4 ON %5\nFOR EACH ROW"_s.arg(
+        quoteIdentifier(after.schema), quoteIdentifier(after.name), after.timing, events.first(),
+        quoteIdentifier(after.table));
+    if (!after.when.trimmed().isEmpty())
+        sql += u"\nWHEN "_s + after.when.trimmed();
+    QString body = after.body.trimmed();
+    if (!body.endsWith(u';'))
+        body += u';';
+    sql += u"\nBEGIN\n"_s + body + u"\nEND"_s;
+    // No ALTER TRIGGER: every change drops it and creates it again, in one transaction.
+    DdlPlan plan;
+    plan.transactional = true;
+    if (!change.creates())
+        plan.steps << DdlStep{.sql = u"DROP TRIGGER %1.%2"_s.arg(quoteIdentifier(before.schema),
+                                                                 quoteIdentifier(before.name)),
+                              .destructive = false,
+                              .note = {},
+                              .failIfRows = false};
+    plan.steps << DdlStep{.sql = sql, .destructive = false, .note = {}, .failIfRows = false};
+    return plan;
 }
 
 Result<DdlPlan> SqliteDialect::viewChanges(const ViewChange &change) const

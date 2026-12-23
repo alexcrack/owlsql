@@ -637,6 +637,70 @@ private slots:
         exec(u"DROP VIEW dep_orders"_s);
     }
 
+    // Triggers (decision 259): read back from sqlite_schema, from the database's group or the
+    // table's; changed and renamed (dropped and created in one transaction); their table and
+    // what the body names as what they use; dropped.
+    void triggers()
+    {
+        exec(u"CREATE TABLE trg_log (id INTEGER, what TEXT)"_s);
+        exec(u"CREATE TRIGGER customer_log AFTER UPDATE OF name ON customer FOR EACH ROW "
+             u"WHEN new.name <> old.name BEGIN INSERT INTO trg_log VALUES (new.id, 'name'); END"_s);
+        const ObjectPath triggers = mainPath().child(ref(kind::Group, group::Triggers));
+        const ObjectPath path = triggers.child(ref(kind::Trigger, u"customer_log"_s));
+        const sqlite::SqliteDialect dialect;
+        Result<TriggerDef> t = m_conn->catalog().trigger(path);
+        QVERIFY2(t, qPrintable(t ? QString() : t.error().toString()));
+        QCOMPARE(t->schema, u"main"_s);
+        QCOMPARE(t->table, u"customer"_s);
+        QCOMPARE(t->timing, u"AFTER"_s);
+        QCOMPARE(t->events, QStringList{u"UPDATE"_s});
+        QCOMPARE(t->updateColumns, QStringList{u"name"_s});
+        QCOMPARE(t->when, u"new.name <> old.name"_s);
+        QCOMPARE(t->body, u"INSERT INTO trg_log VALUES (new.id, 'name');"_s);
+        QVERIFY(dialect.triggerChanges({.before = *t, .after = *t})->steps.isEmpty());
+        // Under its table, not another one's.
+        const ObjectPath underTable = tablePath(u"customer"_s)
+                                          .child(ref(kind::Group, group::Triggers))
+                                          .child(ref(kind::Trigger, u"customer_log"_s));
+        QVERIFY(m_conn->catalog().trigger(underTable));
+        QVERIFY(!m_conn->catalog().trigger(tablePath(u"orders"_s)
+                                               .child(ref(kind::Group, group::Triggers))
+                                               .child(ref(kind::Trigger, u"customer_log"_s))));
+
+        const Result<QList<DependencyDef>> uses = m_conn->catalog().dependencies(path);
+        QVERIFY2(uses, qPrintable(uses ? QString() : uses.error().toString()));
+        QStringList used;
+        for (const DependencyDef &d : *uses) {
+            QVERIFY(!d.usedBy);
+            used << d.object.path.last().name;
+        }
+        QCOMPARE(used, (QStringList{u"customer"_s, u"trg_log"_s}));
+
+        TriggerChange change{.before = *t, .after = *t};
+        change.after.name = u"customer_renamed"_s;
+        change.after.timing = u"BEFORE"_s;
+        change.after.when.clear();
+        change.after.body = u"INSERT INTO trg_log VALUES (old.id, 'renamed')"_s;
+        QCOMPARE(run(*dialect.triggerChanges(change)), QString());
+        QVERIFY(!m_conn->catalog().trigger(path));
+        const ObjectPath renamed = triggers.child(ref(kind::Trigger, u"customer_renamed"_s));
+        Result<TriggerDef> back = m_conn->catalog().trigger(renamed);
+        QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+        QCOMPARE(back->timing, u"BEFORE"_s);
+        QVERIFY(back->when.isEmpty());
+        QCOMPARE(back->body, u"INSERT INTO trg_log VALUES (old.id, 'renamed');"_s);
+        QCOMPARE(back->updateColumns, QStringList{u"name"_s});
+
+        const Result<EditChoices> choices = m_conn->catalog().editChoices(mainPath());
+        QVERIFY(choices);
+        QVERIFY(choices->tables.contains(u"customer"_s));
+        QVERIFY(choices->tables.contains(u"trg_log"_s));
+
+        QCOMPARE(run(*dialect.dropObject(renamed, false)), QString());
+        QVERIFY(!m_conn->catalog().trigger(renamed));
+        exec(u"DROP TABLE trg_log"_s);
+    }
+
     void parseCreateView_data()
     {
         QTest::addColumn<QString>("sql");

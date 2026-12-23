@@ -141,7 +141,9 @@ public:
             return fail(r.error());
         return EditChoices{.types = {QStringLiteral("int"), QStringLiteral("text")},
                            .indexMethods = {QStringLiteral("hash")},
-                           .languages = {}};
+                           .languages = {},
+                           .tables = {},
+                           .triggerFunctions = {}};
     }
 
     // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.

@@ -6,6 +6,8 @@
 
 #include <QTest>
 
+#include <functional>
+
 using namespace Qt::StringLiterals;
 using owl::StatementClass;
 
@@ -628,6 +630,164 @@ private slots:
         QCOMPARE(sql(m_dialect.dropObject(path, false)),
                  QStringList{u"DROP VIEW `shop`.`recent`"_s});
         QVERIFY(!m_dialect.dropObject(path, true));
+    }
+
+    // Triggers (decision 259): created with FOLLOWS and DEFINER; any change drops and creates
+    // the trigger again (destructive: not one transaction). Events: CREATE EVENT, and one ALTER
+    // EVENT with the clauses that changed.
+    void triggerChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.triggers && f.triggerOrder && f.triggerDefiner && f.events);
+        QVERIFY(!f.triggerFunction && !f.triggerEvents && !f.triggerWhen && !f.triggerColumns);
+        QVERIFY(!f.triggerStatements && !f.triggerRename && !f.triggerComments);
+        owl::TriggerDef t;
+        t.schema = u"shop"_s;
+        t.table = u"orders"_s;
+        t.name = u"stamp"_s;
+        t.timing = u"BEFORE"_s;
+        t.events = {u"UPDATE"_s};
+        t.body = u"SET NEW.updated = NOW();"_s;
+        t.definer = u"app@%"_s;
+        t.order = u"FOLLOWS"_s;
+        t.orderTrigger = u"first"_s;
+        owl::TriggerChange change;
+        change.before.schema = u"shop"_s;
+        change.after = t;
+        owl::Result<owl::DdlPlan> plan = m_dialect.triggerChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE DEFINER = `app`@`%` TRIGGER `shop`.`stamp` BEFORE UPDATE ON "
+                             "`shop`.`orders` FOR EACH ROW FOLLOWS `first`\n"
+                             "SET NEW.updated = NOW()"_s});
+        change.before = t;
+        change.after = t;
+        QVERIFY(sql(m_dialect.triggerChanges(change)).isEmpty());
+        change.after.name = u"stamp_orders"_s;
+        change.after.order.clear();
+        change.after.definer.clear();
+        plan = m_dialect.triggerChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"DROP TRIGGER `shop`.`stamp`"_s,
+                              u"CREATE TRIGGER `shop`.`stamp_orders` BEFORE UPDATE ON "
+                              "`shop`.`orders` FOR EACH ROW\nSET NEW.updated = NOW()"_s}));
+        QVERIFY(plan->steps.first().destructive);
+        QVERIFY(plan->steps.first().note.contains(u"old one is gone"_s));
+        QVERIFY(!plan->transactional);
+
+        // What MySQL triggers don't have.
+        change.after = t;
+        change.after.events = {u"INSERT"_s, u"UPDATE"_s};
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.when = u"NEW.x > 0"_s;
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.forEachRow = false;
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.events = {u"TRUNCATE"_s};
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.body.clear();
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.comment = u"x"_s;
+        QVERIFY(!m_dialect.triggerChanges(change));
+
+        const owl::ObjectPath database
+            = owl::ObjectPath{}.child({.kind = owl::kind::Database, .name = u"shop"_s, .oid = {}});
+        // Dropped by name in its database, from the database's group or its table's.
+        QCOMPARE(
+            sql(m_dialect.dropObject(
+                database.child({.kind = owl::kind::Group, .name = owl::group::Tables, .oid = {}})
+                    .child({.kind = owl::kind::Table, .name = u"orders"_s, .oid = {}})
+                    .child({.kind = owl::kind::Group, .name = owl::group::Triggers, .oid = {}})
+                    .child({.kind = owl::kind::Trigger, .name = u"stamp"_s, .oid = {}}),
+                false)),
+            QStringList{u"DROP TRIGGER `shop`.`stamp`"_s});
+        const owl::ObjectPath event
+            = database.child({.kind = owl::kind::Group, .name = owl::group::Events, .oid = {}})
+                  .child({.kind = owl::kind::Event, .name = u"purge"_s, .oid = {}});
+        QCOMPARE(sql(m_dialect.dropObject(event, false)),
+                 QStringList{u"DROP EVENT `shop`.`purge`"_s});
+        QVERIFY(!m_dialect.dropObject(event, true));
+    }
+
+    void eventChanges()
+    {
+        owl::EventDef e;
+        e.schema = u"shop"_s;
+        e.name = u"purge"_s;
+        e.interval = u"1"_s;
+        e.unit = u"DAY"_s;
+        e.starts = u"2027-01-01 03:00:00"_s;
+        e.comment = u"Old carts"_s;
+        e.body = u"DELETE FROM cart WHERE created < NOW() - INTERVAL 30 DAY;"_s;
+        owl::EventChange change;
+        change.before.schema = u"shop"_s;
+        change.after = e;
+        owl::Result<owl::DdlPlan> plan = m_dialect.eventChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE EVENT `shop`.`purge`\n"
+                             "ON SCHEDULE EVERY 1 DAY STARTS '2027-01-01 03:00:00'\n"
+                             "ON COMPLETION NOT PRESERVE\nENABLE\nCOMMENT 'Old carts'\n"
+                             "DO DELETE FROM cart WHERE created < NOW() - INTERVAL 30 DAY"_s});
+        // Once, at an expression; kept after it ran, disabled.
+        change.after = e;
+        change.after.interval.clear();
+        change.after.unit.clear();
+        change.after.starts.clear();
+        change.after.at = u"CURRENT_TIMESTAMP + INTERVAL 1 HOUR"_s;
+        change.after.preserve = true;
+        change.after.status = u"DISABLED"_s;
+        change.after.comment.clear();
+        change.after.definer = u"CURRENT_USER"_s;
+        QCOMPARE(sql(m_dialect.eventChanges(change)),
+                 QStringList{u"CREATE DEFINER = CURRENT_USER EVENT `shop`.`purge`\n"
+                             "ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR\n"
+                             "ON COMPLETION PRESERVE\nDISABLE\n"
+                             "DO DELETE FROM cart WHERE created < NOW() - INTERVAL 30 DAY"_s});
+        // A changed event: only what changed, the name with RENAME TO.
+        change.before = e;
+        change.after = e;
+        QVERIFY(sql(m_dialect.eventChanges(change)).isEmpty());
+        change.after.name = u"purge_carts"_s;
+        change.after.interval = u"1:30"_s;
+        change.after.unit = u"HOUR_MINUTE"_s;
+        change.after.status = u"REPLICA"_s;
+        plan = m_dialect.eventChanges(change);
+        QCOMPARE(sql(plan),
+                 QStringList{u"ALTER EVENT `shop`.`purge`\n"
+                             "ON SCHEDULE EVERY '1:30' HOUR_MINUTE STARTS '2027-01-01 03:00:00'\n"
+                             "RENAME TO `shop`.`purge_carts`\nDISABLE ON SLAVE"_s});
+        QVERIFY(!plan->steps.first().destructive);
+        change.after = e;
+        change.after.body = u"DELETE FROM cart"_s;
+        change.after.comment.clear();
+        QCOMPARE(sql(m_dialect.eventChanges(change)),
+                 QStringList{u"ALTER EVENT `shop`.`purge`\nCOMMENT ''\nDO DELETE FROM cart"_s});
+
+        // The checks.
+        const auto refused = [&](const std::function<void(owl::EventDef &)> &edit) {
+            owl::EventChange c;
+            c.before.schema = u"shop"_s;
+            c.after = e;
+            edit(c.after);
+            return !m_dialect.eventChanges(c);
+        };
+        QVERIFY(refused([](owl::EventDef &d) { d.name.clear(); }));
+        QVERIFY(refused([](owl::EventDef &d) { d.body.clear(); }));
+        QVERIFY(refused([](owl::EventDef &d) { d.interval.clear(); })); // no schedule
+        QVERIFY(refused([](owl::EventDef &d) { d.at = u"2027-01-01"_s; })); // both
+        QVERIFY(refused([](owl::EventDef &d) { d.unit = u"FORTNIGHT"_s; }));
+        QVERIFY(refused([](owl::EventDef &d) { d.status = u"PAUSED"_s; }));
+        QVERIFY(refused([](owl::EventDef &d) {
+            d.interval.clear();
+            d.at = u"2027-01-01"_s; // with STARTS
+        }));
     }
 };
 

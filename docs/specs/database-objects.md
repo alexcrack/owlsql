@@ -197,12 +197,35 @@ Built in the core and app (b1, decision 257) and the UI (b2, decision 258).
   function** opening its editor) and its arguments, **Enabled** (Origin / Always / Replica /
   Disabled), transition tables (`REFERENCING`). MySQL: **Order** (Follows / Precedes another
   trigger), **Definer**, the body. SQLite: the body (`BEGIN … END`).
-- Applying: `CREATE OR REPLACE TRIGGER` on PostgreSQL 14+ and MariaDB; elsewhere `DROP` + `CREATE`
-  (in one transaction where DDL is transactional). Enabling or disabling is `ALTER TABLE … ENABLE /
-  DISABLE TRIGGER`.
+- Where they open: a PostgreSQL trigger only under its table (`… / Tables / t / Triggers /
+  trigger`, with its OID); MySQL and SQLite triggers under their table or the database's Triggers
+  group. A new trigger under a table starts on that table; from the database's group the table is
+  picked (`EditChoices::tables`: tables and views on PostgreSQL and SQLite, base tables on MySQL).
+- Applying, **PostgreSQL**: a rename is `ALTER TRIGGER … RENAME TO` (the OID stays), the state
+  `ALTER TABLE … ENABLE [ALWAYS | REPLICA] / DISABLE TRIGGER`, the comment `COMMENT ON TRIGGER`;
+  any other change drops and creates the trigger in one transaction (not destructive: nothing is
+  lost if it fails), its state and comment restated. `CREATE OR REPLACE TRIGGER` isn't used, so
+  PostgreSQL 13 works the same. Constraint triggers are only renamed; internal ones (foreign keys')
+  aren't opened.
+- Applying, **MySQL and MariaDB**: every change drops and creates the trigger, destructive and not
+  one transaction (the preview says the old one is gone if the new one fails); MariaDB's `CREATE
+  OR REPLACE` isn't used, as for routines. The order is read as **Follows** the trigger before it
+  (`ACTION_ORDER`), so a recreated trigger keeps its place. One event per trigger, row level only,
+  no WHEN, no comments.
+- Applying, **SQLite**: every change drops and creates the trigger in one transaction. Row level
+  only, one event, `UPDATE OF` columns and WHEN; no comments. The text is read back from
+  `sqlite_schema` by `parseCreateTrigger()`.
 - Events (MySQL): name, **Schedule** (At a time / Every n units with Starts and Ends), **On
-  completion preserve**, **Status** (Enabled / Disabled / Disabled on replica), **Definer**, the
-  body. `ALTER EVENT` for every change but the name's.
+  completion preserve**, **Status** (Enabled / Disabled / Disabled on replica, written `DISABLE ON
+  SLAVE`), **Comment**, **Definer**, the body. A new event starts every 1 day with `BEGIN … END`.
+  Every change, the name's too (`RENAME TO`), is one `ALTER EVENT` with only the clauses that
+  changed; dropped with `DROP EVENT`. An event lists no dependencies. Times are read with
+  `DATE_FORMAT` and quoted when written; MySQL 5.7 and MariaDB keep them as `TIMESTAMP`s (up to
+  2038).
+- Dependencies: a trigger uses its table (and, on PostgreSQL, its function; on SQLite, what its
+  body and WHEN name); nothing uses a trigger.
+
+Built in the core and app (c1, decision 259); the forms come with c2.
 
 ### 3.4 Sequences
 
@@ -256,8 +279,8 @@ Built in the core and app (b1, decision 257) and the UI (b2, decision 258).
 |---|---|---|---|
 | Views | ✓ (`OR REPLACE`; security invoker 15+) | ✓ (`OR REPLACE` / `ALTER VIEW`) | ✓ (drop + create) |
 | Materialized views | ✓ | — | — |
-| Functions, procedures | ✓ | ✓ (drop + create; MariaDB `OR REPLACE`) | — |
-| Triggers | ✓ (`OR REPLACE` 14+) | ✓ (drop + create; MariaDB `OR REPLACE`) | ✓ |
+| Functions, procedures | ✓ | ✓ (drop + create) | — |
+| Triggers | ✓ (in place, or drop + create in a transaction) | ✓ (drop + create) | ✓ (drop + create) |
 | Events | — | ✓ | — |
 | Sequences | ✓ | MariaDB 10.3+ | — |
 | Types, extensions | ✓ | — | — |
@@ -292,7 +315,7 @@ the earlier steps done, and the error names the step that failed.
 
 ## 6. API
 
-- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1):
+- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
@@ -300,40 +323,49 @@ the earlier steps done, and the error names the step that failed.
     default). `ICatalog::routine(path)` → `RoutineDef{schema, name, kind, arguments (mode, name,
     type, defaultValue), returnType, returnsTable, language, body, standardBody, comment,
     volatility, strict, securityDefiner, leakproof, parallel, cost, rows, config, deterministic,
-    dataAccess, definer, sqlSecurity, oid}`; `EditChoices::languages`. Later slices:
-    `trigger()`, `event()`, `sequence()`, `type()`, `extension()`, `role()` → `TriggerDef`
-    (extended from today's table-level one), `EventDef`, `SequenceDef`, `TypeDef`,
-    `ExtensionDef`, `RoleDef` with `PrivilegeDef` rows; `dependencies()` covering them;
-    `children()` lists Roles / Users and MariaDB's Sequences; `editChoices()` gains trigger
-    functions, privileges per object kind, authentication plugins.
-  - `IDialect::viewChanges(ViewChange)` and `routineChanges(RoutineChange)` → `Result<DdlPlan>` (and
-    per kind later); `checkViewChange()` and `checkRoutineChange()` hold the checks every engine
-    shares, `routineArguments()` writes an argument list. `dropRoutine(def, cascade)` drops a
-    function or procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text.
-    `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says which kinds and fields the engine
-    edits (views, comments, check option, security barrier / invoker, algorithm, definer, whether
-    views are replaced in place, `DROP … CASCADE`, materialized views; routines, PostgreSQL's
-    options or MySQL's characteristics, replace in place, rename, overloads).
-    `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP` (views, materialized
-    views, tables; more kinds with their slices); `refreshMaterializedView(path, concurrently)` →
-    one `REFRESH MATERIALIZED VIEW`. A rename is an edit of the name through the kind's
-    `*Changes()`.
-- **App**: `ObjectAction` (Drop… / Rename… / Refresh…: `prepare(sessionId, path, "drop" |
-  "rename" | "refresh")` — it reads a function or procedure first, for its arguments — `newName`,
-  `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`, `statements`,
-  `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement` and
-  `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
-  `creating`, `original` / `values` as maps (a view's or a routine's fields; a routine's
-  `arguments`, `returnsTable` and `config` set whole), `changed`, `recreate`, `columns`, `indexes`
-  with `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`,
-  `types` and `languages` (routines), `callText` (Run…), `dependencies` / `dependenciesError`,
-  `features`, `lockReason`, `set(field, value)`, `statements`, `previewError`, `destructive`,
-  `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`,
-  `apply()` with `applying`, `applyError`, `failedStatement` and `applied(path)`; loading and
-  errors as `TableStructure`'s. A new routine starts from a body (`BEGIN … END`); after it is
-  created, or given a new signature, on PostgreSQL the editor reads its new OID by the input
-  argument types before `applied(path)`. `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans
-  for both and the structure editor.
+    dataAccess, definer, sqlSecurity, oid}`; `EditChoices::languages`. `ICatalog::trigger(path)` →
+    `TriggerDef` (the table structure's, extended: `schema, table, updateColumns, forEachRow,
+    when, body, function, functionArguments, enabled` (ORIGIN / ALWAYS / REPLICA / DISABLED),
+    `oldTable, newTable, constraint, comment, order` (FOLLOWS / PRECEDES), `orderTrigger,
+    definer, oid`); `ICatalog::event(path)` → `EventDef{schema, name, at, interval, unit, starts,
+    ends, preserve, status, comment, definer, body}`; `EditChoices::tables` and
+    `triggerFunctions`. Later slices: `sequence()`, `type()`, `extension()`, `role()` →
+    `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with `PrivilegeDef` rows;
+    `dependencies()` covering them; `children()` lists Roles / Users and MariaDB's Sequences;
+    `editChoices()` gains privileges per object kind, authentication plugins.
+  - `IDialect::viewChanges(ViewChange)`, `routineChanges(RoutineChange)`,
+    `triggerChanges(TriggerChange)` and `eventChanges(EventChange)` → `Result<DdlPlan>` (and per
+    kind later); `checkViewChange()`, `checkRoutineChange()`, `checkTriggerChange(change, features)`
+    and `checkEventChange()` hold the checks every engine shares, `routineArguments()` writes an
+    argument list. `dropRoutine(def, cascade)` drops a function or procedure (PostgreSQL by its
+    arguments); `routineCall(def)` is Run…'s text. `IDialect::objectEditFeatures()` →
+    `ObjectEditFeatures` says which kinds and fields the engine edits (views, comments, check
+    option, security barrier / invoker, algorithm, definer, whether views are replaced in place,
+    `DROP … CASCADE`, materialized views; routines, PostgreSQL's options or MySQL's characteristics,
+    replace in place, rename, overloads; triggers, a function or a body, several events, TRUNCATE,
+    statement level, WHEN, `UPDATE OF`, enabling, transition tables, comments, order, definer,
+    rename; events). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
+    (views, materialized views, tables, triggers — `ON` the table on PostgreSQL — and events; more
+    kinds with their slices); `refreshMaterializedView(path, concurrently)` → one `REFRESH
+    MATERIALIZED VIEW`. A rename is an edit of the name through the kind's `*Changes()`.
+- **App**: `ObjectAction` (Drop… / Rename… / Refresh…: `prepare(sessionId, path, "drop" | "rename" |
+  "refresh")` — it reads a function or procedure first, for its arguments, and a trigger or event to
+  rename it — `newName`, `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`,
+  `statements`, `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement`
+  and `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
+  `creating`, `original` / `values` as maps (a view's, a routine's, a trigger's or an event's
+  fields; a routine's `arguments`, `returnsTable` and `config`, a trigger's `events`,
+  `updateColumns` and `functionArguments` set whole), `changed`, `recreate`, `columns`, `indexes`
+  with `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `types`
+  and `languages` (routines), `tables` and `triggerFunctions` (triggers), `callText` (Run…),
+  `dependencies` / `dependenciesError`, `features`, `lockReason`, `set(field, value)`, `statements`,
+  `previewError`, `destructive`, `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`,
+  `discard()`, `reload()`, `apply()` with `applying`, `applyError`, `failedStatement` and
+  `applied(path)`; loading and errors as `TableStructure`'s. A new routine starts from a body
+  (`BEGIN … END`); after it is created, or given a new signature, on PostgreSQL the editor reads its
+  new OID by the input argument types before `applied(path)`; a PostgreSQL trigger's by its name on
+  its table. `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for both and the structure
+  editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
   `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
   `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors (`openObjectEditor()`,
@@ -377,7 +409,18 @@ the earlier steps done, and the error names the step that failed.
   drive `ObjectEditor` and `ObjectAction` on both engines: a function created (the tab on its
   OID), a view calling it in its dependencies, a body and comment applied, a new argument
   (refused while the view uses it, then the tab on the new OID), Rename, Drop, a procedure
-  created. Later: a role created with a password
+  created. Triggers and events (decision 259): the dialect tests plan them on the three engines
+  (create with every clause, in place, drop and create, the checks; MySQL's events created at a
+  time or recurring and altered clause by clause) and `parseCreateTrigger()` reads SQLite's texts
+  (TEMP, IF NOT EXISTS, no timing, comments and strings naming BEGIN / END, CASE … END);
+  `tst_sqlite_catalog::triggers`, `tst_pg_catalog::triggers` (PostgreSQL 13 and 18: row and
+  statement level, `UPDATE OF`, WHEN, arguments, transition tables, disabled, commented, copied and
+  read back equal, renamed in place keeping the OID, redefined, dependencies) and
+  `tst_mysql_catalog::triggersAndEvents` (MySQL 8.4 and 5.7, MariaDB 11.8 and 10.6: FOLLOWS kept
+  through a recreate, events created, altered and renamed in one statement, disabled on
+  replicas). `tst_session_servers::editsTriggers*` and `tst_table_browser::triggers` drive
+  `ObjectEditor` and `ObjectAction`: a trigger created under its table, changed, renamed, dropped;
+  a MySQL event created, rescheduled, renamed, dropped. Later: a role created with a password
   logs in, grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
@@ -416,7 +459,12 @@ directly; ownership changes beyond `OWNER TO` in the form.
   - **b2.** UI: the routine form with returns and options, the Arguments tab, the body editor,
     Run…; New Function… / New Procedure…, Edit…, Rename… and Drop… in the tree (decision 258).
     Built.
-- **c.** Triggers and MySQL events.
+- **c.** Triggers and MySQL events:
+  - **c1.** Core + app: `TriggerDef` extended, `EventDef`, `ICatalog::trigger()` / `event()`,
+    `triggerChanges()` / `eventChanges()` on the three engines, their drops; `ObjectEditor` and
+    `ObjectAction` for them (decision 259). Built.
+  - **c2.** UI: the trigger and event forms, New Trigger… / New Event…, Edit…, Rename… and Drop…
+    in the tree.
 - **d.** Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
 - **e.** Users and roles:
   - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords.

@@ -626,7 +626,21 @@ ObjectEditFeatures MySqlDialect::objectEditFeatures() const
             .routineCharacteristics = true,
             .replaceRoutine = false,
             .routineRename = false,
-            .routineOverloads = false};
+            .routineOverloads = false,
+            .triggers = true,
+            .triggerFunction = false,
+            .triggerEvents = false,
+            .triggerTruncate = false,
+            .triggerStatements = false,
+            .triggerWhen = false,
+            .triggerColumns = false,
+            .triggerEnable = false,
+            .triggerTransitionTables = false,
+            .triggerComments = false,
+            .triggerOrder = true,
+            .triggerDefiner = true,
+            .triggerRename = false,
+            .events = true};
 }
 
 namespace {
@@ -811,6 +825,145 @@ Result<DdlPlan> MySqlDialect::routineChanges(const RoutineChange &change) const
                                   "old one is gone"_s.arg(noun, before.name),
                           .failIfRows = false};
     plan.steps << step(createRoutine(*this, after));
+    return plan;
+}
+
+namespace {
+
+// A trigger's or event's statement, without the ';' that would end CREATE early.
+QString bodyText(const QString &body)
+{
+    QString out = body.trimmed();
+    while (out.endsWith(u';'))
+        out = out.chopped(1).trimmed();
+    return out;
+}
+
+QString createTrigger(const MySqlDialect &dialect, const TriggerDef &t)
+{
+    QString sql = u"CREATE"_s;
+    if (!t.definer.isEmpty())
+        sql += u" DEFINER = "_s + definerClause(dialect, t.definer);
+    sql += u" TRIGGER %1.%2 %3 %4 ON %1.%5 FOR EACH ROW"_s.arg(
+        dialect.quoteIdentifier(t.schema), dialect.quoteIdentifier(t.name), t.timing,
+        t.events.first(), dialect.quoteIdentifier(t.table));
+    if (!t.order.isEmpty())
+        sql += u' ' + t.order + u' ' + dialect.quoteIdentifier(t.orderTrigger.trimmed());
+    return sql + u'\n' + bodyText(t.body);
+}
+
+// A time as the server shows it ("2027-01-01 00:00:00") is quoted; anything else is an
+// expression, written as it is.
+QString eventTime(const MySqlDialect &dialect, const QString &time)
+{
+    static const QRegularExpression timestamp(
+        u"^\\d{4}-\\d{2}-\\d{2}( \\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?)?$"_s);
+    const QString t = time.trimmed();
+    return timestamp.match(t).hasMatch() ? dialect.quoteLiteral(Value::text(t)) : t;
+}
+
+QString eventSchedule(const MySqlDialect &dialect, const EventDef &e)
+{
+    if (!e.at.trimmed().isEmpty())
+        return u"ON SCHEDULE AT "_s + eventTime(dialect, e.at);
+    // A number as it is; "1:30" (HOUR_MINUTE…) quoted.
+    static const QRegularExpression number(u"^\\d+(\\.\\d+)?$"_s);
+    const QString interval = e.interval.trimmed();
+    QString sql = u"ON SCHEDULE EVERY %1 %2"_s.arg(
+        number.match(interval).hasMatch() || interval.startsWith(u'\'')
+            ? interval
+            : dialect.quoteLiteral(Value::text(interval)),
+        e.unit);
+    if (!e.starts.trimmed().isEmpty())
+        sql += u" STARTS "_s + eventTime(dialect, e.starts);
+    if (!e.ends.trimmed().isEmpty())
+        sql += u" ENDS "_s + eventTime(dialect, e.ends);
+    return sql;
+}
+
+QString eventStatus(const EventDef &e)
+{
+    return e.status == u"DISABLED" ? u"DISABLE"_s
+        : e.status == u"REPLICA"   ? u"DISABLE ON SLAVE"_s
+                                   : u"ENABLE"_s;
+}
+
+QString eventCompletion(const EventDef &e)
+{
+    return e.preserve ? u"ON COMPLETION PRESERVE"_s : u"ON COMPLETION NOT PRESERVE"_s;
+}
+
+} // namespace
+
+Result<DdlPlan> MySqlDialect::triggerChanges(const TriggerChange &change) const
+{
+    if (Result<void> ok = checkTriggerChange(change, objectEditFeatures()); !ok)
+        return fail(ok.error());
+    const TriggerDef &before = change.before;
+    const TriggerDef &after = change.after;
+    if (!after.comment.isEmpty())
+        return fail(DbError::Category::Unsupported, u"MySQL triggers have no comments."_s);
+    DdlPlan plan;
+    if (!change.creates() && after == before)
+        return plan;
+    if (!change.creates()) {
+        // No ALTER TRIGGER and no rename: drop it and create it again.
+        plan.steps << DdlStep{.sql = u"DROP TRIGGER %1.%2"_s.arg(quoteIdentifier(before.schema),
+                                                                 quoteIdentifier(before.name)),
+                              .destructive = true,
+                              .note = u"Drops trigger %1 and creates it again (MySQL can't "
+                                      "change one): if the new one fails, the old one is "
+                                      "gone"_s.arg(before.name),
+                              .failIfRows = false};
+    }
+    plan.steps << step(createTrigger(*this, after));
+    return plan;
+}
+
+Result<DdlPlan> MySqlDialect::eventChanges(const EventChange &change) const
+{
+    if (Result<void> ok = checkEventChange(change); !ok)
+        return fail(ok.error());
+    const EventDef &before = change.before;
+    const EventDef &after = change.after;
+    const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
+    DdlPlan plan;
+    if (change.creates()) {
+        QString sql = u"CREATE"_s;
+        if (!after.definer.isEmpty())
+            sql += u" DEFINER = "_s + definerClause(*this, after.definer);
+        sql += u" EVENT "_s + name + u'\n' + eventSchedule(*this, after) + u'\n'
+            + eventCompletion(after) + u'\n' + eventStatus(after);
+        if (!after.comment.isEmpty())
+            sql += u"\nCOMMENT "_s + quoteLiteral(Value::text(after.comment));
+        plan.steps << step(sql + u"\nDO "_s + bodyText(after.body));
+        return plan;
+    }
+    // ALTER EVENT takes every change, the name's too: only what changed.
+    QStringList clauses;
+    if (after.at != before.at || after.interval != before.interval || after.unit != before.unit
+        || after.starts != before.starts || after.ends != before.ends)
+        clauses << eventSchedule(*this, after);
+    if (after.preserve != before.preserve)
+        clauses << eventCompletion(after);
+    if (after.name != before.name)
+        clauses << u"RENAME TO "_s + name;
+    if (after.status != before.status)
+        clauses << eventStatus(after);
+    if (after.comment != before.comment)
+        clauses << u"COMMENT "_s + quoteLiteral(Value::text(after.comment));
+    if (bodyText(after.body) != bodyText(before.body))
+        clauses << u"DO "_s + bodyText(after.body);
+    const bool definer = after.definer != before.definer && !after.definer.isEmpty();
+    if (clauses.isEmpty() && !definer)
+        return plan;
+    QString sql = u"ALTER"_s;
+    if (definer)
+        sql += u" DEFINER = "_s + definerClause(*this, after.definer);
+    sql += u" EVENT "_s + quoteIdentifier(before.schema) + u'.' + quoteIdentifier(before.name);
+    if (!clauses.isEmpty())
+        sql += u'\n' + clauses.join(u'\n');
+    plan.steps << step(sql);
     return plan;
 }
 

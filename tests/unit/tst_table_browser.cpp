@@ -739,6 +739,97 @@ private slots:
         QVERIFY(table.statements().isEmpty());
     }
 
+    // A SQLite trigger through the object editor and Rename… / Drop… (decision 259): created
+    // from the database's group, its table picked; changed (dropped and created in one
+    // transaction); renamed; dropped. No events in SQLite.
+    void triggers()
+    {
+        const ObjectPath group
+            = ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"main"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Triggers, .oid = {}});
+        ObjectEditor created(m_manager.get());
+        created.setSessionId(m_sessionId);
+        created.setPath(
+            group.child({.kind = owl::kind::Trigger, .name = {}, .oid = {}}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QVERIFY(created.isCreating());
+        QCOMPARE(created.lockReason(), QString());
+        QTRY_VERIFY(created.tables().contains(u"item"_s));
+        QVERIFY(created.tables().contains(u"cheap"_s)); // INSTEAD OF on views
+        QVERIFY(created.features().value(u"triggerWhen"_s).toBool());
+        QVERIFY(!created.features().value(u"events"_s).toBool());
+        QVERIFY(!created.set(u"function"_s, u"f"_s)); // PostgreSQL's
+        QVERIFY(!created.set(u"forEachRow"_s, false));
+        QVERIFY(created.set(u"name"_s, u"item_note"_s));
+        QVERIFY(created.set(u"table"_s, u"item"_s));
+        QVERIFY(created.set(u"timing"_s, u"after"_s));
+        QVERIFY(created.set(u"events"_s, QStringList{u"UPDATE"_s}));
+        QVERIFY(created.set(u"updateColumns"_s, QStringList{u"price"_s}));
+        QVERIFY(created.set(u"when"_s, u"new.price > 100"_s));
+        QVERIFY(created.set(u"body"_s, u"UPDATE item SET note = 'pricey' WHERE id = new.id"_s));
+        QVERIFY2(created.previewError().isEmpty(), qPrintable(created.previewError()));
+        QCOMPARE(created.statements().size(), 1);
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_VERIFY(!created.isApplying());
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QCOMPARE(createdSpy.count(), 1);
+        QTRY_VERIFY(!created.isCreating() && !created.isLoading());
+        QCOMPARE(created.original().value(u"timing"_s).toString(), u"AFTER"_s);
+        QCOMPARE(created.original().value(u"when"_s).toString(), u"new.price > 100"_s);
+        QCOMPARE(created.changeCount(), 0);
+
+        // The trigger works, then changes: dropped and created again.
+        execInTarget({u"UPDATE item SET price = 150 WHERE id = 7"_s});
+        QCOMPARE(targetRows(u"SELECT note FROM item WHERE id = 7"_s), QStringList{u"pricey"_s});
+        QVERIFY(created.set(u"when"_s, u"new.price > 200"_s));
+        QCOMPARE(created.statements().size(), 2);
+        QVERIFY(created.isTransactional());
+        QVERIFY(created.destructive().isEmpty());
+        created.apply();
+        QTRY_VERIFY(!created.isApplying());
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QTRY_COMPARE(created.original().value(u"when"_s).toString(), u"new.price > 200"_s);
+
+        const ObjectPath path = ObjectPath::fromVariant(created.path());
+        ObjectAction rename(m_manager.get());
+        rename.prepare(m_sessionId, path.toVariant(), u"rename"_s);
+        QTRY_VERIFY(!rename.isLoading());
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"item_pricey"_s);
+        QCOMPARE(rename.statements().size(), 2);
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE(renamed.count(), 1);
+        QCOMPARE(rename.error(), QString());
+        QCOMPARE(targetRows(u"SELECT name FROM sqlite_schema WHERE type = 'trigger'"_s),
+                 QStringList{u"item_pricey"_s});
+
+        ObjectAction drop(m_manager.get());
+        drop.prepare(m_sessionId,
+                     ObjectPath::fromVariant(renamed.first().first().toList()).toVariant(),
+                     u"drop"_s);
+        QCOMPARE(drop.statements(), QStringList{u"DROP TRIGGER \"main\".\"item_pricey\""_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE(dropped.count(), 1);
+        QVERIFY(targetRows(u"SELECT name FROM sqlite_schema WHERE type = 'trigger'"_s).isEmpty());
+        execInTarget({u"UPDATE item SET price = 10.5, note = 'n7' WHERE id = 7"_s});
+
+        // SQLite has no events.
+        ObjectEditor event(m_manager.get());
+        event.setSessionId(m_sessionId);
+        event.setPath(ObjectPath{}
+                          .child({.kind = owl::kind::Database, .name = u"main"_s, .oid = {}})
+                          .child({.kind = owl::kind::Group, .name = owl::group::Events, .oid = {}})
+                          .child({.kind = owl::kind::Event, .name = {}, .oid = {}})
+                          .toVariant());
+        event.componentComplete();
+        QVERIFY(!event.lockReason().isEmpty() || !event.error().isEmpty());
+    }
+
     void errorsAndDisconnecting()
     {
         TableBrowser browser(m_manager.get());

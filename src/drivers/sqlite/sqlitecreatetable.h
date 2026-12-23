@@ -44,4 +44,19 @@ struct CreateViewInfo
 
 std::optional<CreateViewInfo> parseCreateView(const QString &sql);
 
+// A trigger's CREATE TRIGGER text (decision 259): what the trigger editor edits and creates
+// again. nullopt when the text isn't a CREATE TRIGGER it can follow.
+struct CreateTriggerInfo
+{
+    QString name;
+    QString timing; // BEFORE (also when left out), AFTER, INSTEAD OF
+    QString event; // INSERT, UPDATE, DELETE
+    QStringList updateColumns;
+    QString table;
+    QString when; // the condition as written, without WHEN
+    QString body; // the statements between BEGIN and END, as written
+};
+
+std::optional<CreateTriggerInfo> parseCreateTrigger(const QString &sql);
+
 } // namespace owl::sqlite

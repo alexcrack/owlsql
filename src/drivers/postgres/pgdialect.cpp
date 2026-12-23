@@ -445,7 +445,21 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .routineCharacteristics = false,
             .replaceRoutine = true,
             .routineRename = true,
-            .routineOverloads = true};
+            .routineOverloads = true,
+            .triggers = true,
+            .triggerFunction = true,
+            .triggerEvents = true,
+            .triggerTruncate = true,
+            .triggerStatements = true,
+            .triggerWhen = true,
+            .triggerColumns = true,
+            .triggerEnable = true,
+            .triggerTransitionTables = true,
+            .triggerComments = true,
+            .triggerOrder = false,
+            .triggerDefiner = false,
+            .triggerRename = true,
+            .events = false};
 }
 
 namespace {
@@ -827,6 +841,132 @@ Result<DdlPlan> PgDialect::routineChanges(const RoutineChange &change) const
         plan.steps << step(createRoutine(*this, after, true));
     if (after.comment != before.comment)
         plan.steps << comment();
+    return plan;
+}
+
+namespace {
+
+QString triggerTable(const PgDialect &dialect, const TriggerDef &t)
+{
+    return dialect.quoteIdentifier(t.schema) + u'.' + dialect.quoteIdentifier(t.table);
+}
+
+QString createTrigger(const PgDialect &dialect, const TriggerDef &t)
+{
+    QStringList events;
+    for (const QString &event : t.events) {
+        if (event == u"UPDATE" && !t.updateColumns.isEmpty())
+            events << u"UPDATE OF "_s + quoteList(dialect, t.updateColumns);
+        else
+            events << event;
+    }
+    QString sql
+        = u"CREATE TRIGGER %1 %2 %3 ON %4"_s.arg(dialect.quoteIdentifier(t.name), t.timing,
+                                                 events.join(u" OR "_s), triggerTable(dialect, t));
+    if (!t.oldTable.isEmpty() || !t.newTable.isEmpty()) {
+        sql += u"\nREFERENCING"_s;
+        if (!t.oldTable.isEmpty())
+            sql += u" OLD TABLE AS "_s + dialect.quoteIdentifier(t.oldTable);
+        if (!t.newTable.isEmpty())
+            sql += u" NEW TABLE AS "_s + dialect.quoteIdentifier(t.newTable);
+    }
+    sql += t.forEachRow ? u"\nFOR EACH ROW"_s : u"\nFOR EACH STATEMENT"_s;
+    if (!t.when.trimmed().isEmpty())
+        sql += u"\nWHEN ("_s + t.when.trimmed() + u')';
+    QStringList arguments;
+    for (const QString &argument : t.functionArguments)
+        arguments << dialect.quoteLiteral(Value::text(argument));
+    sql += u"\nEXECUTE FUNCTION %1(%2)"_s.arg(t.function.trimmed(), arguments.join(u", "_s));
+    return sql;
+}
+
+// ALTER TABLE … ENABLE [ALWAYS | REPLICA] / DISABLE TRIGGER.
+QString enableTrigger(const PgDialect &dialect, const TriggerDef &t)
+{
+    const QString how = t.enabled == u"DISABLED" ? u"DISABLE"_s
+        : t.enabled == u"ALWAYS"                 ? u"ENABLE ALWAYS"_s
+        : t.enabled == u"REPLICA"                ? u"ENABLE REPLICA"_s
+                                                 : u"ENABLE"_s;
+    return u"ALTER TABLE %1 %2 TRIGGER %3"_s.arg(triggerTable(dialect, t), how,
+                                                 dialect.quoteIdentifier(t.name));
+}
+
+} // namespace
+
+Result<DdlPlan> PgDialect::triggerChanges(const TriggerChange &change) const
+{
+    if (Result<void> ok = checkTriggerChange(change, objectEditFeatures()); !ok)
+        return fail(ok.error());
+    const TriggerDef &before = change.before;
+    const TriggerDef &after = change.after;
+    const auto comment = [&] {
+        return step(u"COMMENT ON TRIGGER %1 ON %2 IS %3"_s.arg(quoteIdentifier(after.name),
+                                                               triggerTable(*this, after),
+                                                               commentText(*this, after.comment)));
+    };
+    DdlPlan plan;
+    plan.transactional = true;
+    // Created enabled, without a comment: restated when they differ.
+    const auto create = [&] {
+        plan.steps << step(createTrigger(*this, after));
+        if (after.enabled != u"ORIGIN")
+            plan.steps << step(enableTrigger(*this, after));
+        if (!after.comment.isEmpty())
+            plan.steps << comment();
+    };
+    if (change.creates()) {
+        if (after.constraint)
+            return fail(DbError::Category::Unsupported,
+                        u"Constraint triggers are created with SQL."_s);
+        create();
+        return plan;
+    }
+    const bool defined = after.table != before.table || after.timing != before.timing
+        || after.events != before.events || after.updateColumns != before.updateColumns
+        || after.forEachRow != before.forEachRow || after.when.trimmed() != before.when.trimmed()
+        || after.function.trimmed() != before.function.trimmed()
+        || after.functionArguments != before.functionArguments || after.oldTable != before.oldTable
+        || after.newTable != before.newTable;
+    if (defined) {
+        if (before.constraint)
+            return fail(DbError::Category::Unsupported,
+                        u"Constraint triggers can only be renamed, enabled and commented here."_s);
+        // In one transaction: nothing is lost (a trigger has no grants or dependents).
+        plan.steps << step(u"DROP TRIGGER %1 ON %2"_s.arg(quoteIdentifier(before.name),
+                                                          triggerTable(*this, before)));
+        create();
+        return plan;
+    }
+    if (after.name != before.name) {
+        plan.steps << step(u"ALTER TRIGGER %1 ON %2 RENAME TO %3"_s.arg(
+            quoteIdentifier(before.name), triggerTable(*this, before),
+            quoteIdentifier(after.name)));
+    }
+    if (after.enabled != before.enabled)
+        plan.steps << step(enableTrigger(*this, after));
+    if (after.comment != before.comment)
+        plan.steps << comment();
+    return plan;
+}
+
+// A trigger is named on its table: DROP TRIGGER name ON schema.table.
+Result<DdlPlan> PgDialect::dropObject(const ObjectPath &path, bool cascade) const
+{
+    if (path.isRoot() || path.last().kind != kind::Trigger)
+        return SqlDialect::dropObject(path, cascade);
+    const QString table = path.find(kind::Table);
+    if (path.last().name.isEmpty() || table.isEmpty())
+        return fail(DbError::Category::Other, u"Nothing to drop."_s);
+    DdlStep drop{.sql = u"DROP TRIGGER %1 ON %2.%3"_s.arg(quoteIdentifier(path.last().name),
+                                                          quoteIdentifier(path.find(kind::Schema)),
+                                                          quoteIdentifier(table)),
+                 .destructive = true,
+                 .note = u"Drops trigger %1"_s.arg(path.last().name),
+                 .failIfRows = false};
+    if (cascade)
+        drop.sql += u" CASCADE"_s;
+    DdlPlan plan;
+    plan.steps << drop;
     return plan;
 }
 

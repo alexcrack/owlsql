@@ -490,7 +490,32 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
                                           "lanname COLLATE \"C\""));
     if (!languages)
         return fail(languages.error());
+    // A trigger's table (tables, partitioned tables, views) and its function (returning
+    // trigger), in the path's schema; functions as regproc prints them (qualified outside the
+    // search path).
+    auto tables = query(m_conn,
+                        QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c "
+                                       "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                       "WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v') "
+                                       "AND NOT c.relispartition ORDER BY c.relname COLLATE \"C\""),
+                        {Value::text(path.find(kind::Schema))});
+    if (!tables)
+        return fail(tables.error());
+    auto functions
+        = query(m_conn,
+                QStringLiteral("SELECT p.oid::regproc::text FROM pg_catalog.pg_proc p "
+                               "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                               "WHERE p.prorettype = 'pg_catalog.trigger'::regtype "
+                               "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                               "ORDER BY n.nspname <> $1, p.oid::regproc::text COLLATE \"C\""),
+                {Value::text(path.find(kind::Schema))});
+    if (!functions)
+        return fail(functions.error());
     EditChoices out;
+    for (const Row &r : *tables)
+        out.tables << text(r.at(0));
+    for (const Row &r : *functions)
+        out.triggerFunctions << text(r.at(0));
     for (const Row &r : *languages)
         out.languages << text(r.at(0));
     for (const Row &r : *types)
@@ -826,10 +851,146 @@ Result<RoutineDef> PgCatalog::routine(const ObjectPath &path)
     return out;
 }
 
+Result<TriggerDef> PgCatalog::trigger(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot() || path.last().kind != kind::Trigger)
+        return fail(badPath(path));
+    QString oid = path.last().oid;
+    if (oid.isEmpty()) {
+        Result<QString> table = relationOid(path);
+        if (!table)
+            return fail(table.error());
+        auto found = query(m_conn,
+                           QStringLiteral("SELECT oid FROM pg_catalog.pg_trigger "
+                                          "WHERE tgrelid = $1::oid AND tgname = $2"),
+                           {Value::text(*table), Value::text(path.last().name)});
+        if (!found)
+            return fail(found.error());
+        if (found->isEmpty())
+            return fail(badPath(path));
+        oid = text(found->first().at(0));
+    }
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT t.tgname, n.nspname, c.relname, t.tgtype, t.tgenabled, "
+            "t.tgfoid::pg_catalog.regproc::text, encode(t.tgargs, 'hex'), t.tgnargs, "
+            "array_to_string(ARRAY(SELECT a.attname FROM "
+            "unnest(t.tgattr::pg_catalog.int2[]) WITH ORDINALITY u(attnum, ord) "
+            "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = u.attnum "
+            "ORDER BY u.ord), chr(1)), "
+            "t.tgoldtable, t.tgnewtable, t.tgconstraint <> 0, "
+            "pg_catalog.pg_get_triggerdef(t.oid, true), "
+            "obj_description(t.oid, 'pg_trigger'), t.tgisinternal "
+            "FROM pg_catalog.pg_trigger t "
+            "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE t.oid = $1::oid"),
+        {Value::text(oid)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    if (boolean(r.at(14)))
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Internal triggers (a foreign key's) can't be edited."));
+    TriggerDef out;
+    out.oid = oid;
+    out.name = text(r.at(0));
+    out.schema = text(r.at(1));
+    out.table = text(r.at(2));
+    // tgtype: ROW 1, BEFORE 2, INSERT 4, DELETE 8, UPDATE 16, TRUNCATE 32, INSTEAD 64.
+    const qint64 type = integer(r.at(3));
+    out.forEachRow = (type & 1) != 0;
+    out.timing = (type & 64) != 0 ? QStringLiteral("INSTEAD OF")
+        : (type & 2) != 0         ? QStringLiteral("BEFORE")
+                                  : QStringLiteral("AFTER");
+    if ((type & 4) != 0)
+        out.events << QStringLiteral("INSERT");
+    if ((type & 16) != 0)
+        out.events << QStringLiteral("UPDATE");
+    if ((type & 8) != 0)
+        out.events << QStringLiteral("DELETE");
+    if ((type & 32) != 0)
+        out.events << QStringLiteral("TRUNCATE");
+    const QString enabled = text(r.at(4));
+    out.enabled = enabled == u"D" ? QStringLiteral("DISABLED")
+        : enabled == u"A"         ? QStringLiteral("ALWAYS")
+        : enabled == u"R"         ? QStringLiteral("REPLICA")
+                                  : QStringLiteral("ORIGIN");
+    out.function = text(r.at(5));
+    // tgargs: each argument followed by a NUL byte.
+    const QList<QByteArray> arguments = QByteArray::fromHex(text(r.at(6)).toLatin1()).split('\0');
+    for (qint64 i = 0; i < integer(r.at(7)) && i < arguments.size(); ++i)
+        out.functionArguments << QString::fromUtf8(arguments.at(i));
+    out.updateColumns = text(r.at(8)).split(QChar(1), Qt::SkipEmptyParts);
+    out.oldTable = text(r.at(9));
+    out.newTable = text(r.at(10));
+    out.constraint = boolean(r.at(11));
+    out.definition = text(r.at(12));
+    out.comment = text(r.at(13));
+    // WHEN (condition) as pg_get_triggerdef() prints it: up to EXECUTE, one pair of
+    // parentheses off (createTrigger() puts them back).
+    const qsizetype when = out.definition.indexOf(QStringLiteral(" WHEN ("));
+    const qsizetype execute = out.definition.lastIndexOf(QStringLiteral(" EXECUTE "));
+    if (when >= 0 && execute > when) {
+        QString condition = out.definition.mid(when + 6, execute - when - 6).trimmed();
+        if (condition.startsWith(u'(') && condition.endsWith(u')'))
+            condition = condition.mid(1, condition.size() - 2).trimmed();
+        out.when = condition;
+    }
+    return out;
+}
+
 Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)
         return fail(ok.error());
+    if (!path.isRoot() && path.last().kind == kind::Trigger) {
+        // A trigger uses its table and its function; nothing uses it.
+        Result<TriggerDef> t = trigger(path);
+        if (!t)
+            return fail(t.error());
+        auto rows = query(m_conn,
+                          QStringLiteral("SELECT c.relname, c.oid, c.relkind, n.nspname, n.oid, "
+                                         "d.datname, d.oid, p.proname, p.oid, pn.nspname, pn.oid "
+                                         "FROM pg_catalog.pg_trigger t "
+                                         "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+                                         "JOIN pg_catalog.pg_namespace n "
+                                         "ON n.oid = c.relnamespace "
+                                         "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid "
+                                         "JOIN pg_catalog.pg_namespace pn "
+                                         "ON pn.oid = p.pronamespace "
+                                         "JOIN pg_catalog.pg_database d "
+                                         "ON d.datname = current_database() "
+                                         "WHERE t.oid = $1::oid"),
+                          {Value::text(t->oid)});
+        if (!rows)
+            return fail(rows.error());
+        QList<DependencyDef> out;
+        for (const Row &r : *rows) {
+            const ObjectPath database = ObjectPath{}.child(
+                {.kind = kind::Database, .name = text(r.at(5)), .oid = text(r.at(6))});
+            const QLatin1StringView k = text(r.at(2)) == u"v" ? kind::View : kind::Table;
+            const ObjectPath table
+                = database
+                      .child({.kind = kind::Schema, .name = text(r.at(3)), .oid = text(r.at(4))})
+                      .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                      .child({.kind = k, .name = text(r.at(0)), .oid = text(r.at(1))});
+            const ObjectPath function
+                = database
+                      .child({.kind = kind::Schema, .name = text(r.at(9)), .oid = text(r.at(10))})
+                      .child({.kind = kind::Group, .name = group::Functions, .oid = {}})
+                      .child({.kind = kind::Function, .name = text(r.at(7)), .oid = text(r.at(8))});
+            out.append({.usedBy = false, .object = {.path = table, .icon = iconFor(k)}});
+            out.append(
+                {.usedBy = false, .object = {.path = function, .icon = iconFor(kind::Function)}});
+        }
+        return out;
+    }
     const bool routine = !path.isRoot()
         && (path.last().kind == kind::Function || path.last().kind == kind::Procedure);
     QString objectOid;

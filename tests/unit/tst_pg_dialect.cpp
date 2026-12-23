@@ -6,6 +6,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 
 using namespace Qt::StringLiterals;
@@ -896,6 +897,130 @@ private slots:
         QCOMPARE(sql(m_dialect.dropObject(matview, false)),
                  QStringList{u"DROP MATERIALIZED VIEW \"shop\".\"totals\""_s});
         QVERIFY(!m_dialect.dropObject(schema, false));
+        // A trigger is dropped on its table.
+        const owl::ObjectPath trigger
+            = schema.child({.kind = owl::kind::Group, .name = owl::group::Tables, .oid = {}})
+                  .child({.kind = owl::kind::Table, .name = u"orders"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Triggers, .oid = {}})
+                  .child({.kind = owl::kind::Trigger, .name = u"audit"_s, .oid = u"42"_s});
+        plan = m_dialect.dropObject(trigger, false);
+        QCOMPARE(sql(plan), QStringList{u"DROP TRIGGER \"audit\" ON \"shop\".\"orders\""_s});
+        QVERIFY(plan->steps.first().destructive);
+    }
+
+    // Triggers (decision 259): created with every clause; renamed, enabled and commented in
+    // place; any other change dropped and created again in one transaction, not destructive.
+    void triggerChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.triggers && f.triggerFunction && f.triggerEvents && f.triggerTruncate);
+        QVERIFY(f.triggerStatements && f.triggerWhen && f.triggerColumns && f.triggerEnable);
+        QVERIFY(f.triggerTransitionTables && f.triggerComments && f.triggerRename);
+        QVERIFY(!f.triggerOrder && !f.triggerDefiner && !f.events);
+        owl::TriggerDef t;
+        t.schema = u"shop"_s;
+        t.table = u"orders"_s;
+        t.name = u"Audit"_s;
+        t.timing = u"BEFORE"_s;
+        t.events = {u"INSERT"_s, u"UPDATE"_s};
+        t.updateColumns = {u"total"_s, u"status"_s};
+        t.when = u"new.total > 0"_s;
+        t.function = u"shop.audit_row"_s;
+        t.functionArguments = {u"orders"_s, u"it's"_s};
+        t.enabled = u"REPLICA"_s;
+        t.comment = u"Keeps a log"_s;
+        owl::TriggerChange change;
+        change.before.schema = u"shop"_s;
+        change.after = t;
+        owl::Result<owl::DdlPlan> plan = m_dialect.triggerChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE TRIGGER \"Audit\" BEFORE INSERT OR UPDATE OF \"total\", "
+                              "\"status\" ON \"shop\".\"orders\"\nFOR EACH ROW\n"
+                              "WHEN (new.total > 0)\n"
+                              "EXECUTE FUNCTION shop.audit_row('orders', 'it''s')"_s,
+                              u"ALTER TABLE \"shop\".\"orders\" ENABLE REPLICA TRIGGER \"Audit\""_s,
+                              u"COMMENT ON TRIGGER \"Audit\" ON \"shop\".\"orders\" IS "
+                              "'Keeps a log'"_s}));
+
+        // A statement trigger with transition tables, enabled as created.
+        owl::TriggerDef statement = t;
+        statement.timing = u"AFTER"_s;
+        statement.events = {u"DELETE"_s};
+        statement.updateColumns.clear();
+        statement.when.clear();
+        statement.forEachRow = false;
+        statement.oldTable = u"gone"_s;
+        statement.functionArguments.clear();
+        statement.enabled = u"ORIGIN"_s;
+        statement.comment.clear();
+        change.after = statement;
+        QCOMPARE(sql(m_dialect.triggerChanges(change)),
+                 QStringList{u"CREATE TRIGGER \"Audit\" AFTER DELETE ON \"shop\".\"orders\"\n"
+                             "REFERENCING OLD TABLE AS \"gone\"\nFOR EACH STATEMENT\n"
+                             "EXECUTE FUNCTION shop.audit_row()"_s});
+
+        // In place: rename, enable, comment.
+        change.before = t;
+        change.after = t;
+        change.after.name = u"audit_orders"_s;
+        change.after.enabled = u"DISABLED"_s;
+        change.after.comment.clear();
+        plan = m_dialect.triggerChanges(change);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"ALTER TRIGGER \"Audit\" ON \"shop\".\"orders\" RENAME TO "
+                              "\"audit_orders\""_s,
+                              u"ALTER TABLE \"shop\".\"orders\" DISABLE TRIGGER \"audit_orders\""_s,
+                              u"COMMENT ON TRIGGER \"audit_orders\" ON \"shop\".\"orders\" IS "
+                              "NULL"_s}));
+        QVERIFY(std::ranges::none_of(plan->steps, &owl::DdlStep::destructive));
+
+        // Anything else: dropped and created again, its state and comment restated.
+        change.after = t;
+        change.after.timing = u"AFTER"_s;
+        plan = m_dialect.triggerChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 4);
+        QCOMPARE(plan->steps.first().sql, u"DROP TRIGGER \"Audit\" ON \"shop\".\"orders\""_s);
+        QVERIFY(plan->steps.at(1).sql.startsWith(u"CREATE TRIGGER \"Audit\" AFTER INSERT"_s));
+        QVERIFY(plan->transactional);
+        QVERIFY(std::ranges::none_of(plan->steps, &owl::DdlStep::destructive));
+        QVERIFY(sql(m_dialect.triggerChanges({.before = t, .after = t})).isEmpty());
+
+        // Constraint triggers: renamed, not redefined; none created here.
+        owl::TriggerDef constraint = t;
+        constraint.constraint = true;
+        change.before = constraint;
+        change.after = constraint;
+        change.after.name = u"renamed"_s;
+        QVERIFY(m_dialect.triggerChanges(change));
+        change.after.when = u"true"_s;
+        QVERIFY(!m_dialect.triggerChanges(change));
+
+        // The shared checks.
+        const auto refused = [&](const std::function<void(owl::TriggerDef &)> &edit) {
+            owl::TriggerChange c;
+            c.before.schema = u"shop"_s;
+            c.after = t;
+            edit(c.after);
+            return !m_dialect.triggerChanges(c);
+        };
+        QVERIFY(refused([](owl::TriggerDef &d) { d.name.clear(); }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.table.clear(); }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.timing = u"DURING"_s; }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.events.clear(); }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.events = {u"SELECT"_s}; }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.events = {u"INSERT"_s}; })); // UPDATE OF
+        QVERIFY(refused([](owl::TriggerDef &d) { d.function.clear(); }));
+        QVERIFY(refused([](owl::TriggerDef &d) {
+            d.timing = u"INSTEAD OF"_s;
+            d.forEachRow = false;
+        }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.newTable = u"n"_s; })); // BEFORE
+        QVERIFY(refused([](owl::TriggerDef &d) { d.enabled = u"SOMETIMES"_s; }));
+        QVERIFY(refused([](owl::TriggerDef &d) { d.order = u"FOLLOWS"_s; }));
+        QVERIFY(!m_dialect.eventChanges({.before = {}, .after = {}}));
     }
 };
 

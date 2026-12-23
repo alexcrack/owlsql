@@ -36,6 +36,9 @@ public:
     Result<ViewDef> view(const ObjectPath &path) override;
     Result<QList<DependencyDef>> dependencies(const ObjectPath &path) override;
     Result<RoutineDef> routine(const ObjectPath &path) override;
+    // A trigger by its OID, or by its name on the path's table (decision 259); internal ones
+    // (foreign keys') are refused.
+    Result<TriggerDef> trigger(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;

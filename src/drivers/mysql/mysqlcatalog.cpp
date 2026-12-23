@@ -442,7 +442,6 @@ Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
 // MySQL has no user-defined types: its own, with a length where the type needs one.
 Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
 {
-    (void)path;
     static const QStringList types{
         u"tinyint"_s,
         u"smallint"_s,
@@ -485,9 +484,25 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
         u"multipolygon"_s,
         u"geometrycollection"_s,
     };
+    // A trigger's table to pick: the database's base tables (MySQL has no triggers on views).
+    QStringList tables;
+    const QString db = path.find(kind::Database);
+    if (!db.isEmpty()) {
+        auto rows = query(m_conn,
+                          QStringLiteral("SELECT TABLE_NAME FROM information_schema.TABLES "
+                                         "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' "
+                                         "ORDER BY TABLE_NAME"),
+                          {Value::text(db)});
+        if (!rows)
+            return fail(rows.error());
+        for (const Row &r : *rows)
+            tables << text(r.at(0));
+    }
     return EditChoices{.types = types,
                        .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s},
-                       .languages = {u"SQL"_s}};
+                       .languages = {u"SQL"_s},
+                       .tables = tables,
+                       .triggerFunctions = {}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
@@ -520,6 +535,20 @@ Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
     }
     if (!path.isRoot() && path.last().kind == kind::Procedure)
         return QList<DependencyDef>{}; // nothing records what calls or is called by one
+    if (!path.isRoot() && path.last().kind == kind::Event)
+        return QList<DependencyDef>{}; // nor what an event's body uses
+    if (!path.isRoot() && path.last().kind == kind::Trigger) {
+        // A trigger uses its table; what its body uses isn't recorded.
+        Result<TriggerDef> t = trigger(path);
+        if (!t)
+            return fail(t.error());
+        const ObjectPath table = ObjectPath{}
+                                     .child({.kind = kind::Database, .name = t->schema, .oid = {}})
+                                     .child({.kind = kind::Group, .name = group::Tables, .oid = {}})
+                                     .child({.kind = kind::Table, .name = t->table, .oid = {}});
+        return QList<DependencyDef>{
+            {.usedBy = false, .object = {.path = table, .icon = iconFor(kind::Table)}}};
+    }
     const std::optional<Target> target = targetOf(path);
     if (!target || (target->kind != kind::View && target->kind != kind::Table))
         return fail(badPath(path));
@@ -595,6 +624,93 @@ Result<ViewDef> MySqlCatalog::view(const ObjectPath &path)
 }
 
 // A function or procedure (decision 257) from information_schema.ROUTINES and PARAMETERS.
+Result<TriggerDef> MySqlCatalog::trigger(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::Trigger)
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    auto rows = query(m_conn,
+                      u"SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, "
+                      "EVENT_MANIPULATION, ACTION_STATEMENT, ACTION_ORDER, DEFINER "
+                      "FROM information_schema.TRIGGERS "
+                      "WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?"_s,
+                      {Value::text(database), Value::text(path.last().name)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    TriggerDef out;
+    out.schema = database;
+    out.name = text(r.at(0));
+    out.table = text(r.at(1));
+    // Below a table, it must be that table's.
+    if (const QString parent = path.find(kind::Table);
+        !parent.isEmpty() && parent.compare(out.table, Qt::CaseInsensitive) != 0)
+        return fail(badPath(path));
+    out.timing = text(r.at(2)).toUpper();
+    out.events = {text(r.at(3)).toUpper()};
+    out.body = text(r.at(4));
+    out.definer = text(r.at(6));
+    // Not the first of its table, timing and event: it FOLLOWS the one before it, so creating
+    // it again keeps its place.
+    if (const qint64 order = integer(r.at(5)); order > 1) {
+        auto previous
+            = query(m_conn,
+                    u"SELECT TRIGGER_NAME FROM information_schema.TRIGGERS "
+                    "WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? "
+                    "AND ACTION_TIMING = ? AND EVENT_MANIPULATION = ? "
+                    "AND ACTION_ORDER = ?"_s,
+                    {Value::text(database), Value::text(out.table), Value::text(out.timing),
+                     Value::text(out.events.first()), Value::fromInt(order - 1)});
+        if (!previous)
+            return fail(previous.error());
+        if (!previous->isEmpty()) {
+            out.order = u"FOLLOWS"_s;
+            out.orderTrigger = text(previous->first().at(0));
+        }
+    }
+    return out;
+}
+
+Result<EventDef> MySqlCatalog::event(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::Event)
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    auto rows = query(m_conn,
+                      u"SELECT EVENT_NAME, DEFINER, EVENT_DEFINITION, EVENT_TYPE, "
+                      "DATE_FORMAT(EXECUTE_AT, '%Y-%m-%d %H:%i:%s'), INTERVAL_VALUE, "
+                      "INTERVAL_FIELD, DATE_FORMAT(STARTS, '%Y-%m-%d %H:%i:%s'), "
+                      "DATE_FORMAT(ENDS, '%Y-%m-%d %H:%i:%s'), STATUS, ON_COMPLETION, "
+                      "EVENT_COMMENT FROM information_schema.EVENTS "
+                      "WHERE EVENT_SCHEMA = ? AND EVENT_NAME = ?"_s,
+                      {Value::text(database), Value::text(path.last().name)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    EventDef out;
+    out.schema = database;
+    out.name = text(r.at(0));
+    out.definer = text(r.at(1));
+    out.body = text(r.at(2));
+    if (text(r.at(3)).toUpper() == u"ONE TIME") {
+        out.at = text(r.at(4));
+    } else {
+        out.interval = text(r.at(5));
+        out.unit = text(r.at(6)).toUpper();
+        out.starts = text(r.at(7));
+        out.ends = text(r.at(8));
+    }
+    const QString status = text(r.at(9)).toUpper();
+    out.status = status == u"ENABLED" || status == u"DISABLED" ? status : u"REPLICA"_s;
+    out.preserve = text(r.at(10)).toUpper() == u"PRESERVE";
+    out.comment = text(r.at(11));
+    return out;
+}
+
 Result<RoutineDef> MySqlCatalog::routine(const ObjectPath &path)
 {
     if (path.isRoot()
