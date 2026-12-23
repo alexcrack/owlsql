@@ -22,6 +22,7 @@ qt_add_qml_module(owlsql_app
         importers/heidisqlimporter.h importers/heidisqlimporter.cpp
         importers/pgadminimporter.h importers/pgadminimporter.cpp
         importers/workbenchimporter.h importers/workbenchimporter.cpp
+        objectaction.h objectaction.cpp
         objecteditor.h objecteditor.cpp
         objectsearch.h objectsearch.cpp
         palettemodel.h palettemodel.cpp

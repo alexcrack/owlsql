@@ -4,6 +4,7 @@
 // ResultModel's headers, copy text and selection stats; filtering, sorting, quick-filter
 // conditions, Copy as… formats and column order / visibility (M1.11b).
 #include "appdatabase.h"
+#include "objectaction.h"
 #include "objecteditor.h"
 #include "owl/core/driverregistry.h"
 #include "resultmodel.h"
@@ -684,6 +685,58 @@ private slots:
         table.componentComplete();
         QVERIFY(!table.error().isEmpty());
         QVERIFY(!table.isLoaded());
+    }
+
+    // Drop… and Rename… (database-objects.md §1): the statement first, then run; a renamed
+    // SQLite view is dropped and created under the new name.
+    void objectAction()
+    {
+        execInTarget({u"CREATE VIEW doomed AS SELECT name FROM item"_s});
+
+        ObjectAction rename(m_manager.get());
+        rename.prepare(m_sessionId, pathTo(u"view"_s, u"doomed"_s), u"rename"_s);
+        QVERIFY(!rename.canCascade());
+        QTRY_VERIFY(!rename.isLoading());
+        QCOMPARE(rename.lockReason(), QString());
+        QCOMPARE(rename.newName(), u"doomed"_s);
+        QVERIFY(rename.statements().isEmpty()); // the same name: nothing to do
+        rename.setNewName(u" saved "_s);
+        QCOMPARE(rename.newName(), u"saved"_s);
+        QCOMPARE(rename.statements().size(), 2);
+        QVERIFY(rename.statements().first().startsWith(u"DROP VIEW"_s));
+        QVERIFY(rename.isTransactional());
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE(renamed.count(), 1);
+        QCOMPARE(rename.error(), QString());
+        QCOMPARE(ObjectPath::fromVariant(renamed.first().first().toList()).last().name, u"saved"_s);
+        QCOMPARE(targetRows(u"SELECT name FROM sqlite_schema WHERE type = 'view' AND name IN "
+                            "('doomed', 'saved')"_s),
+                 QStringList{u"saved"_s});
+
+        ObjectAction drop(m_manager.get());
+        drop.prepare(m_sessionId, pathTo(u"view"_s, u"saved"_s), u"drop"_s);
+        QCOMPARE(drop.lockReason(), QString());
+        QVERIFY(!drop.canCascade()); // SQLite has no DROP … CASCADE
+        QCOMPARE(drop.statements(), QStringList{u"DROP VIEW \"main\".\"saved\""_s});
+        QCOMPARE(drop.destructive().size(), 1);
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE(dropped.count(), 1);
+        QVERIFY(targetRows(u"SELECT name FROM sqlite_schema WHERE name = 'saved'"_s).isEmpty());
+
+        // Failing: the error stays, nothing is done.
+        drop.prepare(m_sessionId, pathTo(u"view"_s, u"saved"_s), u"drop"_s);
+        drop.run();
+        QTRY_VERIFY(!drop.isRunning());
+        QVERIFY(!drop.error().isEmpty());
+        QCOMPARE(dropped.count(), 1);
+
+        // Tables aren't renamed here.
+        ObjectAction table(m_manager.get());
+        table.prepare(m_sessionId, pathTo(u"table"_s, u"item"_s), u"rename"_s);
+        QVERIFY(!table.lockReason().isEmpty());
+        QVERIFY(table.statements().isEmpty());
     }
 
     void errorsAndDisconnecting()

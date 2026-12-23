@@ -363,9 +363,13 @@ ApplicationWindow {
         saveTabs();
     }
 
-    // A table's or view's structure in its own tab (decision 212); an open one is brought to the
-    // front.
+    // A table's structure in its own tab (decision 212); an open one is brought to the front.
+    // Views and materialized views open in their object editor instead (database-objects.md §1).
     function openStructure(sessionId: string, path: var, name: string) {
+        if (["view", "matview"].includes(path[path.length - 1]?.kind ?? "")) {
+            openObjectEditor(sessionId, path, name);
+            return;
+        }
         const key = JSON.stringify(path);
         for (let i = 0; i < tabsModel.count; ++i) {
             const tab = tabsModel.get(i);
@@ -411,10 +415,106 @@ ApplicationWindow {
     }
 
     function isNewTable(tab: var): bool {
-        if (tab.kind !== "structure")
+        if (tab.kind !== "structure" && tab.kind !== "object-editor")
             return false;
         const path = JSON.parse(tab.path);
         return path.length > 0 && path[path.length - 1].name === "";
+    }
+
+    // An object editor tab's title: "name · View".
+    function objectEditorTitle(kind: string, name: string): string {
+        return kind === "matview" ? qsTr("%1 · Materialized View").arg(name) : qsTr("%1 · View").arg(
+                                        name);
+    }
+
+    // A view's (later: any object's) editor tab (specs/database-objects.md §2); an open one is
+    // brought to the front.
+    function openObjectEditor(sessionId: string, path: var, name: string) {
+        const key = JSON.stringify(path);
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.kind === "object-editor" && tab.sessionId === sessionId && tab.path === key) {
+                currentTab = i;
+                return;
+            }
+        }
+        const kind = path[path.length - 1]?.kind ?? "view";
+        tabsModel.append({
+                             kind: "object-editor",
+                             title: objectEditorTitle(kind, name),
+                             icon: kind === "matview" ? "table-shortcut" : "eye",
+                             sessionId: sessionId,
+                             path: key,
+                             bufferId: ""
+                         });
+        currentTab = tabsModel.count - 1;
+        saveTabs();
+    }
+
+    // New View… (decision 216's pattern): an editor on an object without a name in `group`'s
+    // schema / database.
+    property int newObjects: 0
+
+    function newObject(sessionId: string, group: var, kind: string) {
+        newObjects += 1;
+        const path = group.concat([
+                                      {
+                                          kind: kind,
+                                          name: "",
+                                          oid: "new-" + newObjects
+                                      }
+                                  ]);
+        tabsModel.append({
+                             kind: "object-editor",
+                             title: kind === "matview" ? qsTr("New Materialized View") : qsTr(
+                                                             "New View"),
+                             icon: kind === "matview" ? "table-shortcut" : "eye",
+                             sessionId: sessionId,
+                             path: JSON.stringify(path),
+                             bufferId: ""
+                         });
+        currentTab = tabsModel.count - 1;
+    }
+
+    // An object renamed, created or changed (`oldPath` the JSON of where it was): tabs on it
+    // follow a new name; its data tab reads the rows again.
+    function objectMoved(sessionId: string, oldPath: string, path: var) {
+        const key = JSON.stringify(path);
+        const last = path[path.length - 1] ?? {};
+        for (let i = 0; i < tabsModel.count; ++i) {
+            const tab = tabsModel.get(i);
+            if (tab.sessionId !== sessionId || tab.path !== oldPath)
+                continue;
+            if (tab.kind === "object-editor") {
+                tabsModel.setProperty(i, "title", objectEditorTitle(last.kind, last.name));
+                tabsModel.setProperty(i, "path", key);
+            } else if (tab.kind === "structure") {
+                tabsModel.setProperty(i, "title", qsTr("%1 · Structure").arg(last.name));
+                tabsModel.setProperty(i, "path", key);
+            } else if (tab.kind === "object") {
+                if (key !== oldPath) {
+                    tabsModel.setProperty(i, "title", last.name);
+                    tabsModel.setProperty(i, "path", key);
+                } else {
+                    const loader = tabRepeater.itemAt(i) as Loader;
+                    loader?.item?.reloadData();
+                }
+            }
+        }
+        saveTabs();
+    }
+
+    // An object dropped: its tabs close (what they show is gone).
+    function objectDropped(sessionId: string, path: string) {
+        for (let i = tabsModel.count - 1; i >= 0; --i) {
+            const tab = tabsModel.get(i);
+            if (tab.sessionId === sessionId && tab.path === path && ["object", "structure",
+                                                                     "object-editor"].includes(
+                        tab.kind))
+                tabsModel.remove(i);
+        }
+        currentTab = Math.min(currentTab, tabsModel.count - 1);
+        saveTabs();
     }
 
     // A structure tab's Apply (decision 212): not while the table's data tab has staged row
@@ -436,30 +536,6 @@ ApplicationWindow {
             }
         }
         structureTab.confirmApply();
-    }
-
-    // Applied: tabs on the table follow a rename; its data tab reads the rows again.
-    function structureApplied(sessionId: string, oldPath: string, path: var) {
-        const key = JSON.stringify(path);
-        const name = path.length > 0 ? path[path.length - 1].name : "";
-        for (let i = 0; i < tabsModel.count; ++i) {
-            const tab = tabsModel.get(i);
-            if (tab.sessionId !== sessionId || tab.path !== oldPath)
-                continue;
-            if (tab.kind === "structure") {
-                tabsModel.setProperty(i, "title", qsTr("%1 · Structure").arg(name));
-                tabsModel.setProperty(i, "path", key);
-            } else if (tab.kind === "object") {
-                if (key !== oldPath) {
-                    tabsModel.setProperty(i, "title", name);
-                    tabsModel.setProperty(i, "path", key);
-                } else {
-                    const loader = tabRepeater.itemAt(i) as Loader;
-                    loader?.item?.reloadData();
-                }
-            }
-        }
-        saveTabs();
     }
 
     // F4: the structure of the current object tab, else of the table selected in the tree.
@@ -590,7 +666,7 @@ ApplicationWindow {
             Buffers.remove(tab.bufferId);
         } else if (tab.kind === "find") {
             ((tabRepeater.itemAt(index) as Loader)?.item ?? null)?.release(); // its connection
-        } else if ((tab.kind === "object" || tab.kind === "structure") && !confirmed) {
+        } else if (["object", "structure", "object-editor"].includes(tab.kind) && !confirmed) {
             const loader = tabRepeater.itemAt(index) as Loader;
             const changes = loader?.item?.changeCount ?? 0;
             if (changes > 0) {
@@ -632,12 +708,13 @@ ApplicationWindow {
             if (typeof tab !== "object" || !tab.sessionId || Sessions.info(tab.sessionId).id
                     === undefined)
                 continue;
-            if (tab.kind === "object" || tab.kind === "structure")
+            if (["object", "structure", "object-editor"].includes(tab.kind))
                 tabsModel.append({
                                      kind: tab.kind,
                                      title: tab.title ?? "",
-                                     icon: tab.icon ?? (tab.kind === "object" ? "table" :
-                                                                                "list-details"),
+                                     icon: tab.icon ?? (tab.kind === "object" ? "table" : tab.kind
+                                                                                === "object-editor"
+                                                                                ? "eye" : "list-details"),
                                      sessionId: tab.sessionId,
                                      path: tab.path ?? "[]",
                                      bufferId: "",
@@ -1127,6 +1204,10 @@ ApplicationWindow {
             onObjectOpened: (sessionId, path, title, icon) => window.openObject(sessionId, path,
                                                                                 title, icon, "")
             onNewTableRequested: (sessionId, tables) => window.newTable(sessionId, tables)
+            onNewObjectRequested: (sessionId, group, kind) => window.newObject(sessionId, group,
+                                                                               kind)
+            onObjectActionRequested: (sessionId, path, action) => objectActionDialog.show(sessionId,
+                                                                                          path, action)
             onImportRequested: (sessionId, path) => csvImportDialog.open(sessionId, path)
             onImportNewRequested: (sessionId, tables) => csvImportDialog.openNew(sessionId, tables)
             onFindRequested: (sessionId, database, options) => window.openFind(sessionId, database
@@ -1192,13 +1273,39 @@ ApplicationWindow {
                             anchors.fill: parent
                             required property string viewState
 
-                            active: kind === "object" || kind === "query" || kind === "structure" || kind
-                                    === "find"
+                            active: ["object", "query", "structure", "find",
+                                "object-editor"].includes(kind)
 
                             visible: index === window.currentTab
                             sourceComponent: kind === "query" ? queryTab : kind === "structure"
                                                                 ? structureTab : kind === "find"
-                                                                  ? findTab : objectTab
+                                                                  ? findTab : kind
+                                                                    === "object-editor"
+                                                                    ? objectEditorTab : objectTab
+
+                            Component {
+                                id: objectEditorTab
+
+                                ObjectEditorTab {
+                                    objectName: "objectEditorTab"
+                                    sessionId: tabLoader.sessionId
+                                    path: JSON.parse(tabLoader.path)
+                                    onOpenData: {
+                                        const last = path[path.length - 1];
+                                        window.openObject(sessionId, path, last.name, last.kind
+                                                          === "matview" ? "table-shortcut" : "eye",
+                                                          "");
+                                    }
+                                    onOpenInQuery: sql => window.newQueryWith(sessionId, sql)
+                                    onApplied: newPath => window.objectMoved(sessionId,
+                                                                             tabLoader.path,
+                                                                             newPath)
+                                    onRenameRequested: objectActionDialog.show(sessionId, path,
+                                                                               "rename")
+                                    onDropRequested: objectActionDialog.show(sessionId, path,
+                                                                             "drop")
+                                }
+                            }
 
                             Component {
                                 id: findTab
@@ -1256,9 +1363,9 @@ ApplicationWindow {
                                     onOpenInQuery: sql => window.newQueryWith(sessionId, sql)
                                     onApplyRequested: window.applyStructure(structureView, sessionId,
                                                                             tabLoader.path)
-                                    onApplied: newPath => window.structureApplied(sessionId,
-                                                                                  tabLoader.path,
-                                                                                  newPath)
+                                    onApplied: newPath => window.objectMoved(sessionId,
+                                                                             tabLoader.path,
+                                                                             newPath)
                                 }
                             }
 
@@ -1346,6 +1453,19 @@ ApplicationWindow {
         border.width: 2
         border.color: Theme.color.danger
         Accessible.ignored: true
+    }
+
+    ObjectActionDialog {
+        id: objectActionDialog
+
+        anchors.centerIn: parent
+        onDone: (action, sessionId, oldPath, path) => action === "drop" ? window.objectDropped(sessionId,
+                                                                                               JSON.stringify(
+                                                                                                   oldPath)) :
+                                                                          window.objectMoved(
+                                                                              sessionId,
+                                                                              JSON.stringify(
+                                                                                  oldPath), path)
     }
 
     CommandPalette {

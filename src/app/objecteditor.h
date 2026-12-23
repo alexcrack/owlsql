@@ -17,6 +17,9 @@ namespace owl::app {
 class Session;
 class SessionManager;
 
+// Schemas (MySQL: databases) whose objects belong to the server: their objects open read-only.
+bool isSystemSchema(const QString &driverId, const QString &schema);
+
 // One object of a database in its object editor tab (specs/database-objects.md §2, decision
 // 254): the object as read from the catalog and as edited, the statements the dialect makes of
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
