@@ -42,6 +42,8 @@ qt_add_qml_module(owlsql_ui
         qml/ObjectEditorTab.qml
         qml/ObjectTab.qml
         qml/ViewForm.qml
+        qml/RoutineForm.qml
+        qml/RoutineArguments.qml
         qml/ParamsDialog.qml
         qml/QueryTab.qml
         qml/RunGuardDialog.qml

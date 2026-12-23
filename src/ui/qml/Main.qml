@@ -35,8 +35,10 @@ ApplicationWindow {
     minimumWidth: 800
     minimumHeight: 500
     visible: true
-    title: tabsModel.get(currentTab)?.title ? qsTr("%1 — OwlSql").arg(tabsModel.get(currentTab).title) :
-                                              "OwlSql"
+    // tabCount: the tab at `currentTab` changes when tabs are added or closed without it moving.
+    title: tabCount > 0 && tabsModel.get(currentTab)?.title ? qsTr("%1 — OwlSql").arg(tabsModel.get(
+                                                                                          currentTab).title) :
+                                                              "OwlSql"
 
     function handleCommand(id: string) {
         switch (id) {
@@ -364,9 +366,10 @@ ApplicationWindow {
     }
 
     // A table's structure in its own tab (decision 212); an open one is brought to the front.
-    // Views and materialized views open in their object editor instead (database-objects.md §1).
+    // Views, materialized views, functions and procedures open in their object editor instead
+    // (database-objects.md §1).
     function openStructure(sessionId: string, path: var, name: string) {
-        if (["view", "matview"].includes(path[path.length - 1]?.kind ?? "")) {
+        if (isEditorKind(path[path.length - 1]?.kind ?? "")) {
             openObjectEditor(sessionId, path, name);
             return;
         }
@@ -421,10 +424,26 @@ ApplicationWindow {
         return path.length > 0 && path[path.length - 1].name === "";
     }
 
-    // An object editor tab's title: "name · View".
+    // Kinds that open in an object editor tab.
+    function isEditorKind(kind: string): bool {
+        return ["view", "matview", "function", "procedure"].includes(kind);
+    }
+
+    // An object editor tab's title: "name · View" (a function's argument types are added once
+    // its editor has read it).
     function objectEditorTitle(kind: string, name: string): string {
-        return kind === "matview" ? qsTr("%1 · Materialized View").arg(name) : qsTr("%1 · View").arg(
-                                        name);
+        return kind === "matview" ? qsTr("%1 · Materialized View").arg(name) : kind === "function"
+                                    ? qsTr("%1 · Function").arg(name) : kind === "procedure" ? qsTr(
+                                                                                                   "%1 · Procedure").arg(
+                                                                                                   name) : qsTr(
+                                                                                                   "%1 · View").arg(
+                                                                                                   name);
+    }
+
+    function objectEditorIcon(kind: string): string {
+        return kind === "matview" ? "table-shortcut" : kind === "function" ? "math-function" : kind
+                                                                             === "procedure"
+                                                                             ? "terminal-2" : "eye";
     }
 
     // A view's (later: any object's) editor tab (specs/database-objects.md §2); an open one is
@@ -442,7 +461,7 @@ ApplicationWindow {
         tabsModel.append({
                              kind: "object-editor",
                              title: objectEditorTitle(kind, name),
-                             icon: kind === "matview" ? "table-shortcut" : "eye",
+                             icon: objectEditorIcon(kind),
                              sessionId: sessionId,
                              path: key,
                              bufferId: ""
@@ -466,9 +485,12 @@ ApplicationWindow {
                                   ]);
         tabsModel.append({
                              kind: "object-editor",
-                             title: kind === "matview" ? qsTr("New Materialized View") : qsTr(
-                                                             "New View"),
-                             icon: kind === "matview" ? "table-shortcut" : "eye",
+                             title: kind === "matview" ? qsTr("New Materialized View") : kind
+                                                         === "function" ? qsTr("New Function") :
+                                                                          kind === "procedure"
+                                                                          ? qsTr("New Procedure") :
+                                                                            qsTr("New View"),
+                             icon: objectEditorIcon(kind),
                              sessionId: sessionId,
                              path: JSON.stringify(path),
                              bufferId: ""
@@ -504,10 +526,11 @@ ApplicationWindow {
         saveTabs();
     }
 
-    // A row of an editor's Dependencies tab: views open their editor, tables their data.
+    // A row of an editor's Dependencies tab: views and routines open their editor, tables their
+    // data.
     function openDependency(sessionId: string, path: var) {
         const last = path[path.length - 1] ?? {};
-        if (last.kind === "view" || last.kind === "matview")
+        if (isEditorKind(last.kind ?? ""))
             openObjectEditor(sessionId, path, last.name);
         else
             openObject(sessionId, path, last.name, "table", "");
@@ -1317,6 +1340,8 @@ ApplicationWindow {
                                                                                 "refresh")
                                     onOpenDependency: target => window.openDependency(sessionId,
                                                                                       target)
+                                    onRetitled: title => tabsModel.setProperty(tabLoader.index,
+                                                                               "title", title)
                                 }
                             }
 
@@ -1518,6 +1543,7 @@ ApplicationWindow {
     PasswordDialog {
         id: passwordDialog
 
+        objectName: "passwordDialog"
         anchors.centerIn: parent
     }
 

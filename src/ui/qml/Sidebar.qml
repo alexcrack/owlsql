@@ -57,18 +57,24 @@ Rectangle {
             root.objectOpened(node.sessionId, node.path, node.name, node.icon);
             return;
         }
+        // A function or procedure has no rows: it opens in its editor.
+        if (node.nodeType === "object" && ["function", "procedure"].includes(node.kind)) {
+            root.structureRequested(node.sessionId, node.path, node.name);
+            return;
+        }
         const row = tree.rowAtIndex(index);
         if (row >= 0)
             tree.toggleExpanded(row);
     }
 
-    // F4 in the tree: the selected table's or view's structure.
+    // F4 in the tree: the selected table's structure, or a view's or routine's editor.
     function structureOfCurrent() {
         const index = tree.currentIndex();
         if (!index.valid)
             return;
         const node = ObjectTree.nodeInfo(index);
-        if (node.nodeType === "object" && ["table", "view", "matview"].includes(node.kind))
+        if (node.nodeType === "object" && ["table", "view", "matview", "function",
+                                           "procedure"].includes(node.kind))
             root.structureRequested(node.sessionId, node.path, node.name);
     }
 
@@ -381,6 +387,23 @@ Rectangle {
             return [];
         }
         readonly property bool onView: onObject && ["view", "matview"].includes(row?.kind ?? "")
+        readonly property bool onRoutine: onObject && ["function", "procedure"].includes(row?.kind
+                                                                                         ?? "")
+        // Where New Function… / New Procedure… put it: the group itself, or the one holding a
+        // function / procedure (only engines that list them have the groups).
+        function routinesPath(group: string, kind: string): var {
+            if (!index || !onObject)
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            if (last?.kind === "group" && last.name === group)
+                return path;
+            if (last?.kind === kind)
+                return path.slice(0, path.length - 1);
+            return [];
+        }
+        readonly property var functionsPath: routinesPath("functions", "function")
+        readonly property var proceduresPath: routinesPath("procedures", "procedure")
         // Where New Materialized View… puts it: the group itself or the one holding a
         // materialized view (only PostgreSQL has the group).
         readonly property var matviewsPath: {
@@ -413,13 +436,15 @@ Rectangle {
         }
         MenuItem {
             objectName: "structureMenuItem"
-            visible: contextMenu.onObject && ["table", "view", "matview"].includes(contextMenu.row
-                                                                                   ?.kind ?? "")
+            visible: contextMenu.onObject && ["table", "view", "matview", "function",
+                                              "procedure"].includes(contextMenu.row?.kind ?? "")
             height: visible ? implicitHeight : 0
-            text: contextMenu.row?.kind === "table" ? qsTr("Edit Structure…") : contextMenu.row
-                                                      ?.kind === "matview" ? qsTr(
-                                                                                 "Edit Materialized View…") :
-                                                                             qsTr("Edit View…")
+            text: ({
+                       table: qsTr("Edit Structure…"),
+                       matview: qsTr("Edit Materialized View…"),
+                       function: qsTr("Edit Function…"),
+                       procedure: qsTr("Edit Procedure…")
+                   })[contextMenu.row?.kind ?? ""] ?? qsTr("Edit View…")
             onTriggered: {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
                 root.structureRequested(node.sessionId, node.path, node.name);
@@ -452,6 +477,24 @@ Rectangle {
                                                  "matview")
         }
         MenuItem {
+            objectName: "newFunctionMenuItem"
+            visible: contextMenu.functionsPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Function…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.functionsPath,
+                                                 "function")
+        }
+        MenuItem {
+            objectName: "newProcedureMenuItem"
+            visible: contextMenu.proceduresPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Procedure…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.proceduresPath,
+                                                 "procedure")
+        }
+        MenuItem {
             objectName: "refreshMatviewMenuItem"
             visible: contextMenu.onObject && contextMenu.row?.kind === "matview"
             height: visible ? implicitHeight : 0
@@ -462,7 +505,7 @@ Rectangle {
         }
         MenuItem {
             objectName: "renameObjectMenuItem"
-            visible: contextMenu.onView
+            visible: contextMenu.onView || contextMenu.onRoutine
             height: visible ? implicitHeight : 0
             enabled: contextMenu.isOpen
             text: qsTr("Rename…")
@@ -471,7 +514,7 @@ Rectangle {
         }
         MenuItem {
             objectName: "dropObjectMenuItem"
-            visible: contextMenu.onView
+            visible: contextMenu.onView || contextMenu.onRoutine
             height: visible ? implicitHeight : 0
             enabled: contextMenu.isOpen
             text: qsTr("Drop…")
