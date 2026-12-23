@@ -10,7 +10,8 @@ import OwlSql.Theme
 // An object of a database in its own workspace tab (specs/database-objects.md §2): the kind's
 // form (Definition), what it returns (Columns), and the DDL tab with what Apply runs — editable:
 // typed into, it takes over from the form until Back to the form. Edits are staged, previewed as
-// SQL and applied together (decision 254). Views for now.
+// SQL and applied together (decision 254). Views and materialized views, functions and
+// procedures (decision 258).
 Rectangle {
     id: root
 
@@ -22,8 +23,21 @@ Rectangle {
     readonly property bool isProd: Sessions.info(sessionId).level === "prod"
     readonly property string objectLabel: path.length > 0 ? path[path.length - 1].name : ""
     readonly property bool isMatview: objectEditor.kind === "matview"
-    // The tabs (sections): Definition, Columns, Indexes, Dependencies, DDL.
-    readonly property int ddlSection: 4
+    readonly property bool isRoutine: ["function", "procedure"].includes(objectEditor.kind)
+    // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
+    readonly property int ddlSection: 5
+    // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument
+    // types, as overloads share a name.
+    readonly property string tabTitle: {
+        const values = objectEditor.loaded ? objectEditor.original : {};
+        let name = values.name ?? root.objectLabel;
+        if (root.isRoutine && (objectEditor.features.routineOverloads ?? false) && values.name)
+            name += "(" + (values.arguments ?? []).filter(a => a.mode !== "OUT").map(a
+                                                                                     => a.type).join(
+                        ", ") + ")";
+        return objectEditor.creating ? qsTr("New %1").arg(root.kindTitle(objectEditor.kind)) :
+                                       "%1 · %2".arg(name).arg(root.kindTitle(objectEditor.kind));
+    }
     readonly property bool indexesEditable: objectEditor.lockReason === "" &&
                                             !objectEditor.handEdited && !objectEditor.applying
 
@@ -35,6 +49,8 @@ Rectangle {
     // Refresh… of a materialized view (the window's dialog); a dependency opened.
     signal refreshRequested
     signal openDependency(var path)
+    // The workspace tab's title changed (a routine's argument types are known once it is read).
+    signal retitled(string title)
     // Apply ran; `path` is the object's path now (a rename or a create changes it).
     signal applied(var path)
 
@@ -72,8 +88,21 @@ Rectangle {
     }
 
     function kindTitle(kind: string): string {
-        return kind === "matview" ? qsTr("Materialized View") : qsTr("View");
+        return kind === "matview" ? qsTr("Materialized View") : kind === "function" ? qsTr(
+                                                                                          "Function") :
+                                                                                      kind === "procedure"
+                                                                                      ? qsTr("Procedure") :
+                                                                                        qsTr("View");
     }
+
+    function kindIcon(kind: string): string {
+        return kind === "matview" ? "table-shortcut" : kind === "function" ? "math-function" : kind
+                                                                             === "procedure"
+                                                                             ? "terminal-2" : "eye";
+    }
+
+    onTabTitleChanged: if (objectEditor.loaded)
+                           root.retitled(tabTitle)
 
     color: Theme.color.bgCanvas
 
@@ -83,8 +112,12 @@ Rectangle {
         sessionId: root.sessionId
         path: root.path
         onApplied: path => root.applied(path)
-        onLoadedChanged: if (loaded && creating)
-                             viewForm.focusName()
+        onLoadedChanged: {
+            if (!loaded || !creating)
+                return;
+            (formLoader.item as ViewForm)?.focusName();
+            (formLoader.item as RoutineForm)?.focusName();
+        }
     }
 
     ColumnLayout {
@@ -104,7 +137,7 @@ Rectangle {
                 spacing: Theme.space.m
 
                 OwlIcon {
-                    name: objectEditor.kind === "matview" ? "table-shortcut" : "eye"
+                    name: root.kindIcon(objectEditor.kind)
                     size: Theme.size.iconSmall
                     color: Theme.color[Theme.objectColorKey(name)] ?? Theme.color.textSecondary
                 }
@@ -159,9 +192,19 @@ Rectangle {
                     onClicked: root.refreshRequested()
                 }
 
+                // Run…: a query tab with the call, one parameter per argument.
+                ToolButton {
+                    objectName: "objectEditorRun"
+                    visible: root.isRoutine && !objectEditor.creating
+                    enabled: objectEditor.callText !== ""
+                    icon.name: "player-play"
+                    ToolTip.text: qsTr("Run… (the call in a query tab)")
+                    onClicked: root.openInQuery(objectEditor.callText)
+                }
+
                 ToolButton {
                     objectName: "objectEditorOpenData"
-                    visible: !objectEditor.creating
+                    visible: !objectEditor.creating && !root.isRoutine
                     icon.name: "table"
                     ToolTip.text: qsTr("Open data")
                     onClicked: root.openData()
@@ -197,8 +240,16 @@ Rectangle {
                 text: qsTr("Definition")
             }
             TabButton {
+                objectName: "objectEditorArgumentsSection"
                 width: visible ? implicitWidth : 0
-                visible: !objectEditor.creating
+                visible: root.isRoutine
+                text: (objectEditor.values.arguments ?? []).length > 0 ? qsTr("Arguments %1").arg(
+                                                                             objectEditor.values.arguments.length) :
+                                                                         qsTr("Arguments")
+            }
+            TabButton {
+                width: visible ? implicitWidth : 0
+                visible: !objectEditor.creating && !root.isRoutine
                 text: objectEditor.columns.length > 0 ? qsTr("Columns %1").arg(
                                                             objectEditor.columns.length) : qsTr(
                                                             "Columns")
@@ -292,10 +343,14 @@ Rectangle {
             Layout.fillHeight: true
             currentIndex: sections.currentIndex
 
-            ViewForm {
-                id: viewForm
+            Loader {
+                id: formLoader
 
-                objectName: "viewForm"
+                sourceComponent: root.isRoutine ? routineFormComponent : viewFormComponent
+            }
+
+            RoutineArguments {
+                objectName: "routineArgumentsPane"
                 editor: objectEditor
             }
 
@@ -792,6 +847,24 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    Component {
+        id: viewFormComponent
+
+        ViewForm {
+            objectName: "viewForm"
+            editor: objectEditor
+        }
+    }
+
+    Component {
+        id: routineFormComponent
+
+        RoutineForm {
+            objectName: "routineForm"
+            editor: objectEditor
         }
     }
 

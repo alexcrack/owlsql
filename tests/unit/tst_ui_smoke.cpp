@@ -27,10 +27,12 @@
 #include "sqlcompleter.h"
 #include "tablebrowser.h"
 #include "tablestructure.h"
+#include "testserver.h"
 #include "thememanager.h"
 #include "uistate.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -1003,7 +1005,7 @@ private slots:
             QTest::qWait(150);
             saveShot(window, u"object-editor-staged-"_s + theme);
             QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
-            sections->setProperty("currentIndex", 4); // DDL
+            sections->setProperty("currentIndex", 5); // DDL
             ddlArea->setProperty("text",
                                  u"DROP VIEW recent_orders;\nCREATE VIEW recent_orders "
                                  u"AS SELECT id FROM orders;"_s);
@@ -1018,13 +1020,13 @@ private slots:
             viewEditor->discard();
             QTRY_COMPARE(queryArea->property("text").toString(), u"SELECT * FROM orders"_s);
             QTRY_VERIFY(!findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
-            sections->setProperty("currentIndex", 1);
+            sections->setProperty("currentIndex", 2);
             QTRY_COMPARE(viewEditor->columns().size(), 2);
             QTest::qWait(150);
             saveShot(window, u"object-editor-columns-"_s + theme);
             // Dependencies (decision 256): SQLite's by name; a row opens the table's data.
             QVERIFY(!findItem(editorTab, u"objectEditorIndexesSection"_s)->isVisible());
-            sections->setProperty("currentIndex", 3);
+            sections->setProperty("currentIndex", 4);
             QTRY_COMPARE(viewEditor->dependencies().size(), 1);
             QCOMPARE(viewEditor->dependencies().first().toMap().value(u"name"_s).toString(),
                      u"orders"_s);
@@ -2994,6 +2996,191 @@ private slots:
         QTRY_VERIFY(sessions->state(liteId).isEmpty());
         sessions->remove(liteId);
         sessions->remove(prodId);
+    }
+
+    void routineEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL function in its object editor (database-objects.md §3.2, decision 258): New
+    // Function…, the form and the Arguments tab, Apply, the tab titled with the argument types,
+    // the DDL, Run… and Drop…. Needs OWL_TEST_PG_URL; skips without it. Fails on any QML warning.
+    void routineEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+
+        // The password stays in memory: asked for on connect, never in the keychain.
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        QVariantMap d = sessions->draftFromUrl(
+            qEnvironmentVariable(server.urlVariable.toLocal8Bit().constData()));
+        d.insert(u"name"_s, u"pg-routines"_s);
+        d.insert(u"savePassword"_s, false);
+        const QString id = sessions->save(d).value(u"id"_s).toString();
+        QVERIFY(!id.isEmpty());
+        const QString password = server.params.password;
+        connect(sessions, &owl::app::SessionManager::passwordRequested, this,
+                [sessions, password](const QString &sessionId) {
+                    sessions->providePassword(sessionId, password, false);
+                });
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Function…: the name focused, the defaults of PL/pgSQL.
+        const QString name
+            = u"owl_ui_total_%1_%2"_s.arg(theme).arg(QDateTime::currentMSecsSinceEpoch() % 1000000);
+        const QVariantList functions{
+            QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, server.params.database}},
+            QVariantMap{{u"kind"_s, u"schema"_s}, {u"name"_s, u"public"_s}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"functions"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(functions)),
+                                          Q_ARG(QString, u"function"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QTRY_VERIFY(findItem(editorTab, u"routineNameField"_s)->hasActiveFocus());
+        QCOMPARE(editor->values().value(u"language"_s).toString(), u"plpgsql"_s);
+        QVERIFY(findItem(editorTab, u"routineVolatility"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"routineDeterministic"_s)->isVisible()); // MySQL's
+        QVERIFY(!findItem(editorTab, u"objectEditorRun"_s)->isVisible());
+
+        QVERIFY(editor->set(u"name"_s, name));
+        QVERIFY(editor->set(u"returnType"_s, u"numeric"_s));
+        QVERIFY(editor->set(u"volatility"_s, u"IMMUTABLE"_s));
+        QVERIFY(editor->set(u"comment"_s, u"Price times quantity"_s));
+        QVERIFY(editor->set(u"arguments"_s,
+                            QVariantList{QVariantMap{{u"mode"_s, u"IN"_s},
+                                                     {u"name"_s, u"price"_s},
+                                                     {u"type"_s, u"numeric"_s}},
+                                         QVariantMap{{u"mode"_s, u"IN"_s},
+                                                     {u"name"_s, u"qty"_s},
+                                                     {u"type"_s, u"integer"_s},
+                                                     {u"defaultValue"_s, u"1"_s}}}));
+        QQuickItem *bodyArea
+            = findItem(findItem(editorTab, u"routineBodyEditor"_s), u"sqlEditorArea"_s);
+        QVERIFY(bodyArea);
+        bodyArea->setProperty("text", u"BEGIN\n  RETURN price * qty;\nEND;"_s);
+        QTRY_COMPARE(editor->values().value(u"body"_s).toString(),
+                     u"BEGIN\n  RETURN price * qty;\nEND;"_s);
+        QTRY_VERIFY(findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+        QCOMPARE(editor->previewError(), QString());
+        QTest::qWait(150);
+        saveShot(window, u"routine-new-"_s + theme);
+
+        // The Arguments tab: a row per argument; the panel edits the selected one.
+        QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
+        QVERIFY(sections);
+        sections->setProperty("currentIndex", 1);
+        QQuickItem *arguments = findItem(editorTab, u"routineArguments"_s);
+        QVERIFY(arguments);
+        QTRY_COMPARE(findItem(arguments, u"structureRows"_s)->property("count").toInt(), 2);
+        arguments->setProperty("currentRow", 1);
+        QTRY_VERIFY(findItem(editorTab, u"routineArgumentPanel"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"routine-arguments-"_s + theme);
+        sections->setProperty("currentIndex", 0);
+
+        // Apply: created; the tab is titled with the argument types (overloads share a name).
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(),
+                     u"%1(numeric, integer) · Function — OwlSql"_s.arg(name));
+        QTRY_VERIFY(editor->isLoaded());
+        QCOMPARE(editor->original().value(u"comment"_s).toString(), u"Price times quantity"_s);
+        // The body read back as it was typed (not with the line breaks around it).
+        QCOMPARE(editor->original().value(u"body"_s).toString(),
+                 u"BEGIN\n  RETURN price * qty;\nEND;"_s);
+        QVERIFY(findItem(editorTab, u"objectEditorRun"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"routine-function-"_s + theme);
+
+        // The DDL tab: what the function is now.
+        sections->setProperty("currentIndex", 5);
+        QQuickItem *ddlArea
+            = findItem(findItem(editorTab, u"objectEditorDdl"_s), u"sqlEditorArea"_s);
+        QVERIFY(ddlArea);
+        QTRY_VERIFY(ddlArea->property("text").toString().contains(u"CREATE OR REPLACE FUNCTION"_s));
+        QTest::qWait(150);
+        saveShot(window, u"routine-ddl-"_s + theme);
+        sections->setProperty("currentIndex", 0);
+
+        // Run…: the call in a new query tab, a parameter per argument.
+        const QString call = editor->callText();
+        QVERIFY(call.contains(u":price"_s));
+        QVERIFY(QMetaObject::invokeMethod(findItem(editorTab, u"objectEditorRun"_s), "clicked"));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 2);
+        const auto shownQuery = [window] {
+            QList<QQuickItem *> found;
+            findItems(window->contentItem(), u"queryTab"_s, found);
+            for (QQuickItem *tab : found) {
+                if (tab->isVisible())
+                    return findItem(tab, u"sqlEditorArea"_s)->property("text").toString();
+            }
+            return QString();
+        };
+        QTRY_COMPARE(shownQuery(), call);
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, tabs + 1),
+                                          Q_ARG(QVariant, true)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        window->setProperty("currentTab", tabs);
+
+        // Drop…: the statement names the arguments (overloads share a name); the tab closes.
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QCOMPARE(
+            action->statements(),
+            QStringList{
+                u"DROP FUNCTION \"public\".\"%1\"(IN \"price\" numeric, IN \"qty\" integer)"_s.arg(
+                    name)});
+        QTest::qWait(150);
+        QCOMPARE(dialog->property("title").toString(), u"Drop function “%1”?"_s.arg(name));
+        saveShot(window, u"routine-drop-dialog-"_s + theme);
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
     }
 
     // Theme commands go through settings.json, so the choice is remembered.

@@ -750,13 +750,9 @@ QString createRoutine(const PgDialect &dialect, const RoutineDef &r, bool orRepl
     if (r.standardBody) {
         sql += u'\n' + r.body.trimmed();
     } else {
+        // On lines of its own: the catalog takes one line break off each end (routine()).
         const QString tag = dollarTag(r.body);
-        QString body = r.body;
-        if (!body.startsWith(u'\n'))
-            body.prepend(u'\n');
-        if (!body.endsWith(u'\n'))
-            body += u'\n';
-        sql += u"\nAS "_s + tag + body + tag;
+        sql += u"\nAS "_s + tag + u'\n' + r.body + u'\n' + tag;
     }
     return sql;
 }

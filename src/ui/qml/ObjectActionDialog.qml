@@ -32,8 +32,12 @@ Dialog {
     }
 
     function kindName(kind: string): string {
-        return kind === "matview" ? qsTr("materialized view") : kind === "table" ? qsTr("table") :
-                                                                                   qsTr("view");
+        return ({
+                    matview: qsTr("materialized view"),
+                    table: qsTr("table"),
+                    function: qsTr("function"),
+                    procedure: qsTr("procedure")
+                })[kind] ?? qsTr("view");
     }
 
     objectName: "objectActionDialog"

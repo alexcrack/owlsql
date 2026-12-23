@@ -17,8 +17,9 @@ objects at once and comparing schemas are left out (§9).
   **Open** in its context menu. Tables, views and materialized views keep opening their data (the
   object tab); their context menu's **Edit Structure…** (tables) becomes **Edit View…** / **Edit
   Materialized View…** for views, and F4, the data tab's Structure button and Shift+Enter in the
-  palette do the same (decision 255). An editor already open for the object is brought to the
-  front.
+  palette do the same (decision 255). Functions and procedures have no data: double-click and
+  Enter open their editor, as **Edit Function…** / **Edit Procedure…** and F4 do (decision 258). An
+  editor already open for the object is brought to the front.
 - **New.** The context menu of a group (Views, Functions, Procedures, Triggers, Sequences, Types,
   Extensions, Events, Roles / Users), and of an object in one, has **New View…**, **New Function…**
   and so on: an editor on an object that doesn't exist yet, in that schema or database (a trigger:
@@ -30,7 +31,8 @@ objects at once and comparing schemas are left out (§9).
   when it fails; on a production session a drop needs an "I understand" tick (decision 194). Rename
   asks for the new name and shows what it runs: the kind's `*Changes()` with the name changed
   (`ALTER [MATERIALIZED] VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create);
-  offered for views and materialized views (routines with b). After a drop the object's tabs close;
+  offered for views, materialized views, functions and procedures (`ALTER FUNCTION f(integer)
+  RENAME TO`; MySQL drops and creates). After a drop the object's tabs close;
   after a rename they follow the new name. Materialized views also have **Refresh…** (§3.1) and
   **New Materialized View…** on their group.
 - **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
@@ -63,16 +65,17 @@ workspace like structure tabs (reloaded, staged edits dropped).
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Definition**: the kind's form (§3) — typed fields, checkboxes and choices from the engine
+- **Definition**: the kind's form (§3; `ViewForm`, `RoutineForm`) — typed fields, checkboxes and choices from the engine
   (`EditChoices`), lists edited like the structure editor's (`StructureList` / `StructurePanel`,
   decision 217) — and, for kinds with a body, the **body editor**: the SQL editor (highlighting,
   completion against the session's catalog, formatting) filling the rest of the tab. A body in a
   language other than SQL or PL/pgSQL (plpython, plv8…) is edited as plain text.
-- Kind-specific tabs where they help: **Columns** (views, read-only: name, type, nullable, as the
-  structure editor lists them), **Indexes** (materialized views, §3.1), **Privileges** (roles,
+- Kind-specific tabs where they help: **Arguments** (functions and procedures, §3.2), **Columns**
+  (views, read-only: name, type, nullable, as the structure editor lists them), **Indexes**
+  (materialized views, §3.1), **Privileges** (roles,
   §3.6), **Dependencies** (what uses the object and what it uses: "Uses" / "Used by" rows of tables,
   views and materialized views; read-only, a double-click opens a view's editor or a table's data;
-  decision 256) for views now, and functions, types and sequences with their slices. PostgreSQL
+  decision 256) for views and routines now, types and sequences with their slices. PostgreSQL
   reads them from `pg_depend` (the views' rewrite rules), MySQL 8.0.13+ from
   `information_schema.VIEW_TABLE_USAGE` (older MySQL and MariaDB: the tab says it can't list them);
   SQLite keeps none, so the tab lists the tables and views a view's SQL names and the views whose
@@ -129,20 +132,44 @@ its engine has **Comment**.
 
 ### 3.2 Functions and procedures
 
-Built in the core and app (b1, decision 257); the form, body editor and Run… in the UI are b2.
+Built in the core and app (b1, decision 257) and the UI (b2, decision 258).
 
-- Name, schema; **Arguments**: a list of mode (In / Out / InOut / Variadic on PostgreSQL;
-  MySQL functions take In only, procedures In / Out / InOut), name, type (the types picker),
-  default (PostgreSQL); **Returns** (functions): a type, `SETOF` a type, `TABLE` with its own
-  column list (PostgreSQL), or `trigger` / `event_trigger`; **Language** (from `pg_language`
-  without C and internal; MySQL: SQL). PostgreSQL: **Volatility** (Volatile / Stable /
+```
+┌ order_total(numeric, integer) · Function ───────────────────────────────────── ⟳  ▷  ⋯ ┐
+│ [Definition] [Arguments 2] [Dependencies] [DDL]                                       │
+├───────────────────────────────────────────────────────────────────────────────────────┤
+│ Name      [order_total     ]   Schema public                                          │
+│ Returns   [Type ▾] [numeric ▾]                                                        │
+│ Language  [plpgsql ▾]                                                                 │
+│ Behavior  Volatility [Immutable ▾]  Parallel [Unsafe ▾]  ☐ Strict ☐ Leakproof ☐ Sec…  │
+│ Cost      [100]          Settings [search_path=public; work_mem=64MB              ]   │
+│ Comment   [Price times quantity                                                   ]   │
+│ Body (what goes between the dollar quotes)                                            │
+│ BEGIN                                                                                 │
+│   RETURN price * qty;                                                                 │
+│ END;                                                                                  │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Name, schema; **Arguments** (their own tab, `RoutineArguments`: the list with Add, Remove and
+  move up / down, and a panel for the selected one): mode (In / Out / InOut / Variadic on
+  PostgreSQL; MySQL functions take In only, procedures In / Out / InOut), name, type (the types
+  picker), default (PostgreSQL); **Returns** (functions): a type, `SETOF` a type (**Type** / **Set
+  of** / **Table** on PostgreSQL), or a table whose columns are rows of mode **Table** in the
+  Arguments tab, after the arguments (how PostgreSQL keeps them); `trigger` / `event_trigger` are
+  typed as the type; **Language** (from `pg_language` without C and internal; MySQL: SQL, not
+  shown). PostgreSQL: **Volatility** (Volatile / Stable /
   Immutable), **Strict**, **Security definer**, **Leakproof**, **Parallel** (Unsafe / Restricted /
   Safe), **Cost**, **Rows** (set-returning functions), the `SET` configuration list (procedures:
   security definer and `SET` only). MySQL: **Deterministic**, **Data access** (Contains SQL / No
-  SQL / Reads SQL data / Modifies SQL data), **SQL security**, **Definer** (restated as read).
-- The **body** in the body editor: PostgreSQL's dollar-quoted content (`$$`, or `$body$`… when the
-  body contains `$$`) or a SQL-standard body (`BEGIN ATOMIC … END`, `RETURN …`; PostgreSQL 14+),
-  written as it is; MySQL's routine body.
+  SQL / Reads SQL data / Modifies SQL data), **SQL security**, **Definer** (restated as read). Only
+  the engine's fields show (`routineOptions`, `routineCharacteristics`).
+- The **body** in the body editor under the form: PostgreSQL's dollar-quoted content (`$$`, or
+  `$body$`… when the body contains `$$`; written on lines of its own, and read back without those
+  two line breaks, so it round-trips as typed) or, with **SQL-standard body** ticked for `sql`
+  functions, a SQL-standard body (`BEGIN ATOMIC … END`, `RETURN …`; PostgreSQL 14+), written as it
+  is; MySQL's routine body. A new function starts as PL/pgSQL returning `void` with `BEGIN … END;`
+  (MySQL: returning `INT` with `RETURN 0;`).
 - Applying: PostgreSQL renames with `ALTER … RENAME TO` (the OID stays), replaces the body,
   language and options with `CREATE OR REPLACE` and comments with `COMMENT ON`, in one
   transaction. A changed argument list (types, modes, names or defaults: `OR REPLACE` refuses
@@ -153,9 +180,10 @@ Built in the core and app (b1, decision 257); the form, body editor and Run… i
   else is `DROP` + `CREATE`, not transactional — the old routine is gone if the new one fails,
   said in the preview. (MariaDB's `CREATE OR REPLACE` is not used: one dialect serves both.)
 - Overloads (PostgreSQL) are separate objects, named by their OID in the tree; their editors are
-  titled with the argument types. Drop… names one by its arguments; after a create or a new
+  titled with the argument types (`order_total(numeric, integer) · Function`; MySQL by name).
+  Drop… names one by its arguments; after a create or a new
   signature the editor finds the new OID by the input argument types before the tab moves.
-- **Run…** (b2): a query tab with `SELECT schema.f(:a, …)` (`SELECT * FROM` for a set or a table)
+- **Run…** (the toolbar's ▷): a query tab with `SELECT schema.f(:a, …)` (`SELECT * FROM` for a set or a table)
   / `CALL schema.p(:a, …)` (`NULL` for OUT arguments), one named parameter per argument passed
   (`:argN` when unnamed) — sql-editor.md's parameters dialog asks for them when it runs.
 - **Dependencies**: PostgreSQL lists the views calling the function, the tables whose triggers run
@@ -355,7 +383,12 @@ the earlier steps done, and the error names the step that failed.
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
   to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View…
   with its name focused, applied, the tab renamed; Drop… from the editor's dialog closing the tab;
-  light and dark screenshots. Later kinds add theirs.
+  light and dark screenshots. `tst_ui_smoke::routineEditor` (PostgreSQL, skipped without
+  `OWL_TEST_PG_URL`; the password given in memory, never the keychain): New Function… with its name
+  focused and only PostgreSQL's options shown, the form and the Arguments tab (rows, the panel), the
+  body typed, applied, the tab titled with the argument types, the body read back as typed, the DDL
+  tab, Run… opening the call in a query tab, Drop… closing the tab; light and dark screenshots.
+  Later kinds add theirs.
 
 ## 9. Not in v1
 
@@ -380,8 +413,9 @@ directly; ownership changes beyond `OWNER TO` in the form.
   - **b1.** Core + app: `RoutineDef`, `ICatalog::routine()`, `routineChanges()`, `dropRoutine()`
     and `routineCall()` on PostgreSQL and MySQL / MariaDB (MySQL's drop-and-create path);
     `ObjectEditor` and `ObjectAction` for them (decision 257). Built.
-  - **b2.** UI: the routine form with arguments, returns and options, the body editor, Run…; New
-    Function… / New Procedure…, Edit…, Rename… and Drop… in the tree.
+  - **b2.** UI: the routine form with returns and options, the Arguments tab, the body editor,
+    Run…; New Function… / New Procedure…, Edit…, Rename… and Drop… in the tree (decision 258).
+    Built.
 - **c.** Triggers and MySQL events.
 - **d.** Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
 - **e.** Users and roles:

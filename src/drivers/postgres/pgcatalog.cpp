@@ -757,7 +757,13 @@ Result<RoutineDef> PgCatalog::routine(const ObjectPath &path)
     out.schema = text(r.at(1));
     out.kind = prokind == u"p" ? QString(kind::Procedure) : QString(kind::Function);
     out.language = text(r.at(3));
+    // The body as written between the dollar quotes, without the line breaks that put it on
+    // lines of its own (createRoutine() adds them).
     out.body = text(r.at(4));
+    if (out.body.startsWith(u'\n'))
+        out.body.remove(0, 1);
+    if (out.body.endsWith(u'\n'))
+        out.body.chop(1);
     const QString volatility = text(r.at(5));
     out.volatility = volatility == u"i" ? QStringLiteral("IMMUTABLE")
         : volatility == u"s"            ? QStringLiteral("STABLE")

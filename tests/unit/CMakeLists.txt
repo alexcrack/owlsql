@@ -2,7 +2,8 @@
 owl_add_unit_test(tst_version SOURCES tst_version.cpp LIBS Owl::Core)
 owl_add_unit_test(tst_theme SOURCES tst_theme.cpp LIBS owlsql_theme)
 owl_add_unit_test(tst_ui_smoke SOURCES tst_ui_smoke.cpp
-    LIBS owlsql_theme owlsql_themeplugin owlsql_styleplugin owlsql_app owlsql_appplugin owlsql_uiplugin Qt6::Quick Qt6::QuickControls2)
+    LIBS owlsql_theme owlsql_themeplugin owlsql_styleplugin owlsql_app owlsql_appplugin owlsql_uiplugin owl_test_server Qt6::Quick
+    Qt6::QuickControls2)
 target_compile_definitions(tst_ui_smoke PRIVATE "OWL_DRIVER_DIR=\"${OWL_DRIVER_OUTPUT_DIR}\""
     OWL_IMPORTER_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/importers")
 add_dependencies(tst_ui_smoke owlsql_driver_postgres owlsql_driver_mysql owlsql_driver_sqlite)
