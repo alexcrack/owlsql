@@ -289,9 +289,9 @@ public:
     virtual Result<TableDef>   table(const ObjectPath&) = 0;
     virtual Result<ViewDef>    view(const ObjectPath&) = 0;
     virtual Result<QList<DependencyDef>> dependencies(const ObjectPath&); // (coreApi 21)
-    virtual Result<RoutineDef> routine(const ObjectPath&) = 0;
+    virtual Result<RoutineDef> routine(const ObjectPath&);                 // (coreApi 22)
     virtual Result<QString>    ddl(const ObjectPath&) = 0;   // "CREATE ..." text for the DDL tab
-    virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods (coreApi 14)
+    virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods, languages
     virtual Result<QList<FoundObject>> search(const QString& text, int limit); // by name (coreApi 15)
     virtual Result<QStringList> defaultSchemas(const ObjectPath& database); // completion (coreApi 17)
     virtual Result<QList<ObjectNode>> search(const SearchQuery&) = 0;   // command palette / find
@@ -447,6 +447,14 @@ public:
 > `IDialect::refreshMaterializedView(path, concurrently)` (unsupported in `SqlDialect`);
 > `ICatalog::dependencies(path)` → `DependencyDef{usedBy, object}` (unsupported by default;
 > PostgreSQL from `pg_depend`, MySQL 8.0.13+ from `VIEW_TABLE_USAGE`, SQLite by name).
+>
+> **`coreApiVersion` 22 (M3, decision 257):** functions and procedures. `ICatalog::routine(path)`
+> → `RoutineDef` (unsupported by default; PostgreSQL by OID, or by input argument types given as
+> `"(integer, text)"` in the OID's place); `EditChoices::languages`; `RoutineChange`,
+> `checkRoutineChange()`, `routineArguments()`; `IDialect::routineChanges()`, `dropRoutine()` and
+> `routineCall()` (`SqlDialect`: changes unsupported, a generic drop and call);
+> `ObjectEditFeatures::routines`, `routineOptions`, `routineCharacteristics`, `replaceRoutine`,
+> `routineRename`, `routineOverloads`.
 
 ---
 

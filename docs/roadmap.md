@@ -198,7 +198,11 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
       form; Edit View… / New View… / Drop… / Rename… in the tree (decision 255) — #91.
     - [x] a3. Materialized views (indexes, Refresh); the Dependencies tab (decision 256) — #92.
-  - [ ] b. Functions and procedures: arguments, returns, options, body; Run….
+  - [ ] b. Functions and procedures:
+    - [ ] b1. Core + app: `RoutineDef`, reading and planning them on PostgreSQL and MySQL /
+      MariaDB, `ObjectEditor` and `ObjectAction` for them (decision 257).
+    - [ ] b2. UI: the routine form (arguments, returns, options), the body editor, Run…; New
+      Function… / New Procedure… / Edit… in the tree.
   - [ ] c. Triggers and MySQL events.
   - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
   - [ ] e. Users and roles:

@@ -619,7 +619,14 @@ ObjectEditFeatures MySqlDialect::objectEditFeatures() const
             .securityInvoker = false,
             .algorithm = true,
             .definer = true,
-            .replaceView = true};
+            .replaceView = true,
+            .materializedViews = false,
+            .routines = true,
+            .routineOptions = false,
+            .routineCharacteristics = true,
+            .replaceRoutine = false,
+            .routineRename = false,
+            .routineOverloads = false};
 }
 
 namespace {
@@ -707,6 +714,103 @@ Result<DdlPlan> MySqlDialect::viewChanges(const ViewChange &change) const
         || after.sqlSecurity != before.sqlSecurity;
     if (defined)
         plan.steps << step(createView(*this, after, true));
+    return plan;
+}
+
+namespace {
+
+// COMMENT, [NOT] DETERMINISTIC, data access and SQL SECURITY, as CREATE and ALTER take them
+// (ALTER takes no DETERMINISTIC).
+QString characteristics(const MySqlDialect &dialect, const RoutineDef &r, bool create)
+{
+    QStringList out;
+    if (!r.comment.isEmpty() || !create)
+        out << u"COMMENT "_s + dialect.quoteLiteral(Value::text(r.comment));
+    if (create)
+        out << (r.deterministic ? u"DETERMINISTIC"_s : u"NOT DETERMINISTIC"_s);
+    if (!r.dataAccess.isEmpty())
+        out << r.dataAccess;
+    if (!r.sqlSecurity.isEmpty())
+        out << u"SQL SECURITY "_s + r.sqlSecurity;
+    return out.join(u' ');
+}
+
+QString createRoutine(const MySqlDialect &dialect, const RoutineDef &r)
+{
+    const bool function = r.kind == kind::Function;
+    QString sql = u"CREATE"_s;
+    if (!r.definer.isEmpty())
+        sql += u" DEFINER = "_s + definerClause(dialect, r.definer);
+    sql += u" %1 %2.%3%4"_s.arg(function ? u"FUNCTION"_s : u"PROCEDURE"_s,
+                                dialect.quoteIdentifier(r.schema), dialect.quoteIdentifier(r.name),
+                                routineArguments(dialect, r.arguments, false, !function));
+    if (function)
+        sql += u" RETURNS "_s + r.returnType.trimmed();
+    sql += u'\n' + characteristics(dialect, r, true);
+    QString body = r.body.trimmed();
+    while (body.endsWith(u';'))
+        body = body.chopped(1).trimmed();
+    return sql + u'\n' + body;
+}
+
+} // namespace
+
+Result<DdlPlan> MySqlDialect::routineChanges(const RoutineChange &change) const
+{
+    if (Result<void> ok = checkRoutineChange(change); !ok)
+        return fail(ok.error());
+    const RoutineDef &before = change.before;
+    const RoutineDef &after = change.after;
+    const bool function = after.kind == kind::Function;
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    for (const RoutineArgument &a : after.arguments) {
+        if (a.mode == u"VARIADIC")
+            return invalid(u"MySQL has no VARIADIC arguments."_s);
+        if (function && a.mode != u"IN")
+            return invalid(u"A MySQL function takes IN arguments only."_s);
+        if (!a.defaultValue.trimmed().isEmpty())
+            return invalid(u"MySQL arguments have no defaults."_s);
+        if (a.name.trimmed().isEmpty())
+            return invalid(u"Every argument needs a name."_s);
+    }
+    if (!after.returnsTable.isEmpty())
+        return invalid(u"A MySQL function returns one value, not a table."_s);
+    static const QStringList accesses{QString(), u"CONTAINS SQL"_s, u"NO SQL"_s,
+                                      u"READS SQL DATA"_s, u"MODIFIES SQL DATA"_s};
+    if (!accesses.contains(after.dataAccess))
+        return invalid(u"Unknown data access \"%1\"."_s.arg(after.dataAccess));
+    static const QStringList securities{QString(), u"DEFINER"_s, u"INVOKER"_s};
+    if (!securities.contains(after.sqlSecurity))
+        return invalid(u"Unknown SQL security \"%1\"."_s.arg(after.sqlSecurity));
+    DdlPlan plan;
+    if (change.creates()) {
+        plan.steps << step(createRoutine(*this, after));
+        return plan;
+    }
+    // Only what ALTER FUNCTION / PROCEDURE takes changed: alter it in place.
+    RoutineDef altered = before;
+    altered.comment = after.comment;
+    altered.dataAccess = after.dataAccess;
+    altered.sqlSecurity = after.sqlSecurity;
+    if (altered == after) {
+        if (after != before)
+            plan.steps << step(u"ALTER %1 %2.%3 %4"_s.arg(
+                function ? u"FUNCTION"_s : u"PROCEDURE"_s, quoteIdentifier(before.schema),
+                quoteIdentifier(before.name), characteristics(*this, after, false)));
+        return plan;
+    }
+    const QString noun = function ? u"function"_s : u"procedure"_s;
+    plan.steps << DdlStep{.sql = u"DROP %1 %2.%3"_s.arg(function ? u"FUNCTION"_s : u"PROCEDURE"_s,
+                                                        quoteIdentifier(before.schema),
+                                                        quoteIdentifier(before.name)),
+                          .destructive = true,
+                          .note = u"Drops %1 %2 and creates it again (MySQL can't replace one): "
+                                  "what was granted on it is lost, and if the new one fails the "
+                                  "old one is gone"_s.arg(noun, before.name),
+                          .failIfRows = false};
+    plan.steps << step(createRoutine(*this, after));
     return plan;
 }
 

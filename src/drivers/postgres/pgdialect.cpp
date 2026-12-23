@@ -439,7 +439,13 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .algorithm = false,
             .definer = false,
             .replaceView = true,
-            .materializedViews = true};
+            .materializedViews = true,
+            .routines = true,
+            .routineOptions = true,
+            .routineCharacteristics = false,
+            .replaceRoutine = true,
+            .routineRename = true,
+            .routineOverloads = true};
 }
 
 namespace {
@@ -639,6 +645,190 @@ Result<DdlPlan> PgDialect::viewChanges(const ViewChange &change) const
     }
     if (defined)
         plan.steps << step(createView(*this, after, true));
+    if (after.comment != before.comment)
+        plan.steps << comment();
+    return plan;
+}
+
+namespace {
+
+// Dollar quotes that don't occur in the body: $$, else $body$, $body1$…
+QString dollarTag(const QString &body)
+{
+    if (!body.contains(u"$$"_s))
+        return u"$$"_s;
+    for (int i = 0;; ++i) {
+        const QString tag = i == 0 ? u"$body$"_s : u"$body%1$"_s.arg(i);
+        if (!body.contains(tag))
+            return tag;
+    }
+}
+
+// A SET value as proconfig keeps it ("owl, pg_temp"): list settings element by element, each
+// a bare word or already quoted as written, else a literal; any other setting one literal.
+QString settingValue(const PgDialect &dialect, const QString &name, const QString &value)
+{
+    static const QStringList lists{u"search_path"_s, u"temp_tablespaces"_s,
+                                   u"local_preload_libraries"_s, u"session_preload_libraries"_s};
+    const auto literal = [&](const QString &text) {
+        return dialect.quoteLiteral(Value::text(text));
+    };
+    if (!lists.contains(name.toLower()))
+        return literal(value);
+    QStringList out;
+    for (const QString &element : value.split(u',')) {
+        const QString e = element.trimmed();
+        const bool bare = !e.isEmpty() && std::ranges::all_of(e, [](QChar c) {
+            return c.isLetterOrNumber() || c == u'_' || c == u'$';
+        });
+        const bool quoted = e.size() >= 2 && e.startsWith(u'"') && e.endsWith(u'"');
+        out << (bare || quoted ? e : literal(e));
+    }
+    return out.join(u", "_s);
+}
+
+// schema.name(IN a integer, …): how ALTER, COMMENT and DROP name one overload.
+QString routineSignature(const PgDialect &dialect, const RoutineDef &r)
+{
+    return dialect.quoteIdentifier(r.schema) + u'.' + dialect.quoteIdentifier(r.name)
+        + routineArguments(dialect, r.arguments, false);
+}
+
+QString routineWord(const RoutineDef &r)
+{
+    return r.kind == kind::Function ? u"FUNCTION"_s : u"PROCEDURE"_s;
+}
+
+// CREATE [OR REPLACE] FUNCTION / PROCEDURE with its arguments, return type, language, options
+// and body.
+QString createRoutine(const PgDialect &dialect, const RoutineDef &r, bool orReplace)
+{
+    const bool function = r.kind == kind::Function;
+    QString sql = u"CREATE %1%2 %3.%4%5"_s.arg(
+        orReplace ? u"OR REPLACE "_s : QString(), routineWord(r), dialect.quoteIdentifier(r.schema),
+        dialect.quoteIdentifier(r.name), routineArguments(dialect, r.arguments, true));
+    if (function) {
+        if (!r.returnsTable.isEmpty()) {
+            QStringList columns;
+            for (const RoutineArgument &c : r.returnsTable)
+                columns << dialect.quoteIdentifier(c.name) + u' ' + c.type.trimmed();
+            sql += u"\nRETURNS TABLE ("_s + columns.join(u", "_s) + u')';
+        } else {
+            sql += u"\nRETURNS "_s + r.returnType.trimmed();
+        }
+    }
+    if (!r.language.isEmpty())
+        sql += u"\nLANGUAGE "_s + r.language;
+    QStringList options;
+    if (function) {
+        if (!r.volatility.isEmpty() && r.volatility != u"VOLATILE")
+            options << r.volatility;
+        if (r.strict)
+            options << u"STRICT"_s;
+        if (r.leakproof)
+            options << u"LEAKPROOF"_s;
+        if (!r.parallel.isEmpty() && r.parallel != u"UNSAFE")
+            options << u"PARALLEL "_s + r.parallel;
+    }
+    if (r.securityDefiner)
+        options << u"SECURITY DEFINER"_s;
+    if (function && r.cost > 0)
+        options << u"COST "_s + QString::number(r.cost);
+    const bool set = !r.returnsTable.isEmpty()
+        || r.returnType.trimmed().startsWith(u"SETOF "_s, Qt::CaseInsensitive);
+    if (function && set && r.rows > 0)
+        options << u"ROWS "_s + QString::number(r.rows);
+    if (!options.isEmpty())
+        sql += u'\n' + options.join(u' ');
+    for (const QString &line : r.config) {
+        const qsizetype eq = line.indexOf(u'=');
+        if (eq > 0)
+            sql += u"\nSET %1 = %2"_s.arg(
+                line.left(eq).trimmed(),
+                settingValue(dialect, line.left(eq).trimmed(), line.mid(eq + 1)));
+    }
+    if (r.standardBody) {
+        sql += u'\n' + r.body.trimmed();
+    } else {
+        const QString tag = dollarTag(r.body);
+        QString body = r.body;
+        if (!body.startsWith(u'\n'))
+            body.prepend(u'\n');
+        if (!body.endsWith(u'\n'))
+            body += u'\n';
+        sql += u"\nAS "_s + tag + body + tag;
+    }
+    return sql;
+}
+
+} // namespace
+
+Result<DdlPlan> PgDialect::routineChanges(const RoutineChange &change) const
+{
+    if (Result<void> ok = checkRoutineChange(change); !ok)
+        return fail(ok.error());
+    const RoutineDef &before = change.before;
+    const RoutineDef &after = change.after;
+    static const QStringList volatilities{u"VOLATILE"_s, u"STABLE"_s, u"IMMUTABLE"_s};
+    static const QStringList parallels{u"UNSAFE"_s, u"RESTRICTED"_s, u"SAFE"_s};
+    if (!volatilities.contains(after.volatility))
+        return fail(DbError::Category::Other,
+                    u"Unknown volatility \"%1\"."_s.arg(after.volatility));
+    if (!parallels.contains(after.parallel))
+        return fail(DbError::Category::Other,
+                    u"Unknown parallel safety \"%1\"."_s.arg(after.parallel));
+    if (after.kind == kind::Procedure
+        && std::ranges::any_of(after.arguments,
+                               [](const RoutineArgument &a) { return a.mode == u"VARIADIC"; }))
+        return fail(DbError::Category::Other, u"A procedure can't take VARIADIC arguments."_s);
+    const auto comment = [&] {
+        return step(u"COMMENT ON %1 %2 IS %3"_s.arg(
+            routineWord(after), routineSignature(*this, after), commentText(*this, after.comment)));
+    };
+    DdlPlan plan;
+    plan.transactional = true;
+    const auto create = [&] {
+        plan.steps << step(createRoutine(*this, after, false));
+        if (!after.comment.isEmpty())
+            plan.steps << comment();
+    };
+    if (change.creates()) {
+        create();
+        return plan;
+    }
+    // C and internal functions name an object file or a built-in, which this form doesn't
+    // write: only their name and comment change.
+    static const QStringList external{u"c"_s, u"internal"_s};
+    const bool defined = after.body != before.body || after.standardBody != before.standardBody
+        || after.language != before.language || after.volatility != before.volatility
+        || after.strict != before.strict || after.securityDefiner != before.securityDefiner
+        || after.leakproof != before.leakproof || after.parallel != before.parallel
+        || after.cost != before.cost || after.rows != before.rows || after.config != before.config;
+    const bool signature = after.arguments != before.arguments
+        || after.returnType.trimmed() != before.returnType.trimmed()
+        || after.returnsTable != before.returnsTable;
+    if ((defined || signature) && external.contains(before.language.toLower()))
+        return fail(DbError::Category::Unsupported,
+                    u"Functions written in %1 can only be renamed and commented here."_s.arg(
+                        before.language));
+    if (signature) {
+        const QString noun = after.kind == kind::Function ? u"function"_s : u"procedure"_s;
+        plan.steps << DdlStep{
+            .sql = u"DROP %1 %2"_s.arg(routineWord(before), routineSignature(*this, before)),
+            .destructive = true,
+            .note = u"Drops %1 %2 and creates it again with its new "
+                    "arguments or return type: what was granted on it and "
+                    "what depends on it are lost"_s.arg(noun, before.name),
+            .failIfRows = false};
+        create();
+        return plan;
+    }
+    if (after.name != before.name) {
+        plan.steps << step(u"ALTER %1 %2 RENAME TO %3"_s.arg(
+            routineWord(before), routineSignature(*this, before), quoteIdentifier(after.name)));
+    }
+    if (defined)
+        plan.steps << step(createRoutine(*this, after, true));
     if (after.comment != before.comment)
         plan.steps << comment();
     return plan;

@@ -24,6 +24,10 @@ public:
     // columns change). Materialized views: drop only, for now.
     ObjectEditFeatures objectEditFeatures() const override;
     Result<DdlPlan> viewChanges(const ViewChange &change) const override;
+    // Functions and procedures (decision 257): ALTER … RENAME TO, CREATE OR REPLACE for the
+    // body, language and options, COMMENT ON, in one transaction. A changed argument list or
+    // return type drops and creates the routine (destructive: grants and dependents go).
+    Result<DdlPlan> routineChanges(const RoutineChange &change) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override;
     // Unquoted names fold to lower case: upper case letters need quotes too.

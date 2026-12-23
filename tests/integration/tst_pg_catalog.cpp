@@ -665,6 +665,178 @@ private slots:
     }
 
     // What a view uses and what uses it, from pg_depend (decision 256).
+    // Functions and procedures (decision 257): read, created, changed in place and through a
+    // new signature, renamed, read back equal, dropped.
+    void routines()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        const auto routinePath = [&](QLatin1StringView group, const QString &display) {
+            const Result<QList<ObjectNode>> nodes = cat().children(groupPath(group));
+            if (nodes)
+                for (const ObjectNode &n : *nodes)
+                    if (n.displayName == display)
+                        return groupPath(group).child(n.ref);
+            return ObjectPath{};
+        };
+        const auto read = [&](QLatin1StringView group, const QString &display) {
+            const ObjectPath path = routinePath(group, display);
+            if (path.isRoot())
+                qWarning("no routine %s", qPrintable(display));
+            return cat().routine(path);
+        };
+
+        // As written by hand: overloads, defaults, OUT, VARIADIC, a table, options, SET.
+        exec(u"CREATE FUNCTION owl_cat.add_one(a integer, b integer DEFAULT 1) RETURNS integer "
+             "LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT a + b $$"_s);
+        exec(u"CREATE FUNCTION owl_cat.add_one(t text) RETURNS text LANGUAGE sql "
+             "AS $$ SELECT t || '1' $$"_s);
+        exec(u"COMMENT ON FUNCTION owl_cat.add_one(text) IS 'Text'"_s);
+        exec(u"CREATE FUNCTION owl_cat.stats(VARIADIC v numeric[], OUT lo numeric, "
+             "OUT hi numeric) LANGUAGE plpgsql STABLE SECURITY DEFINER "
+             "SET search_path = owl_cat, pg_temp AS $f$ BEGIN lo := 0; hi := 1; END $f$"_s);
+        exec(u"CREATE FUNCTION owl_cat.big(n integer) RETURNS TABLE (id integer, label text) "
+             "LANGUAGE sql ROWS 50 AS $$ SELECT g, g::text FROM generate_series(1, n) g $$"_s);
+        exec(u"CREATE PROCEDURE owl_cat.touch(INOUT n integer) LANGUAGE plpgsql "
+             "AS $$ BEGIN n := n + 1; END $$"_s);
+
+        Result<RoutineDef> addInt = read(group::Functions, u"add_one(a integer, b integer)"_s);
+        QVERIFY2(addInt, qPrintable(addInt ? QString() : addInt.error().toString()));
+        QCOMPARE(addInt->kind, QString(kind::Function));
+        QCOMPARE(addInt->language, u"sql"_s);
+        QCOMPARE(addInt->returnType, u"integer"_s);
+        QCOMPARE(addInt->arguments.size(), 2);
+        QCOMPARE(addInt->arguments.at(0).name, u"a"_s);
+        QCOMPARE(addInt->arguments.at(0).mode, u"IN"_s);
+        QCOMPARE(addInt->arguments.at(1).defaultValue, u"1"_s);
+        QCOMPARE(addInt->volatility, u"IMMUTABLE"_s);
+        QVERIFY(addInt->strict);
+        QCOMPARE(addInt->parallel, u"SAFE"_s);
+        QCOMPARE(addInt->cost, 100.0);
+        QCOMPARE(addInt->body.trimmed(), u"SELECT a + b"_s);
+        Result<RoutineDef> addText = read(group::Functions, u"add_one(t text)"_s);
+        QVERIFY(addText);
+        QCOMPARE(addText->comment, u"Text"_s);
+        Result<RoutineDef> stats = read(
+            group::Functions, u"stats(VARIADIC v numeric[], OUT lo numeric, OUT hi numeric)"_s);
+        QVERIFY2(stats, qPrintable(stats ? QString() : stats.error().toString()));
+        QCOMPARE(stats->arguments.size(), 3);
+        QCOMPARE(stats->arguments.at(0).mode, u"VARIADIC"_s);
+        QCOMPARE(stats->arguments.at(0).type, u"numeric[]"_s);
+        QCOMPARE(stats->arguments.at(2).mode, u"OUT"_s);
+        QCOMPARE(stats->returnType, u"record"_s);
+        QVERIFY(stats->securityDefiner);
+        QCOMPARE(stats->volatility, u"STABLE"_s);
+        QCOMPARE(stats->config, QStringList{u"search_path=owl_cat, pg_temp"_s});
+        Result<RoutineDef> big = read(group::Functions, u"big(n integer)"_s);
+        QVERIFY(big);
+        QVERIFY(big->returnType.isEmpty());
+        QCOMPARE(big->returnsTable.size(), 2);
+        QCOMPARE(big->returnsTable.at(1).name, u"label"_s);
+        QCOMPARE(big->rows, 50.0);
+        Result<RoutineDef> touch = read(group::Procedures, u"touch(INOUT n integer)"_s);
+        QVERIFY2(touch, qPrintable(touch ? QString() : touch.error().toString()));
+        QCOMPARE(touch->kind, QString(kind::Procedure));
+        QCOMPARE(touch->arguments.first().mode, u"INOUT"_s);
+        QVERIFY(touch->returnType.isEmpty());
+
+        // Each one planned against itself changes nothing; recreated from what was read, it
+        // reads back the same.
+        for (const RoutineDef *r : {&*addInt, &*addText, &*stats, &*big, &*touch}) {
+            const Result<DdlPlan> same = dialect.routineChanges({.before = *r, .after = *r});
+            QVERIFY(same);
+            QVERIFY(same->steps.isEmpty());
+            RoutineDef copy = *r;
+            copy.name += u"_copy"_s;
+            RoutineChange create;
+            create.before.schema = r->schema;
+            create.after = copy;
+            runPlan(dialect.routineChanges(create));
+            Result<DdlPlan> drop = dialect.dropRoutine(copy, false);
+            QVERIFY(drop);
+            // Read back through its new name.
+            const Result<QList<ObjectNode>> nodes = cat().children(
+                groupPath(r->kind == kind::Function ? group::Functions : group::Procedures));
+            QVERIFY(nodes);
+            ObjectPath copyPath;
+            for (const ObjectNode &n : *nodes)
+                if (n.ref.name == copy.name)
+                    copyPath = groupPath(r->kind == kind::Function ? group::Functions
+                                                                   : group::Procedures)
+                                   .child(n.ref);
+            Result<RoutineDef> back = cat().routine(copyPath);
+            QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+            if (!r->standardBody)
+                QCOMPARE(back->body.trimmed(), copy.body.trimmed());
+            back->body = copy.body;
+            back->oid = copy.oid;
+            QCOMPARE(*back, copy);
+            runPlan(drop);
+        }
+
+        // In place: body, options, comment and a rename; then a new argument recreates it.
+        RoutineChange change{.before = *addInt, .after = *addInt};
+        change.after.name = u"add_two"_s;
+        change.after.body = u"SELECT a + b + 1"_s;
+        change.after.volatility = u"STABLE"_s;
+        change.after.comment = u"Adds"_s;
+        change.after.config = {u"work_mem=64kB"_s};
+        Result<DdlPlan> plan = dialect.routineChanges(change);
+        QVERIFY(plan);
+        QVERIFY(std::ranges::none_of(plan->steps, [](const DdlStep &s) { return s.destructive; }));
+        runPlan(plan);
+        Result<RoutineDef> two = read(group::Functions, u"add_two(a integer, b integer)"_s);
+        QVERIFY2(two, qPrintable(two ? QString() : two.error().toString()));
+        QCOMPARE(two->volatility, u"STABLE"_s);
+        QCOMPARE(two->comment, u"Adds"_s);
+        QCOMPARE(two->config, QStringList{u"work_mem=64kB"_s});
+        QCOMPARE(two->body.trimmed(), u"SELECT a + b + 1"_s);
+        change = RoutineChange{.before = *two, .after = *two};
+        RoutineArgument c;
+        c.name = u"c"_s;
+        c.type = u"integer"_s;
+        c.defaultValue = u"0"_s;
+        change.after.arguments << c;
+        change.after.body = u"SELECT a + b + c"_s;
+        plan = dialect.routineChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.first().destructive);
+        runPlan(plan);
+        Result<RoutineDef> three
+            = read(group::Functions, u"add_two(a integer, b integer, c integer)"_s);
+        QVERIFY2(three, qPrintable(three ? QString() : three.error().toString()));
+        QCOMPARE(three->comment, u"Adds"_s);
+        QCOMPARE(three->arguments.at(2).defaultValue, u"0"_s);
+
+        // Dropped by its signature, leaving the other overload.
+        runPlan(dialect.dropRoutine(*addText, false));
+        QVERIFY(routinePath(group::Functions, u"add_one(t text)"_s).isRoot());
+        QVERIFY(!routinePath(group::Functions,
+                             u"stats(VARIADIC v numeric[], OUT lo numeric, "
+                             "OUT hi numeric)"_s)
+                     .isRoot());
+
+        // A SQL-standard body (PostgreSQL 14+) is read and written as it is, without quotes.
+        if (m_conn->serverInfo().versionNumber >= 140000) {
+            exec(u"CREATE FUNCTION owl_cat.twice(x integer) RETURNS integer LANGUAGE sql "
+                 "BEGIN ATOMIC SELECT x * 2; END"_s);
+            Result<RoutineDef> twice = read(group::Functions, u"twice(x integer)"_s);
+            QVERIFY2(twice, qPrintable(twice ? QString() : twice.error().toString()));
+            QVERIFY(twice->standardBody);
+            QVERIFY2(twice->body.startsWith(u"BEGIN ATOMIC"_s), qPrintable(twice->body));
+            change = RoutineChange{.before = *twice, .after = *twice};
+            change.after.body = u"BEGIN ATOMIC\n SELECT x * 3;\nEND"_s;
+            runPlan(dialect.routineChanges(change));
+            twice = read(group::Functions, u"twice(x integer)"_s);
+            QVERIFY(twice);
+            QVERIFY2(twice->body.contains(u"x * 3"_s), qPrintable(twice->body));
+        }
+
+        // Run…: the call with one parameter per argument passed.
+        QCOMPARE(dialect.routineCall(*three), u"SELECT \"owl_cat\".\"add_two\"(:a, :b, :c)"_s);
+        QCOMPARE(dialect.routineCall(*big), u"SELECT * FROM \"owl_cat\".\"big\"(:n)"_s);
+        QCOMPARE(dialect.routineCall(*touch), u"CALL \"owl_cat\".\"touch\"(:n)"_s);
+    }
+
     void dependencies()
     {
         const auto names = [](const QList<DependencyDef> &list, bool usedBy) {

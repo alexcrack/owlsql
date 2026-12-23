@@ -1094,6 +1094,219 @@ private slots:
         exec(*admin, pg ? u"DROP SCHEMA owl_import CASCADE"_s : u"DROP DATABASE owl_import"_s);
     }
 
+    // Functions and procedures through the object editor and Drop… / Rename… (decision 257):
+    // created, read, changed in place, given another argument (the tab follows the new one),
+    // renamed and dropped; Run…'s call; the views calling a function.
+    void editsRoutines(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
+    {
+        const bool pg = driver->id() == u"postgres";
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(server.params));
+            exec(*admin,
+                 pg ? u"DROP SCHEMA IF EXISTS owl_fn CASCADE"_s
+                    : u"DROP DATABASE IF EXISTS owl_fn"_s);
+            exec(*admin, pg ? u"CREATE SCHEMA owl_fn"_s : u"CREATE DATABASE owl_fn"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"routine-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        ObjectPath container;
+        if (pg)
+            container
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = server.params.database, .oid = {}})
+                      .child({.kind = kind::Schema, .name = u"owl_fn"_s, .oid = {}});
+        else
+            container
+                = ObjectPath{}.child({.kind = kind::Database, .name = u"owl_fn"_s, .oid = {}});
+        const ObjectPath functions
+            = container.child({.kind = kind::Group, .name = group::Functions, .oid = {}});
+        const auto argument = [](const QString &name, const QString &type) {
+            return QVariantMap{{u"mode"_s, u"IN"_s}, {u"name"_s, name}, {u"type"_s, type}};
+        };
+
+        // New: a body to start from, then a name, an argument and a return type.
+        ObjectEditor created(&manager);
+        created.setSessionId(info.id);
+        created.setPath(
+            functions.child({.kind = kind::Function, .name = {}, .oid = {}}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QVERIFY(!created.values().value(u"body"_s).toString().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!created.types().isEmpty(), 15000);
+        QVERIFY(!created.languages().isEmpty());
+        QVERIFY(created.set(u"name"_s, u"twice"_s));
+        QVERIFY(created.set(u"arguments"_s, QVariantList{argument(u"x"_s, u"integer"_s)}));
+        QVERIFY(created.set(u"returnType"_s, u"integer"_s));
+        if (pg) {
+            QVERIFY(created.set(u"language"_s, u"sql"_s));
+            QVERIFY(created.set(u"body"_s, u"SELECT x * 2"_s));
+            QVERIFY(created.set(u"volatility"_s, u"IMMUTABLE"_s));
+            QVERIFY(!created.set(u"deterministic"_s, true)); // MySQL's
+        } else {
+            QVERIFY(created.set(u"body"_s, u"RETURN x * 2"_s));
+            QVERIFY(created.set(u"deterministic"_s, true));
+            QVERIFY(!created.set(u"volatility"_s, u"IMMUTABLE"_s)); // PostgreSQL's
+        }
+        QCOMPARE(created.statements().size(), 1);
+        QVERIFY2(created.previewError().isEmpty(), qPrintable(created.previewError()));
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(createdSpy.count(), 1, 15000);
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        const ObjectPath twicePath = ObjectPath::fromVariant(createdSpy.first().first().toList());
+        QCOMPARE(twicePath.last().name, u"twice"_s);
+        if (pg) // found again by its argument types: the tree's OID
+            QVERIFY2(!twicePath.last().oid.isEmpty() && !twicePath.last().oid.startsWith(u'('),
+                     qPrintable(twicePath.last().oid));
+
+        // A view calls it.
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(server.params));
+            exec(*admin, u"CREATE VIEW owl_fn.doubled AS SELECT owl_fn.twice(21) AS v"_s);
+        }
+
+        // Open it: read back, Run…'s call, the view in its dependencies.
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(twicePath.toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isLoaded(), 15000);
+        QCOMPARE(editor.lockReason(), QString());
+        QCOMPARE(editor.original().value(u"arguments"_s).toList().size(), 1);
+        QCOMPARE(editor.callText(),
+                 pg ? u"SELECT \"owl_fn\".\"twice\"(:x)"_s : u"SELECT `owl_fn`.`twice`(:x)"_s);
+        QVERIFY(!editor.ddl().isEmpty());
+        if (editor.dependenciesError().isEmpty()) {
+            QCOMPARE(editor.dependencies().size(), 1);
+            QCOMPARE(editor.dependencies().first().toMap().value(u"name"_s).toString(),
+                     u"doubled"_s);
+            QVERIFY(editor.dependencies().first().toMap().value(u"usedBy"_s).toBool());
+        }
+
+        // A new body and comment: replaced in place on PostgreSQL, dropped and created on MySQL.
+        QVERIFY(editor.set(u"body"_s, pg ? u"SELECT x * 3"_s : u"RETURN x * 3"_s));
+        QVERIFY(editor.set(u"comment"_s, u"Triples"_s));
+        QCOMPARE(editor.destructive().isEmpty(), pg);
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(editor.original().value(u"comment"_s).toString() == u"Triples"_s
+                                     && !editor.isLoading(),
+                                 15000);
+
+        // Another argument: dropped and created (destructive), the tab on the new one.
+        if (pg) {
+            QVERIFY(editor.set(
+                u"arguments"_s,
+                QVariantList{argument(u"x"_s, u"integer"_s), argument(u"y"_s, u"integer"_s)}));
+            QVERIFY(editor.set(u"body"_s, u"SELECT x * y"_s));
+            QCOMPARE(editor.destructive().size(), 1);
+            // The view depends on it: PostgreSQL refuses until the view goes.
+            editor.apply();
+            QTRY_COMPARE_WITH_TIMEOUT(applied.count() + (editor.applyError().isEmpty() ? 0 : 1), 2,
+                                      15000);
+            QVERIFY(!editor.applyError().isEmpty());
+            {
+                std::unique_ptr<IConnection> admin = driver->createConnection();
+                QVERIFY(admin->open(server.params));
+                exec(*admin, u"DROP VIEW owl_fn.doubled"_s);
+            }
+            editor.apply();
+            QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 2, 15000);
+            QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+            const ObjectPath moved = ObjectPath::fromVariant(applied.last().first().toList());
+            QVERIFY(moved.last().oid != twicePath.last().oid);
+            QVERIFY(!moved.last().oid.startsWith(u'('));
+            QTRY_VERIFY_WITH_TIMEOUT(editor.original().value(u"arguments"_s).toList().size() == 2
+                                         && !editor.isLoading(),
+                                     15000);
+            QCOMPARE(editor.callText(), u"SELECT \"owl_fn\".\"twice\"(:x, :y)"_s);
+        }
+
+        // Rename…, then Drop… (by its arguments on PostgreSQL).
+        const ObjectPath current = ObjectPath::fromVariant(editor.path());
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, current.toVariant(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"times"_s);
+        QCOMPARE(rename.statements().size(), pg ? 1 : 2);
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        const ObjectPath timesPath = ObjectPath::fromVariant(renamed.first().first().toList());
+        QCOMPARE(timesPath.last().name, u"times"_s);
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, timesPath.toVariant(), u"drop"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!drop.isLoading(), 15000);
+        QCOMPARE(drop.lockReason(), QString());
+        QCOMPARE(drop.statements(),
+                 QStringList{pg ? u"DROP FUNCTION \"owl_fn\".\"times\"(IN \"x\" integer, IN \"y\" "
+                                  "integer)"_s
+                                : u"DROP FUNCTION `owl_fn`.`times`"_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+
+        // A procedure: created and dropped.
+        ObjectEditor procedure(&manager);
+        procedure.setSessionId(info.id);
+        procedure.setPath(
+            container.child({.kind = kind::Group, .name = group::Procedures, .oid = {}})
+                .child({.kind = kind::Procedure, .name = {}, .oid = {}})
+                .toVariant());
+        procedure.componentComplete();
+        QTRY_VERIFY(procedure.isLoaded());
+        QVERIFY(!procedure.set(u"returnType"_s, u"integer"_s));
+        QVERIFY(procedure.set(u"name"_s, u"bump"_s));
+        QVERIFY(
+            procedure.set(u"arguments"_s,
+                          QVariantList{QVariantMap{{u"mode"_s, u"INOUT"_s},
+                                                   {u"name"_s, u"n"_s},
+                                                   {u"type"_s, pg ? u"integer"_s : u"INT"_s}}}));
+        QVERIFY(procedure.set(u"body"_s, pg ? u"BEGIN n := n + 1; END;"_s : u"SET n = n + 1"_s));
+        QSignalSpy procedureApplied(&procedure, &ObjectEditor::applied);
+        procedure.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(procedureApplied.count(), 1, 15000);
+        QVERIFY2(procedure.applyError().isEmpty(), qPrintable(procedure.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(!procedure.isCreating() && !procedure.isLoading()
+                                     && procedure.error().isEmpty()
+                                     && procedure.original().value(u"name"_s) == u"bump"_s,
+                                 15000);
+        QCOMPARE(procedure.callText(),
+                 pg ? u"CALL \"owl_fn\".\"bump\"(:n)"_s : u"CALL `owl_fn`.`bump`(:n)"_s);
+        manager.close(info.id);
+    }
+
+    void editsRoutinesPostgres()
+    {
+        need(m_pg);
+        editsRoutines(m_pg, std::make_shared<postgres::PgDriver>());
+    }
+
+    void editsRoutinesMySql()
+    {
+        need(m_mysql);
+        editsRoutines(m_mysql, std::make_shared<mysql::MySqlDriver>());
+    }
+
     // A materialized view through the object editor and Drop… / Rename… / Refresh…
     // (database-objects.md §3.1, decision 256): created with an index, its rows and indexes
     // changed in place, its dependencies listed, refreshed concurrently, renamed and dropped.

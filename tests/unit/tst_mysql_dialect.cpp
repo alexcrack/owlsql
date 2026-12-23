@@ -464,6 +464,110 @@ private slots:
 
     // Views (decision 254): CREATE with algorithm, definer and SQL security; RENAME TABLE, then
     // CREATE OR REPLACE restating them; nothing transactional; no comments, no CASCADE.
+    // Functions and procedures (decision 257): created with their characteristics, ALTER for
+    // what it takes, drop and create for the rest; MySQL's limits refused.
+    void routineChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.routines && f.routineCharacteristics);
+        QVERIFY(!f.replaceRoutine && !f.routineRename && !f.routineOverloads && !f.routineOptions);
+        owl::RoutineDef fn;
+        fn.schema = u"shop"_s;
+        fn.name = u"tax"_s;
+        fn.returnType = u"decimal(10,2)"_s;
+        fn.language = u"SQL"_s;
+        fn.body = u"RETURN amount * 0.2;"_s;
+        fn.deterministic = true;
+        fn.dataAccess = u"NO SQL"_s;
+        fn.definer = u"app@%"_s;
+        fn.comment = u"VAT's share"_s;
+        owl::RoutineArgument amount;
+        amount.name = u"amount"_s;
+        amount.type = u"decimal(10,2)"_s;
+        fn.arguments = {amount};
+        owl::RoutineChange change;
+        change.before.schema = u"shop"_s;
+        change.after = fn;
+        owl::Result<owl::DdlPlan> plan = m_dialect.routineChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(!plan->transactional);
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE DEFINER = `app`@`%` FUNCTION `shop`.`tax`(`amount` "
+                             "decimal(10,2)) RETURNS decimal(10,2)\nCOMMENT 'VAT''s share' "
+                             "DETERMINISTIC NO SQL\nRETURN amount * 0.2"_s});
+
+        // ALTER for the comment, data access and SQL security.
+        change.before = fn;
+        change.after.comment.clear();
+        change.after.sqlSecurity = u"INVOKER"_s;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 QStringList{u"ALTER FUNCTION `shop`.`tax` COMMENT '' NO SQL "
+                             "SQL SECURITY INVOKER"_s});
+        // Anything else (a name, a body, an argument): dropped and created.
+        change.after = fn;
+        change.after.name = u"vat"_s;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 2);
+        QCOMPARE(plan->steps.first().sql, u"DROP FUNCTION `shop`.`tax`"_s);
+        QVERIFY(plan->steps.first().destructive);
+        QVERIFY(plan->steps.first().note.contains(u"old one is gone"_s));
+        QVERIFY(plan->steps.last().sql.startsWith(
+            u"CREATE DEFINER = `app`@`%` FUNCTION `shop`.`vat`"_s));
+
+        // A procedure takes modes and no return type.
+        owl::RoutineDef proc;
+        proc.schema = u"shop"_s;
+        proc.name = u"bump"_s;
+        proc.kind = owl::kind::Procedure;
+        proc.body = u"BEGIN SET n = n + 1; END"_s;
+        owl::RoutineArgument n;
+        n.mode = u"INOUT"_s;
+        n.name = u"n"_s;
+        n.type = u"int"_s;
+        proc.arguments = {n};
+        change = owl::RoutineChange{.before = {}, .after = proc};
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE PROCEDURE `shop`.`bump`(INOUT `n` int)\n"
+                             "NOT DETERMINISTIC\nBEGIN SET n = n + 1; END"_s});
+        QCOMPARE(m_dialect.routineCall(proc), u"CALL `shop`.`bump`(:n)"_s);
+        plan = m_dialect.dropRoutine(proc, false);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan), QStringList{u"DROP PROCEDURE `shop`.`bump`"_s});
+        QVERIFY(!m_dialect.dropRoutine(proc, true)); // no CASCADE
+
+        // What MySQL doesn't have.
+        const auto refused = [&](const owl::RoutineDef &r) {
+            return !m_dialect.routineChanges({.before = {}, .after = r});
+        };
+        owl::RoutineDef bad = fn;
+        bad.arguments.first().mode = u"OUT"_s;
+        QVERIFY(refused(bad)); // functions: IN only
+        bad = fn;
+        bad.arguments.first().defaultValue = u"0"_s;
+        QVERIFY(refused(bad));
+        bad = fn;
+        bad.returnType.clear();
+        owl::RoutineArgument column;
+        column.name = u"x"_s;
+        column.type = u"int"_s;
+        bad.returnsTable = {column};
+        QVERIFY(refused(bad));
+        bad = fn;
+        bad.dataAccess = u"WRITES"_s;
+        QVERIFY(refused(bad));
+        bad = proc;
+        bad.returnType = u"int"_s;
+        QVERIFY(refused(bad)); // a procedure returns nothing
+        bad = fn;
+        bad.body = u"  "_s;
+        QVERIFY(refused(bad));
+    }
+
     void viewChanges()
     {
         // No materialized views (decision 256).

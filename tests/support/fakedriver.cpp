@@ -140,7 +140,8 @@ public:
         if (Result<void> r = enter(path); !r)
             return fail(r.error());
         return EditChoices{.types = {QStringLiteral("int"), QStringLiteral("text")},
-                           .indexMethods = {QStringLiteral("hash")}};
+                           .indexMethods = {QStringLiteral("hash")},
+                           .languages = {}};
     }
 
     // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.

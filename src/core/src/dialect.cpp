@@ -845,6 +845,142 @@ Result<void> checkViewChange(const ViewChange &change)
     return {};
 }
 
+Result<void> checkRoutineChange(const RoutineChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const RoutineDef &after = change.after;
+    const bool function = after.kind == kind::Function;
+    if (!function && after.kind != kind::Procedure)
+        return invalid(u"Unknown routine kind \"%1\"."_s.arg(after.kind));
+    const QString noun = function ? u"function"_s : u"procedure"_s;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The %1 needs a name."_s.arg(noun));
+    if (after.body.trimmed().isEmpty())
+        return invalid(u"The %1 needs a body."_s.arg(noun));
+    if (!change.creates()) {
+        if (after.kind != change.before.kind)
+            return invalid(u"A function can't become a procedure, or the other way."_s);
+        if (after.schema != change.before.schema)
+            return invalid(u"Moving a %1 to another schema is not supported."_s.arg(noun));
+    }
+    static const QStringList modes{u"IN"_s, u"OUT"_s, u"INOUT"_s, u"VARIADIC"_s};
+    QSet<QString> names;
+    for (const RoutineArgument &argument : after.arguments) {
+        if (!modes.contains(argument.mode))
+            return invalid(u"Unknown argument mode \"%1\"."_s.arg(argument.mode));
+        if (argument.type.trimmed().isEmpty())
+            return invalid(argument.name.isEmpty()
+                               ? u"Every argument needs a type."_s
+                               : u"The argument \"%1\" needs a type."_s.arg(argument.name));
+        if (argument.name.isEmpty())
+            continue;
+        const QString key = argument.name.toLower();
+        if (names.contains(key))
+            return invalid(u"The argument name \"%1\" is used twice."_s.arg(argument.name));
+        names.insert(key);
+    }
+    if (function) {
+        if (after.returnType.trimmed().isEmpty() && after.returnsTable.isEmpty())
+            return invalid(u"The function needs a return type."_s);
+        if (!after.returnType.trimmed().isEmpty() && !after.returnsTable.isEmpty())
+            return invalid(u"A function returns a type or a table, not both."_s);
+        for (const RoutineArgument &column : after.returnsTable) {
+            if (column.name.trimmed().isEmpty() || column.type.trimmed().isEmpty())
+                return invalid(u"Every column of the returned table needs a name and a type."_s);
+            const QString key = column.name.toLower();
+            if (names.contains(key))
+                return invalid(u"The name \"%1\" is used twice."_s.arg(column.name));
+            names.insert(key);
+        }
+    } else if (!after.returnType.isEmpty() || !after.returnsTable.isEmpty()) {
+        return invalid(u"A procedure returns nothing."_s);
+    }
+    return {};
+}
+
+QString routineArguments(const IDialect &dialect, const QList<RoutineArgument> &arguments,
+                         bool defaults, bool modes)
+{
+    QStringList parts;
+    for (const RoutineArgument &argument : arguments) {
+        QStringList words;
+        if (modes)
+            words << argument.mode;
+        if (!argument.name.isEmpty())
+            words << dialect.quoteIdentifier(argument.name);
+        words << argument.type.trimmed();
+        QString part = words.join(u' ');
+        if (defaults && !argument.defaultValue.trimmed().isEmpty())
+            part += u" DEFAULT "_s + argument.defaultValue.trimmed();
+        parts << part;
+    }
+    return u'(' + parts.join(u", "_s) + u')';
+}
+
+Result<DdlPlan> SqlDialect::routineChanges(const RoutineChange &) const
+{
+    return fail(DbError::Category::Unsupported,
+                u"Editing functions and procedures is not available for this engine."_s);
+}
+
+Result<DdlPlan> SqlDialect::dropRoutine(const RoutineDef &routine, bool cascade) const
+{
+    if (!objectEditFeatures().routines)
+        return fail(DbError::Category::Unsupported,
+                    u"Dropping functions and procedures is not available for this engine."_s);
+    if (routine.name.isEmpty())
+        return fail(DbError::Category::Other, u"Nothing to drop."_s);
+    if (cascade && !objectEditFeatures().dropCascade)
+        return fail(DbError::Category::Unsupported, u"This engine has no DROP … CASCADE."_s);
+    const bool function = routine.kind == kind::Function;
+    DdlStep step;
+    step.sql
+        = u"DROP %1 %2.%3"_s.arg(function ? u"FUNCTION"_s : u"PROCEDURE"_s,
+                                 quoteIdentifier(routine.schema), quoteIdentifier(routine.name));
+    if (objectEditFeatures().routineOverloads) // the arguments tell them apart
+        step.sql += routineArguments(*this, routine.arguments, false);
+    if (cascade)
+        step.sql += u" CASCADE"_s;
+    step.destructive = true;
+    const QString noun = function ? u"function"_s : u"procedure"_s;
+    step.note = cascade ? u"Drops %1 %2 and everything that depends on it"_s.arg(noun, routine.name)
+                        : u"Drops %1 %2"_s.arg(noun, routine.name);
+    DdlPlan plan;
+    plan.steps << step;
+    return plan;
+}
+
+QString SqlDialect::routineCall(const RoutineDef &routine) const
+{
+    const bool function = routine.kind == kind::Function;
+    QStringList passed;
+    int unnamed = 0;
+    for (const RoutineArgument &argument : routine.arguments) {
+        if (argument.mode == u"OUT") {
+            if (!function)
+                passed << u"NULL"_s;
+            continue;
+        }
+        ++unnamed;
+        QString name = argument.name;
+        // A parameter name: letters, digits and '_' (the editor's :name placeholders).
+        if (name.isEmpty() || !std::ranges::all_of(name, [](QChar c) {
+                return c.isLetterOrNumber() || c == u'_';
+            }))
+            name = u"arg%1"_s.arg(unnamed);
+        passed << u':' + name;
+    }
+    const QString call = u"%1.%2(%3)"_s.arg(quoteIdentifier(routine.schema),
+                                            quoteIdentifier(routine.name), passed.join(u", "_s));
+    if (!function)
+        return u"CALL "_s + call;
+    const bool set = !routine.returnsTable.isEmpty()
+        || routine.returnType.trimmed().startsWith(u"SETOF "_s, Qt::CaseInsensitive);
+    return set ? u"SELECT * FROM "_s + call : u"SELECT "_s + call;
+}
+
 Result<DdlPlan> SqlDialect::refreshMaterializedView(const ObjectPath &, bool) const
 {
     return fail(DbError::Category::Unsupported, u"This engine has no materialized views."_s);

@@ -16,13 +16,13 @@ class Session;
 class SessionManager;
 
 // Drop…, Rename… and Refresh… (materialized views) of one object from the tree or an editor's
-// toolbar
-// (specs/database-objects.md §1): the statement the dialect makes, shown before it runs, then
-// run on the database's connection the way the editors apply (runDdlPlan()).
+// toolbar (specs/database-objects.md §1): the statement the dialect makes, shown before it
+// runs, then run on the database's connection the way the editors apply (runDdlPlan()).
 //   ObjectAction { id: action }
 //   action.prepare(sessionId, path, "drop"); action.cascade = true; action.run()
 // A rename reads the object first (a view is renamed through viewChanges(): SQLite drops and
-// creates it under the new name); so does a refresh, to know whether CONCURRENTLY can be used.
+// creates it under the new name); so does a refresh, to know whether CONCURRENTLY can be used,
+// and any action on a function or procedure (decision 257): its arguments name the overload.
 class ObjectAction : public QObject
 {
     Q_OBJECT
@@ -99,7 +99,8 @@ private:
     Session *session() const;
     const IDialect *dialect() const;
     void replan();
-    void loaded(quint64 token, const Result<ViewDef> &view);
+    void loaded(quint64 token, const Result<ViewDef> &view, const Result<RoutineDef> &routine);
+    bool isRoutine() const;
     void finished(const QString &error, const QString &failedSql, const ObjectPath &newPath);
 
     SessionManager *m_sessions = nullptr;
@@ -113,6 +114,7 @@ private:
     quint64 m_token = 0;
     QString m_loadError;
     std::optional<ViewDef> m_view; // rename, refresh: the view as read
+    std::optional<RoutineDef> m_routine; // functions and procedures, as read
     std::optional<Result<DdlPlan>> m_plan;
     bool m_running = false;
     QString m_error;

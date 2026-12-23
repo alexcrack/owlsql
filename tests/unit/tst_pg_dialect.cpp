@@ -503,6 +503,200 @@ private slots:
     // Views (decision 254): CREATE with options and a check option, then a rename, CREATE OR
     // REPLACE for the query and options, COMMENT ON VIEW, in one transaction; recreate drops
     // first, a destructive step.
+    // Functions and procedures (decision 257): CREATE with arguments, options, SET and the body
+    // in free dollar quotes; CREATE OR REPLACE, RENAME and COMMENT in place; a new signature
+    // dropped and created; overloads named by their arguments.
+    void routineChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.routines && f.routineOptions && f.replaceRoutine && f.routineRename);
+        QVERIFY(f.routineOverloads && !f.routineCharacteristics);
+        const auto argument = [](const QString &mode, const QString &name, const QString &type,
+                                 const QString &defaultValue = {}) {
+            owl::RoutineArgument a;
+            a.mode = mode;
+            a.name = name;
+            a.type = type;
+            a.defaultValue = defaultValue;
+            return a;
+        };
+        owl::RoutineDef fn;
+        fn.schema = u"app"_s;
+        fn.name = u"Total"_s;
+        fn.arguments = {argument(u"IN"_s, u"a"_s, u"integer"_s),
+                        argument(u"IN"_s, u"b"_s, u"integer"_s, u"1"_s)};
+        fn.returnType = u"integer"_s;
+        fn.language = u"plpgsql"_s;
+        fn.body = u"BEGIN RETURN a + b; -- costs $$\nEND;"_s;
+        fn.volatility = u"STABLE"_s;
+        fn.strict = true;
+        fn.parallel = u"SAFE"_s;
+        fn.cost = 10;
+        fn.config = {u"search_path=app, \"$user\""_s, u"TimeZone=Europe/Berlin"_s};
+        fn.comment = u"Sums"_s;
+        owl::RoutineChange change;
+        change.before.schema = u"app"_s;
+        change.after = fn;
+        owl::Result<owl::DdlPlan> plan = m_dialect.routineChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{
+                     u"CREATE FUNCTION \"app\".\"Total\"(IN \"a\" integer, IN \"b\" integer "
+                     "DEFAULT 1)\nRETURNS integer\nLANGUAGE plpgsql\nSTABLE STRICT "
+                     "PARALLEL SAFE COST 10\nSET search_path = app, \"$user\"\n"
+                     "SET TimeZone = 'Europe/Berlin'\nAS $body$\nBEGIN RETURN a + b; "
+                     "-- costs $$\nEND;\n$body$"_s,
+                     u"COMMENT ON FUNCTION \"app\".\"Total\"(IN \"a\" integer, IN \"b\" integer) "
+                     "IS 'Sums'"_s}));
+
+        // In place: renamed first (by the old signature), then replaced, then commented.
+        change.before = fn;
+        change.after.name = u"total"_s;
+        change.after.body = u"SELECT a + b"_s;
+        change.after.language = u"sql"_s;
+        change.after.comment.clear();
+        change.after.config.clear();
+        change.after.cost = 0;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(
+            sql(plan),
+            (QStringList{
+                u"ALTER FUNCTION \"app\".\"Total\"(IN \"a\" integer, IN \"b\" "
+                "integer) RENAME TO \"total\""_s,
+                u"CREATE OR REPLACE FUNCTION \"app\".\"total\"(IN \"a\" integer, IN \"b\" "
+                "integer DEFAULT 1)\nRETURNS integer\nLANGUAGE sql\nSTABLE STRICT "
+                "PARALLEL SAFE\nAS $$\nSELECT a + b\n$$"_s,
+                u"COMMENT ON FUNCTION \"app\".\"total\"(IN \"a\" integer, IN \"b\" integer) IS "
+                "NULL"_s}));
+        QVERIFY(
+            std::ranges::none_of(plan->steps, [](const owl::DdlStep &s) { return s.destructive; }));
+
+        // A new argument type or return type: dropped by the old signature and created.
+        change.after = fn;
+        change.after.returnType = u"bigint"_s;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 3);
+        QCOMPARE(plan->steps.first().sql,
+                 u"DROP FUNCTION \"app\".\"Total\"(IN \"a\" integer, IN \"b\" integer)"_s);
+        QVERIFY(plan->steps.first().destructive);
+        QVERIFY(plan->steps.at(1).sql.startsWith(u"CREATE FUNCTION"_s));
+        change.after = fn;
+        change.after.arguments.removeLast();
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.first().destructive);
+
+        // RETURNS TABLE, ROWS, SETOF; a SQL-standard body as written; a procedure.
+        owl::RoutineDef set;
+        set.schema = u"app"_s;
+        set.name = u"items"_s;
+        set.language = u"sql"_s;
+        set.returnsTable
+            = {argument({}, u"id"_s, u"integer"_s), argument({}, u"Label"_s, u"text"_s)};
+        set.rows = 20;
+        set.standardBody = true;
+        set.body = u"BEGIN ATOMIC\n  SELECT 1, 'a';\nEND"_s;
+        change = owl::RoutineChange{.before = {}, .after = set};
+        change.before.schema = u"app"_s;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE FUNCTION \"app\".\"items\"()\nRETURNS TABLE (\"id\" "
+                             "integer, \"Label\" text)\nLANGUAGE sql\nROWS 20\n"
+                             "BEGIN ATOMIC\n  SELECT 1, 'a';\nEND"_s});
+        QCOMPARE(m_dialect.routineCall(set), u"SELECT * FROM \"app\".\"items\"()"_s);
+        set.returnsTable.clear();
+        set.returnType = u"SETOF integer"_s;
+        QCOMPARE(m_dialect.routineCall(set), u"SELECT * FROM \"app\".\"items\"()"_s);
+
+        owl::RoutineDef proc;
+        proc.schema = u"app"_s;
+        proc.name = u"bump"_s;
+        proc.kind = owl::kind::Procedure;
+        proc.language = u"plpgsql"_s;
+        proc.securityDefiner = true;
+        proc.strict = true; // not a procedure's option: left out
+        proc.arguments
+            = {argument(u"INOUT"_s, u"n"_s, u"integer"_s), argument(u"OUT"_s, {}, u"text"_s)};
+        proc.body = u"BEGIN n := n + 1; END"_s;
+        change = owl::RoutineChange{.before = {}, .after = proc};
+        change.before.schema = u"app"_s;
+        plan = m_dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE PROCEDURE \"app\".\"bump\"(INOUT \"n\" integer, OUT "
+                             "text)\nLANGUAGE plpgsql\nSECURITY DEFINER\nAS $$\nBEGIN "
+                             "n := n + 1; END\n$$"_s});
+        QCOMPARE(m_dialect.routineCall(proc), u"CALL \"app\".\"bump\"(:n, NULL)"_s);
+        QCOMPARE(sql(m_dialect.dropRoutine(proc, true)),
+                 QStringList{
+                     u"DROP PROCEDURE \"app\".\"bump\"(INOUT \"n\" integer, OUT text) CASCADE"_s});
+
+        // Unnamed and oddly named arguments get :argN in Run….
+        owl::RoutineDef unnamed = fn;
+        unnamed.arguments
+            = {argument(u"IN"_s, {}, u"integer"_s), argument(u"IN"_s, u"my arg"_s, u"text"_s)};
+        QCOMPARE(m_dialect.routineCall(unnamed), u"SELECT \"app\".\"Total\"(:arg1, :arg2)"_s);
+
+        // C and internal functions: only renamed and commented.
+        owl::RoutineDef c = fn;
+        c.language = u"c"_s;
+        change = owl::RoutineChange{.before = c, .after = c};
+        change.after.body = u"other_symbol"_s;
+        QVERIFY(!m_dialect.routineChanges(change));
+        change.after = c;
+        change.after.name = u"renamed"_s;
+        QVERIFY(m_dialect.routineChanges(change));
+
+        // The checks every engine shares, and PostgreSQL's own.
+        const auto refused = [&](const owl::RoutineDef &r, const QString &message) {
+            const owl::Result<owl::DdlPlan> p
+                = m_dialect.routineChanges({.before = {}, .after = r});
+            if (p)
+                return false;
+            if (!p.error().message.contains(message)) {
+                qWarning("%s", qPrintable(p.error().message));
+                return false;
+            }
+            return true;
+        };
+        owl::RoutineDef bad = fn;
+        bad.name.clear();
+        QVERIFY(refused(bad, u"needs a name"_s));
+        bad = fn;
+        bad.returnType.clear();
+        QVERIFY(refused(bad, u"needs a return type"_s));
+        bad = fn;
+        bad.returnsTable = set.returnsTable;
+        bad.returnsTable = {argument({}, u"x"_s, u"int"_s)};
+        QVERIFY(refused(bad, u"not both"_s));
+        bad = fn;
+        bad.arguments.last().name = u"A"_s;
+        QVERIFY(refused(bad, u"used twice"_s));
+        bad = fn;
+        bad.arguments.last().type.clear();
+        QVERIFY(refused(bad, u"needs a type"_s));
+        bad = fn;
+        bad.arguments.last().mode = u"REF"_s;
+        QVERIFY(refused(bad, u"Unknown argument mode"_s));
+        bad = fn;
+        bad.volatility = u"SOMETIMES"_s;
+        QVERIFY(refused(bad, u"Unknown volatility"_s));
+        bad = proc;
+        bad.arguments = {argument(u"VARIADIC"_s, u"v"_s, u"int[]"_s)};
+        QVERIFY(refused(bad, u"VARIADIC"_s));
+        change = owl::RoutineChange{.before = fn, .after = fn};
+        change.after.kind = owl::kind::Procedure;
+        change.after.returnType.clear();
+        QVERIFY(!m_dialect.routineChanges(change));
+        change.after = fn;
+        change.after.schema = u"other"_s;
+        QVERIFY(!m_dialect.routineChanges(change));
+    }
+
     void viewChanges()
     {
         QVERIFY(m_dialect.objectEditFeatures().views);

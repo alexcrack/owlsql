@@ -357,7 +357,7 @@ Result<EditChoices> SqliteCatalog::editChoices(const ObjectPath &path)
         u"ANY"_s,     u"BOOLEAN"_s, u"DATE"_s,   u"DATETIME"_s, u"TIMESTAMP"_s,
         u"VARCHAR"_s, u"DECIMAL"_s, u"DOUBLE"_s, u"JSON"_s,
     };
-    return EditChoices{.types = types, .indexMethods = {}};
+    return EditChoices{.types = types, .indexMethods = {}, .languages = {}};
 }
 
 Result<TableDef> SqliteCatalog::table(const ObjectPath &path)

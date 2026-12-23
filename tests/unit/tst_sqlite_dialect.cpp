@@ -465,6 +465,13 @@ private slots:
         // No materialized views (decision 256).
         QVERIFY(!m_dialect.objectEditFeatures().materializedViews);
         QVERIFY(!m_dialect.refreshMaterializedView(owl::ObjectPath{}, false));
+        // No functions or procedures (decision 257).
+        QVERIFY(!m_dialect.objectEditFeatures().routines);
+        owl::RoutineDef routine;
+        routine.schema = u"main"_s;
+        routine.name = u"f"_s;
+        QVERIFY(!m_dialect.routineChanges({.before = {}, .after = routine}));
+        QVERIFY(!m_dialect.dropRoutine(routine, false));
         QVERIFY(m_dialect.objectEditFeatures().views);
         QVERIFY(!m_dialect.objectEditFeatures().replaceView);
         owl::ViewDef view;

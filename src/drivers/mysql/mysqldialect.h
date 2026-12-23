@@ -30,6 +30,10 @@ public:
     // commits on its own. No comments, no CASCADE.
     ObjectEditFeatures objectEditFeatures() const override;
     Result<DdlPlan> viewChanges(const ViewChange &change) const override;
+    // Functions and procedures (decision 257): ALTER … for the comment, data access and SQL
+    // security; anything else drops and creates the routine (MySQL has no CREATE OR REPLACE
+    // for routines, nor a rename): destructive, and not one transaction.
+    Result<DdlPlan> routineChanges(const RoutineChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)

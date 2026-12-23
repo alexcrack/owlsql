@@ -192,6 +192,28 @@ struct ViewChange
 // materialized view, indexes with a name (once) and a column or expression each.
 Result<void> checkViewChange(const ViewChange &change);
 
+// A function or procedure edit (decision 257): as loaded and as edited; a `before` without a
+// name is one to create.
+struct RoutineChange
+{
+    RoutineDef before;
+    RoutineDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks what every engine needs of a routine edit: a name, a body, a known kind (the same as
+// before), the same schema as before, arguments with a type and a known mode (names unique),
+// a return type for a function (a type or a table with named, typed columns), none for a
+// procedure.
+Result<void> checkRoutineChange(const RoutineChange &change);
+
+// The argument list in parentheses as CREATE and DROP take it: "(IN a integer, OUT b text)".
+// `defaults`: with DEFAULT expressions (CREATE only); `modes`: with IN / OUT… (MySQL functions
+// take none).
+QString routineArguments(const IDialect &dialect, const QList<RoutineArgument> &arguments,
+                         bool defaults, bool modes = true);
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -210,6 +232,15 @@ struct ObjectEditFeatures
     // Materialized views (PostgreSQL) are created, changed, renamed, refreshed and dropped, with
     // their tablespace, access method and indexes (decision 256).
     bool materializedViews = false;
+    // Functions and procedures are created, changed, renamed and dropped (decision 257).
+    bool routines = false;
+    bool routineOptions = false; // PostgreSQL: volatility, strict, security, parallel, cost…
+    bool routineCharacteristics = false; // MySQL: deterministic, data access, definer, security
+    // CREATE OR REPLACE changes a routine in place while its signature stays; otherwise every
+    // change drops and creates it.
+    bool replaceRoutine = false;
+    bool routineRename = false; // ALTER … RENAME TO
+    bool routineOverloads = false; // several of one name, told apart by their argument types
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -255,6 +286,13 @@ public:
     // needs a unique index), as one step; only where objectEditFeatures().materializedViews.
     virtual Result<DdlPlan> refreshMaterializedView(const ObjectPath &path, bool concurrently) const
         = 0;
+    // Functions and procedures (decision 257); only where objectEditFeatures().routines.
+    virtual Result<DdlPlan> routineChanges(const RoutineChange &change) const = 0;
+    // DROP FUNCTION / PROCEDURE with the argument list that tells overloads apart.
+    virtual Result<DdlPlan> dropRoutine(const RoutineDef &routine, bool cascade) const = 0;
+    // What Run… opens in a query tab: SELECT f(:a, …) / CALL p(:a, …), one named parameter per
+    // argument the call passes.
+    virtual QString routineCall(const RoutineDef &routine) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -300,6 +338,13 @@ public:
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override; // unsupported
+    Result<DdlPlan> routineChanges(const RoutineChange &change) const override; // unsupported
+    // DROP FUNCTION / PROCEDURE schema.name(arguments) [CASCADE].
+    Result<DdlPlan> dropRoutine(const RoutineDef &routine, bool cascade) const override;
+    // SELECT schema.f(:a, :b) for a function (SELECT * FROM … when it returns a set or a
+    // table), CALL schema.p(:a, …) for a procedure; OUT arguments are left out of a function's
+    // call and passed as NULL to a procedure.
+    QString routineCall(const RoutineDef &routine) const override;
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;
