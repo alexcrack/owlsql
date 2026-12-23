@@ -34,6 +34,7 @@ public:
     // pg_get_viewdef() and the view's options (security_barrier, security_invoker,
     // check_option in reloptions).
     Result<ViewDef> view(const ObjectPath &path) override;
+    Result<QList<DependencyDef>> dependencies(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;

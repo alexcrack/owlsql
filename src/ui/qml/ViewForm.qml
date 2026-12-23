@@ -18,6 +18,8 @@ Item {
     readonly property bool editable: editor.lockReason === "" && !editor.handEdited
     readonly property var features: editor.features
     readonly property var values: editor.values
+    // A materialized view (decision 256): no view options; storage and WITH DATA instead.
+    readonly property bool matview: editor.kind === "matview"
 
     readonly property var checkOptions: [
         {
@@ -149,13 +151,26 @@ Item {
 
                 Layout.columnSpan: 3
                 Layout.fillWidth: true
-                visible: root.features.securityBarrier || root.features.algorithm
+                visible: root.matview || root.features.securityBarrier || root.features.algorithm
                          || root.features.checkOption
                 spacing: Theme.space.l
 
                 CheckBox {
+                    objectName: "viewWithData"
+                    visible: root.matview
+                    enabled: root.editable
+                    text: qsTr("With data")
+                    checked: root.values.withData ?? true
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr(
+                                      "Holds the query's rows; off: empty until refreshed, and can't be read")
+                    onToggled: root.editor.set("withData", checked)
+                }
+
+                CheckBox {
                     objectName: "viewSecurityBarrier"
-                    visible: root.features.securityBarrier ?? false
+                    visible: (root.features.securityBarrier ?? false) && !root.matview
                     enabled: root.editable
                     text: qsTr("Security barrier")
                     checked: root.values.securityBarrier ?? false
@@ -164,7 +179,7 @@ Item {
 
                 CheckBox {
                     objectName: "viewSecurityInvoker"
-                    visible: root.features.securityInvoker ?? false
+                    visible: (root.features.securityInvoker ?? false) && !root.matview
                     enabled: root.editable
                     text: qsTr("Security invoker")
                     checked: root.values.securityInvoker ?? false
@@ -211,14 +226,14 @@ Item {
                 }
 
                 Label {
-                    visible: root.features.checkOption ?? false
+                    visible: (root.features.checkOption ?? false) && !root.matview
                     text: qsTr("Check option")
                     color: Theme.color.textSecondary
                 }
 
                 ComboBox {
                     objectName: "viewCheckOption"
-                    visible: root.features.checkOption ?? false
+                    visible: (root.features.checkOption ?? false) && !root.matview
                     enabled: root.editable
                     model: root.checkOptions
                     textRole: "text"
@@ -230,6 +245,46 @@ Item {
 
                 Item {
                     Layout.fillWidth: true
+                }
+            }
+
+            Label {
+                visible: root.matview
+                text: qsTr("Storage")
+            }
+
+            RowLayout {
+                Layout.columnSpan: 3
+                Layout.fillWidth: true
+                visible: root.matview
+                spacing: Theme.space.m
+
+                TextField {
+                    objectName: "viewTablespaceField"
+                    Layout.preferredWidth: 200
+                    enabled: root.editable
+                    text: root.values.tablespace ?? ""
+                    placeholderText: qsTr("Default tablespace")
+                    Accessible.name: qsTr("Tablespace")
+                    onEditingFinished: root.editor.set("tablespace", text)
+                }
+
+                TextField {
+                    objectName: "viewAccessMethodField"
+                    Layout.preferredWidth: 200
+                    enabled: root.editable
+                    text: root.values.accessMethod ?? ""
+                    placeholderText: qsTr("Default access method")
+                    Accessible.name: qsTr("Access method")
+                    onEditingFinished: root.editor.set("accessMethod", text)
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("A new query or access method creates it again.")
+                    font: Theme.font.uiSmall
+                    color: Theme.color.textMuted
+                    elide: Text.ElideRight
                 }
             }
 
@@ -284,7 +339,8 @@ Item {
                     id: recreateBox
 
                     objectName: "viewRecreate"
-                    visible: (root.features.replaceView ?? false) && !root.editor.creating
+                    visible: (root.features.replaceView ?? false) && !root.editor.creating &&
+                             !root.matview
                     enabled: root.editable
                     text: qsTr("Recreate")
                     checked: root.editor.recreate

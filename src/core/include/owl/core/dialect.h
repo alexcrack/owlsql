@@ -188,7 +188,8 @@ struct ViewChange
 };
 
 // Checks what every engine needs of a view edit: a name and a query, a known check option, the
-// same kind and schema as before (moving a view is not an edit), unique column names.
+// same kind and schema as before (moving a view is not an edit), unique column names; for a
+// materialized view, indexes with a name (once) and a column or expression each.
 Result<void> checkViewChange(const ViewChange &change);
 
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
@@ -206,6 +207,9 @@ struct ObjectEditFeatures
     // CREATE OR REPLACE changes a view in place, keeping what was granted on it and what
     // depends on it; otherwise every change drops and creates it.
     bool replaceView = false;
+    // Materialized views (PostgreSQL) are created, changed, renamed, refreshed and dropped, with
+    // their tablespace, access method and indexes (decision 256).
+    bool materializedViews = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -247,6 +251,10 @@ public:
     virtual ObjectEditFeatures objectEditFeatures() const = 0;
     virtual Result<DdlPlan> viewChanges(const ViewChange &change) const = 0;
     virtual Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const = 0;
+    // REFRESH MATERIALIZED VIEW for the one at `path` (CONCURRENTLY: readers aren't blocked;
+    // needs a unique index), as one step; only where objectEditFeatures().materializedViews.
+    virtual Result<DdlPlan> refreshMaterializedView(const ObjectPath &path, bool concurrently) const
+        = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -290,6 +298,8 @@ public:
     Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
     // DROP VIEW / MATERIALIZED VIEW / TABLE with the qualified name (and CASCADE).
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
+    Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
+                                            bool concurrently) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

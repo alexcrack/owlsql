@@ -629,9 +629,16 @@ Result<ViewDef> PgCatalog::view(const ObjectPath &path)
                       QStringLiteral("SELECT c.relname, n.nspname, c.relkind, "
                                      "pg_get_viewdef(c.oid, true), "
                                      "obj_description(c.oid, 'pg_class'), "
-                                     "array_to_string(c.reloptions, chr(1)) "
+                                     "array_to_string(c.reloptions, chr(1)), "
+                                     "coalesce(t.spcname, ''), "
+                                     // relam is PostgreSQL 12+: read it without naming it.
+                                     "(SELECT a.amname FROM pg_catalog.pg_am a "
+                                     "WHERE a.oid = (to_jsonb(c) ->> 'relam')::oid), "
+                                     "c.relispopulated "
                                      "FROM pg_catalog.pg_class c "
                                      "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                     "LEFT JOIN pg_catalog.pg_tablespace t "
+                                     "ON t.oid = c.reltablespace "
                                      "WHERE c.oid = $1::oid AND c.relkind IN ('v', 'm')"),
                       {Value::text(*oid)});
     if (!rows)
@@ -666,7 +673,62 @@ Result<ViewDef> PgCatalog::view(const ObjectPath &path)
     if (!columns)
         return fail(columns.error());
     v.columns = columns->columns;
+    if (v.kind == kind::MaterializedView) {
+        v.tablespace = text(r.at(6));
+        v.accessMethod = text(r.at(7));
+        v.withData = boolean(r.at(8));
+        v.indexes = columns->indexes;
+    }
     return v;
+}
+
+Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    Result<QString> oid = relationOid(path);
+    if (!oid)
+        return fail(oid.error());
+    // A view's rewrite rule depends on what its query reads: what it uses are the relations its
+    // rule depends on, what uses it the views whose rules depend on it.
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT u.used_by, c.relname, c.oid, c.relkind, n.nspname, n.oid, "
+            "d.datname, d.oid "
+            "FROM (SELECT false AS used_by, dep.refobjid AS rel "
+            "FROM pg_catalog.pg_rewrite r "
+            "JOIN pg_catalog.pg_depend dep ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
+            "AND dep.objid = r.oid AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
+            "WHERE r.ev_class = $1::oid "
+            "UNION SELECT true, r.ev_class "
+            "FROM pg_catalog.pg_depend dep "
+            "JOIN pg_catalog.pg_rewrite r ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
+            "AND r.oid = dep.objid "
+            "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.refobjid = $1::oid) u "
+            "JOIN pg_catalog.pg_class c ON c.oid = u.rel "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_catalog.pg_database d ON d.datname = current_database() "
+            "WHERE c.oid <> $1::oid AND c.relkind IN ('r', 'p', 'v', 'm') "
+            "ORDER BY u.used_by, n.nspname COLLATE \"C\", c.relname COLLATE \"C\""),
+        {Value::text(*oid)});
+    if (!rows)
+        return fail(rows.error());
+    QList<DependencyDef> out;
+    for (const Row &r : *rows) {
+        const QString relkind = text(r.at(3));
+        const QLatin1StringView k = relkind == u"v" ? kind::View
+            : relkind == u"m"                       ? kind::MaterializedView
+                                                    : kind::Table;
+        const ObjectPath found
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(6)), .oid = text(r.at(7))})
+                  .child({.kind = kind::Schema, .name = text(r.at(4)), .oid = text(r.at(5))})
+                  .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                  .child({.kind = k, .name = text(r.at(1)), .oid = text(r.at(2))});
+        out.append({.usedBy = boolean(r.at(0)), .object = {.path = found, .icon = iconFor(k)}});
+    }
+    return out;
 }
 
 Result<TableDef> PgCatalog::table(const ObjectPath &path)

@@ -584,6 +584,73 @@ Result<ViewDef> SqliteCatalog::view(const ObjectPath &path)
     return v;
 }
 
+namespace {
+
+// The names a statement mentions, lowercased: words and quoted identifiers (unquoted).
+QSet<QString> mentionedNames(const QString &sql)
+{
+    static const SqliteDialect dialect;
+    QSet<QString> out;
+    for (const SqlToken &token : dialect.tokenize(sql)) {
+        QString word = token.text(sql).toString();
+        if (token.type == SqlToken::Type::QuotedIdentifier && word.size() >= 2) {
+            const QChar close = word.back();
+            word = word.mid(1, word.size() - 2);
+            if (close != u']')
+                word.replace(QString(2, close), QString(close));
+        } else if (token.type != SqlToken::Type::Word) {
+            continue;
+        }
+        out.insert(word.toLower());
+    }
+    return out;
+}
+
+} // namespace
+
+// SQLite keeps no dependencies (decision 256): what a view uses are the tables and views of its
+// database its SQL names; what uses an object, the views whose SQL names it.
+Result<QList<DependencyDef>> SqliteCatalog::dependencies(const ObjectPath &path)
+{
+    if (path.isRoot() || (path.last().kind != kind::View && path.last().kind != kind::Table))
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    const QString target = path.last().name;
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT name, type, sql FROM %1.sqlite_schema "
+                                     "WHERE type IN ('table', 'view') AND name NOT LIKE "
+                                     "'sqlite!_%' ESCAPE '!' ORDER BY name")
+                          .arg(ident(database)));
+    if (!rows)
+        return fail(rows.error());
+    const auto found = [&](const catalog::Row &r, bool usedBy) {
+        const QLatin1StringView k = text(r.at(1)) == u"view" ? kind::View : kind::Table;
+        const ObjectPath objectPath
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = database, .oid = {}})
+                  .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                  .child({.kind = k, .name = text(r.at(0)), .oid = {}});
+        return DependencyDef{.usedBy = usedBy, .object = {.path = objectPath, .icon = iconFor(k)}};
+    };
+    QSet<QString> uses;
+    for (const catalog::Row &r : *rows) {
+        if (text(r.at(0)).compare(target, Qt::CaseInsensitive) == 0 && text(r.at(1)) == u"view")
+            uses = mentionedNames(text(r.at(2)));
+    }
+    QList<DependencyDef> out;
+    QList<DependencyDef> usedBy;
+    for (const catalog::Row &r : *rows) {
+        const QString name = text(r.at(0));
+        if (name.compare(target, Qt::CaseInsensitive) == 0)
+            continue;
+        if (uses.contains(name.toLower()))
+            out << found(r, false);
+        if (text(r.at(1)) == u"view" && mentionedNames(text(r.at(2))).contains(target.toLower()))
+            usedBy << found(r, true);
+    }
+    return out + usedBy;
+}
+
 Result<QString> SqliteCatalog::ddl(const ObjectPath &path)
 {
     if (path.isRoot())

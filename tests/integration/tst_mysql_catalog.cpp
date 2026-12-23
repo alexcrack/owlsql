@@ -523,6 +523,25 @@ private slots:
         QVERIFY(!cat().view(viewPath(u"owl_v2"_s)));
     }
 
+    // What a view uses and what uses it, from VIEW_TABLE_USAGE (MySQL 8.0.13+; decision 256).
+    void dependencies()
+    {
+        Result<QList<DependencyDef>> deps = cat().dependencies(viewPath(u"big_orders"_s));
+        if (!deps && deps.error().category == DbError::Category::Unsupported)
+            QSKIP("This server doesn't have VIEW_TABLE_USAGE");
+        QVERIFY2(deps, qPrintable(deps ? QString() : deps.error().toString()));
+        QCOMPARE(deps->size(), 1);
+        QVERIFY(!deps->first().usedBy);
+        QCOMPARE(deps->first().object.path.last().name, u"orders"_s);
+        QCOMPARE(deps->first().object.path.last().kind, QString(kind::Table));
+        deps = cat().dependencies(tablePath(u"orders"_s));
+        QVERIFY(deps);
+        QCOMPARE(deps->size(), 1);
+        QVERIFY(deps->first().usedBy);
+        QCOMPARE(deps->first().object.path.last().name, u"big_orders"_s);
+        QCOMPARE(deps->first().object.path.parts.at(1).name, QString(group::Views));
+    }
+
     void tableChanges()
     {
         // An expression default (MySQL 8.0.13+) must survive being restated.

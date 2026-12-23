@@ -192,12 +192,12 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
 - [ ] Database objects (specs/database-objects.md, decision 253):
-  - [ ] a. The object editor and views:
+  - [x] a. The object editor and views:
     - [x] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::viewChanges()` and
       `dropObject()`, `ObjectEditor` (decision 254) — #90.
     - [x] a2. UI: the object editor tab (form, DDL tab editable by hand, staged bar), the view
       form; Edit View… / New View… / Drop… / Rename… in the tree (decision 255) — #91.
-    - [ ] a3. Materialized views (indexes, Refresh); the Dependencies tab.
+    - [x] a3. Materialized views (indexes, Refresh); the Dependencies tab (decision 256) — #92.
   - [ ] b. Functions and procedures: arguments, returns, options, body; Run….
   - [ ] c. Triggers and MySQL events.
   - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).

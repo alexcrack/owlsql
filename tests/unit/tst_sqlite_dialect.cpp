@@ -462,6 +462,9 @@ private slots:
     // its triggers; a rename loses them (destructive).
     void viewChanges()
     {
+        // No materialized views (decision 256).
+        QVERIFY(!m_dialect.objectEditFeatures().materializedViews);
+        QVERIFY(!m_dialect.refreshMaterializedView(owl::ObjectPath{}, false));
         QVERIFY(m_dialect.objectEditFeatures().views);
         QVERIFY(!m_dialect.objectEditFeatures().replaceView);
         owl::ViewDef view;

@@ -12,6 +12,8 @@
 
 #include <QPointer>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
@@ -60,6 +62,22 @@ void ObjectAction::setCascade(bool cascade)
     replan();
 }
 
+bool ObjectAction::canConcurrently() const
+{
+    return m_action == u"refresh" && m_view && m_view->withData
+        && std::ranges::any_of(m_view->indexes, [](const IndexDef &index) {
+               return index.unique && index.predicate.trimmed().isEmpty();
+           });
+}
+
+void ObjectAction::setConcurrently(bool concurrently)
+{
+    if (concurrently == m_concurrently)
+        return;
+    m_concurrently = concurrently;
+    replan();
+}
+
 void ObjectAction::setNewName(const QString &name)
 {
     const QString trimmed = name.trimmed();
@@ -82,11 +100,16 @@ QString ObjectAction::lockReason() const
                                                                : m_path.find(kind::Schema);
     if (isSystemSchema(s->info().driverId, schema))
         return tr("System objects can't be changed.");
-    if (m_action == u"rename") {
+    if (m_action == u"rename" || m_action == u"refresh") {
         const IDialect *dia = dialect();
-        if (kind() != kind::View)
+        const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+        if (m_action == u"refresh" && (kind() != kind::MaterializedView || !f.materializedViews))
+            return tr("Only materialized views are refreshed.");
+        if (kind() == kind::MaterializedView && !f.materializedViews)
+            return tr("Materialized views can't be changed on this engine.");
+        if (kind() != kind::View && kind() != kind::MaterializedView)
             return tr("Renaming objects of this kind is not available yet.");
-        if (!dia || !dia->objectEditFeatures().views)
+        if (!f.views)
             return tr("Renaming views is not available for this engine.");
         if (m_loading)
             return tr("Reading the view…");
@@ -103,6 +126,7 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_path = ObjectPath::fromVariant(path);
     m_action = action;
     m_cascade = false;
+    m_concurrently = false;
     m_newName = action == u"rename" ? name() : QString();
     m_view.reset();
     m_loadError.clear();
@@ -111,7 +135,7 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_loading = false;
     ++m_token;
     emit targetChanged();
-    if (action == u"rename" && lockReason().isEmpty()) {
+    if ((action == u"rename" || action == u"refresh") && lockReason().isEmpty()) {
         Session *s = session();
         ConnectionWorker *worker = s->workerFor(m_path.find(kind::Database));
         if (!worker) {
@@ -158,6 +182,8 @@ void ObjectAction::replan()
     if (dia && lockReason().isEmpty()) {
         if (m_action == u"drop") {
             m_plan = dia->dropObject(m_path, m_cascade);
+        } else if (m_action == u"refresh" && m_view) {
+            m_plan = dia->refreshMaterializedView(m_path, m_concurrently && canConcurrently());
         } else if (m_action == u"rename" && m_view && !m_newName.isEmpty()
                    && m_newName != m_view->name) {
             ViewChange change;

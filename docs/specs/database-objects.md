@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): a1 and a2 built.
+Status: in progress (§10): slice a (a1–a3) built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -29,9 +29,10 @@ objects at once and comparing schemas are left out (§9).
   with **Cascade** where the engine has it), run from the dialog, which stays open with the error
   when it fails; on a production session a drop needs an "I understand" tick (decision 194). Rename
   asks for the new name and shows what it runs: the kind's `*Changes()` with the name changed
-  (`ALTER VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create); offered for views
-  (materialized views with a3, routines with b). After a drop the object's tabs close; after a
-  rename they follow the new name.
+  (`ALTER [MATERIALIZED] VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create);
+  offered for views and materialized views (routines with b). After a drop the object's tabs close;
+  after a rename they follow the new name. Materialized views also have **Refresh…** (§3.1) and
+  **New Materialized View…** on their group.
 - **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
   (and **Roles** on MySQL 8 / MariaDB) under a MySQL one; SQLite has none. They are read on demand
   like the other groups; without the privilege to read them the group shows the error as its one
@@ -68,9 +69,14 @@ workspace like structure tabs (reloaded, staged edits dropped).
   completion against the session's catalog, formatting) filling the rest of the tab. A body in a
   language other than SQL or PL/pgSQL (plpython, plv8…) is edited as plain text.
 - Kind-specific tabs where they help: **Columns** (views, read-only: name, type, nullable, as the
-  structure editor lists them), **Privileges** (roles, §3.6), **Dependencies** (what uses the object
-  and what it uses, from `pg_depend` / `information_schema`; read-only, each row opens its object)
-  for views, functions, types and sequences.
+  structure editor lists them), **Indexes** (materialized views, §3.1), **Privileges** (roles,
+  §3.6), **Dependencies** (what uses the object and what it uses: "Uses" / "Used by" rows of tables,
+  views and materialized views; read-only, a double-click opens a view's editor or a table's data;
+  decision 256) for views now, and functions, types and sequences with their slices. PostgreSQL
+  reads them from `pg_depend` (the views' rewrite rules), MySQL 8.0.13+ from
+  `information_schema.VIEW_TABLE_USAGE` (older MySQL and MariaDB: the tab says it can't list them);
+  SQLite keeps none, so the tab lists the tables and views a view's SQL names and the views whose
+  SQL names the object, and says so.
 - **DDL**: the SQL editor with **what Apply will run** — the statements of the staged change when
   there is one, else the object's `CREATE` text (`ICatalog::ddl()`). It is **editable**. While it
   shows the generated text, it follows the form. Once typed in, it is **edited by hand**: a banner
@@ -102,10 +108,15 @@ its engine has **Comment**.
   (15+), **Check option** (None / Local / Cascaded). MySQL: **Algorithm** (Undefined / Merge /
   Temptable), **Definer**, **SQL security** (Definer / Invoker), **Check option**. SQLite: only the
   query (no `OR REPLACE`: drop and create, in one transaction).
-- Materialized views (PostgreSQL): **With data**, **Tablespace**, **Access method**, the **Indexes**
-  list as in the structure editor; toolbar **Refresh** (with **Concurrently** when it has a unique
-  index) runs `REFRESH MATERIALIZED VIEW`. A changed query recreates the view (`DROP` + `CREATE`,
-  indexes recreated, a destructive step: dependents block it unless Cascade).
+- Materialized views (PostgreSQL, decision 256): name, column names, **With data**, **Tablespace**,
+  **Access method**, comment and the query; the **Indexes** tab lists and edits its indexes as the
+  structure editor does (name, columns or expressions, unique, method, WHERE). A changed query,
+  column list or access method recreates the view (`DROP` + `CREATE` with its indexes and comment,
+  a destructive step; views using it block it). In place: `ALTER … SET TABLESPACE`, indexes
+  dropped and created by name, `COMMENT ON MATERIALIZED VIEW`, With data turned on or off as
+  `REFRESH MATERIALIZED VIEW [… WITH NO DATA]`, a rename `ALTER MATERIALIZED VIEW … RENAME TO`.
+  **Refresh…** (toolbar, tree) runs `REFRESH MATERIALIZED VIEW` from the shared dialog;
+  **Concurrently** is offered when the view has rows and a unique index on columns only.
 - A changed query, column list or option is `CREATE OR REPLACE VIEW` on PostgreSQL and MySQL;
   MySQL restates the algorithm, definer and SQL security as read, so they stay. PostgreSQL refuses a
   query whose existing columns change (a column taken out, renamed or retyped): **Recreate** in the
@@ -240,27 +251,33 @@ the earlier steps done, and the error names the step that failed.
 
 ## 6. API
 
-- **Core** (`coreApiVersion` bumps per slice; 20 for a1):
+- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
-    securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers}`
-    (unsupported by default). Later slices: `routine()`, `trigger()`, `event()`, `sequence()`,
+    securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
+    tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
+    `DependencyDef{usedBy, object}` (a `FoundObject`: path as the tree has it, icon; unsupported by
+    default). Later slices: `routine()`, `trigger()`, `event()`, `sequence()`,
     `type()`, `extension()`, `role()` → `RoutineDef`, `TriggerDef` (extended from today's
     table-level one), `EventDef`, `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with
-    `PrivilegeDef` rows; `ICatalog::dependencies(path)`; `children()` lists Roles / Users and
+    `PrivilegeDef` rows; `dependencies()` covering them; `children()` lists Roles / Users and
     MariaDB's Sequences; `editChoices()` gains languages, trigger functions, privileges per object
     kind, authentication plugins.
   - `IDialect::viewChanges(ViewChange)` → `Result<DdlPlan>` (and per kind later: `routineChanges()`
     …); `checkViewChange()` holds the checks every engine shares. `IDialect::objectEditFeatures()`
     → `ObjectEditFeatures` says which kinds and fields the engine edits (views, comments, check
     option, security barrier / invoker, algorithm, definer, whether views are replaced in place,
-    `DROP … CASCADE`). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
-    (views, materialized views, tables; more kinds with their slices). A rename is an edit of the
-    name through the kind's `*Changes()`.
-- **App**: `ObjectAction` (Drop… / Rename…: `prepare(sessionId, path, "drop" | "rename")`,
-  `newName`, `canCascade` / `cascade`, `lockReason`, `statements`, `destructive`, `previewError`,
+    `DROP … CASCADE`, materialized views). `IDialect::dropObject(path, cascade)` → a plan of one
+    destructive `DROP` (views, materialized views, tables; more kinds with their slices);
+    `refreshMaterializedView(path, concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an
+    edit of the name through the kind's `*Changes()`.
+- **App**: `ObjectAction` (Drop… / Rename… / Refresh…: `prepare(sessionId, path, "drop" |
+  "rename" | "refresh")`, `newName`, `canCascade` / `cascade`, `canConcurrently` / `concurrently`,
+  `lockReason`, `statements`, `destructive`, `previewError`,
   `run()` with `running`, `error`, `failedStatement` and `done(path)`). `ObjectEditor` (QML element,
   one per tab): `sessionId`, `path`, `kind`, `creating`,
-  `original` / `values` as maps, `changed`, `recreate`, `columns`, `features`, `lockReason`,
+  `original` / `values` as maps, `changed`, `recreate`, `columns`, `indexes` with `addIndex()`,
+  `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `dependencies` /
+  `dependenciesError`, `features`, `lockReason`,
   `set(field, value)`, `statements`, `previewError`, `destructive`, `transactional`, `ddl`,
   `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`, `apply()` with `applying`,
   `applyError`, `failedStatement` and `applied(path)`; loading and errors as `TableStructure`'s.
@@ -286,18 +303,23 @@ the earlier steps done, and the error names the step that failed.
   destructive flags, the checks' errors — compared with expected SQL, and `dropObject()`.
   `tst_sqlite_catalog` reads SQLite views (column list, query, triggers; `parseCreateView()` on
   temp, quoted and commented texts) and runs their plans: a changed query keeps the triggers, a
-  rename loses them. `tst_table_browser` drives `ObjectEditor` on a SQLite session: the CREATE text,
+  rename loses them; and SQLite's dependencies by name. `tst_table_browser` drives `ObjectEditor` on a SQLite session: the CREATE text,
   an edit's statements in the DDL tab, hand edits taking over (the form refusing edits) and Back to
   the form, apply and the reload, a failing script naming its statement and rolled back, a new view
   created, a table refused; and `ObjectAction`: a view renamed (drop and create) and dropped, a
   failing drop keeping its error, a table's rename refused.
 - Integration (`tst_pg_catalog`, `tst_mysql_catalog`, per server URL): each kind read, then created,
   changed and dropped with the dialect's plans on PostgreSQL 13 and 18 and MySQL 8.4 (MariaDB where
-  set), read back equal to what was applied; later: a role created with a password logs in, grants
-  seen in the Privileges grid.
+  set), read back equal to what was applied; materialized views created with an index, filled,
+  indexed, renamed, refreshed (concurrently too) and recreated for a new query; dependencies of a
+  view and a table. `tst_session_servers::editsMaterializedViewPostgres` drives `ObjectEditor` and
+  `ObjectAction` on a PostgreSQL session: a new materialized view with a unique index, WITH NO DATA
+  and a second index applied, an index removed and restored, a new query destructive, Refresh
+  (Concurrently only once it has rows), Rename and Drop. Later: a role created with a password
+  logs in, grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
-  to the form, the Columns tab; New View… with its name focused, applied, the tab renamed; Drop…
+  to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View… with its name focused, applied, the tab renamed; Drop…
   from the editor's dialog closing the tab; light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
@@ -317,7 +339,8 @@ directly; ownership changes beyond `OWNER TO` in the form.
   - **a2.** UI: `ObjectEditorTab` (Definition / Columns / DDL, the staged bar, hand-edited DDL), the
     view form, Edit View… / New View… / Drop… / Rename… in the tree, F4; `ObjectAction` and
     `ObjectActionDialog` (decision 255). Built.
-  - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab.
+  - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab (decision 256).
+    Built.
 - **b.** Functions and procedures: `RoutineDef`, the routine form with arguments and body, Run…,
   MySQL's drop-and-create path.
 - **c.** Triggers and MySQL events.

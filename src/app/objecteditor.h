@@ -48,7 +48,8 @@ class ObjectEditor
     // dropCascade).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
-    // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity }.
+    // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
+    // withData, tablespace, accessMethod } (the last three for materialized views).
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -57,6 +58,15 @@ class ObjectEditor
     Q_PROPERTY(bool recreate READ recreate WRITE setRecreate NOTIFY editsChanged FINAL)
     // What the view returns, read-only: [{ name, type, nullable }].
     Q_PROPERTY(QVariantList columns READ columns NOTIFY definitionChanged FINAL)
+    // A materialized view's indexes as edited: [{ name, columns, unique, method, predicate,
+    // state }] with state "", "new", "edited" or "removed" (still listed until Apply).
+    Q_PROPERTY(QVariantList indexes READ indexes NOTIFY editsChanged FINAL)
+    // Index methods to pick from (btree, hash, gin…), from the catalog's edit choices.
+    Q_PROPERTY(QStringList indexMethods READ indexMethods NOTIFY definitionChanged FINAL)
+    // What the object uses and what uses it: [{ usedBy, kind, schema, name, icon, path }]; or
+    // why they can't be listed.
+    Q_PROPERTY(QVariantList dependencies READ dependencies NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QString dependenciesError READ dependenciesError NOTIFY definitionChanged FINAL)
     // Why the object can't be edited ("" when it can).
     Q_PROPERTY(QString lockReason READ lockReason NOTIFY editsChanged FINAL)
     Q_PROPERTY(int changeCount READ changeCount NOTIFY editsChanged FINAL)
@@ -99,6 +109,10 @@ public:
     bool recreate() const { return m_recreate; }
     void setRecreate(bool recreate);
     QVariantList columns() const;
+    QVariantList indexes() const;
+    QStringList indexMethods() const { return m_indexMethods; }
+    QVariantList dependencies() const;
+    QString dependenciesError() const { return m_dependenciesError; }
     QString lockReason() const;
     int changeCount() const;
     QStringList statements() const;
@@ -119,6 +133,13 @@ public:
     // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
     // object is locked, or the DDL is edited by hand.
     Q_INVOKABLE bool set(const QString &field, const QVariant &value);
+    // A materialized view's indexes (decision 256): a new one (its row), a field of one (name,
+    // columns, unique, method, predicate), removing (a new one goes, an existing one is marked
+    // and restored by a second call) and reverting one to how it was read.
+    Q_INVOKABLE int addIndex();
+    Q_INVOKABLE bool setIndexValue(int row, const QString &field, const QVariant &value);
+    Q_INVOKABLE void removeIndex(int row);
+    Q_INVOKABLE void revertIndex(int row);
     // The DDL tab's text as typed: different from what it shows, it takes over (handEdited).
     Q_INVOKABLE void setDdl(const QString &text);
     // Drops the hand edits: the DDL tab follows the form again.
@@ -148,7 +169,25 @@ private:
     void sessionStateChanged(const QString &sessionId);
     void setLoading(bool loading);
     void setError(const QString &message);
-    void loaded(quint64 token, const Result<ViewDef> &view, const Result<QString> &ddl);
+    struct Loaded
+    {
+        Result<ViewDef> view;
+        Result<QString> ddl;
+        Result<QList<DependencyDef>> dependencies;
+        QStringList indexMethods;
+    };
+    // One of a materialized view's indexes as edited: `origin` as read (none: new).
+    struct IndexRow
+    {
+        IndexDef index;
+        std::optional<IndexDef> origin;
+        bool removed = false;
+    };
+    void loaded(quint64 token, const Loaded &result);
+    void resetIndexes();
+    bool indexesEditable() const;
+    void indexesUpdated();
+    int indexChangeCount() const;
     void editsUpdated();
     void applyFinished(const QString &error, const QString &failedSql, const ObjectPath &newPath);
 
@@ -164,6 +203,10 @@ private:
     bool m_recreate = false;
     QString m_createText; // ICatalog::ddl()
     QString m_ddlError;
+    QList<IndexRow> m_indexRows;
+    QStringList m_indexMethods;
+    QList<DependencyDef> m_dependencies;
+    QString m_dependenciesError;
     bool m_handEdited = false;
     QString m_handText;
     std::optional<Result<DdlPlan>> m_plan; // rebuilt with every edit

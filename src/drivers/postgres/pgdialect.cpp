@@ -438,7 +438,8 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .securityInvoker = true,
             .algorithm = false,
             .definer = false,
-            .replaceView = true};
+            .replaceView = true,
+            .materializedViews = true};
 }
 
 namespace {
@@ -473,7 +474,127 @@ QString createView(const PgDialect &dialect, const ViewDef &v, bool orReplace)
     return sql;
 }
 
+// CREATE MATERIALIZED VIEW with its column list, access method, tablespace, query and whether
+// it is filled now.
+QString createMaterializedView(const PgDialect &dialect, const ViewDef &v)
+{
+    QString sql = QStringLiteral("CREATE MATERIALIZED VIEW %1.%2")
+                      .arg(dialect.quoteIdentifier(v.schema), dialect.quoteIdentifier(v.name));
+    if (!v.columnNames.isEmpty())
+        sql += QStringLiteral(" (%1)").arg(quoteList(dialect, v.columnNames));
+    if (!v.accessMethod.trimmed().isEmpty())
+        sql += QStringLiteral(" USING %1").arg(dialect.quoteIdentifier(v.accessMethod.trimmed()));
+    if (!v.tablespace.trimmed().isEmpty())
+        sql += QStringLiteral(" TABLESPACE %1")
+                   .arg(dialect.quoteIdentifier(v.tablespace.trimmed()));
+    QString query = v.query.trimmed();
+    while (query.endsWith(u';'))
+        query = query.chopped(1).trimmed();
+    sql += QStringLiteral(" AS\n") + query;
+    sql += v.withData ? QStringLiteral("\nWITH DATA") : QStringLiteral("\nWITH NO DATA");
+    return sql;
+}
+
+// Indexes compare by what CREATE INDEX writes, not by the definition text the server gave.
+bool sameIndex(const IndexDef &a, const IndexDef &b)
+{
+    return a.name == b.name && a.columns == b.columns && a.unique == b.unique
+        && a.method.compare(b.method, Qt::CaseInsensitive) == 0
+        && a.predicate.trimmed() == b.predicate.trimmed();
+}
+
+// A materialized view (decision 256): created with its indexes; a new query, column list or
+// access method drops and creates it again (destructive: its rows are computed again and what
+// was granted on it is lost); the tablespace is moved, indexes dropped and created by name,
+// WITH [NO] DATA is a refresh, the comment set.
+DdlPlan materializedViewChanges(const PgDialect &dialect, const ViewChange &change)
+{
+    const ViewDef &before = change.before;
+    const ViewDef &after = change.after;
+    const QString name
+        = dialect.quoteIdentifier(after.schema) + u'.' + dialect.quoteIdentifier(after.name);
+    TableDef columns; // index parts naming a column are quoted
+    columns.columns = after.columns;
+    const auto createIndex = [&](const IndexDef &index) {
+        return step(createIndexSql(dialect, columns, index, name));
+    };
+    const auto comment = [&] {
+        return step(QStringLiteral("COMMENT ON MATERIALIZED VIEW %1 IS %2")
+                        .arg(name, commentText(dialect, after.comment)));
+    };
+    const auto created = [&](DdlPlan &plan) {
+        plan.steps << step(createMaterializedView(dialect, after));
+        for (const IndexDef &index : after.indexes)
+            plan.steps << createIndex(index);
+        if (!after.comment.isEmpty())
+            plan.steps << comment();
+    };
+    DdlPlan plan;
+    plan.transactional = true;
+    if (change.creates()) {
+        created(plan);
+        return plan;
+    }
+    if (after.name != before.name)
+        plan.steps << step(QStringLiteral("ALTER MATERIALIZED VIEW %1.%2 RENAME TO %3")
+                               .arg(dialect.quoteIdentifier(before.schema),
+                                    dialect.quoteIdentifier(before.name),
+                                    dialect.quoteIdentifier(after.name)));
+    if (change.recreate || after.query.trimmed() != before.query.trimmed()
+        || after.columnNames != before.columnNames
+        || after.accessMethod.trimmed() != before.accessMethod.trimmed()) {
+        plan.steps << DdlStep{.sql = QStringLiteral("DROP MATERIALIZED VIEW %1").arg(name),
+                              .destructive = true,
+                              .note = QStringLiteral("Drops materialized view %1 and creates it "
+                                                     "again: its rows are computed again and "
+                                                     "what was granted on it is lost")
+                                          .arg(after.name),
+                              .failIfRows = false};
+        created(plan);
+        return plan;
+    }
+    if (after.tablespace.trimmed() != before.tablespace.trimmed())
+        plan.steps << step(QStringLiteral("ALTER MATERIALIZED VIEW %1 SET TABLESPACE %2")
+                               .arg(name,
+                                    after.tablespace.trimmed().isEmpty()
+                                        ? QStringLiteral("pg_default")
+                                        : dialect.quoteIdentifier(after.tablespace.trimmed())));
+    for (const IndexDef &was : before.indexes) {
+        const auto now = std::ranges::find_if(
+            after.indexes, [&](const IndexDef &i) { return i.name == was.name; });
+        if (now == after.indexes.end() || !sameIndex(*now, was))
+            plan.steps << step(
+                QStringLiteral("DROP INDEX %1.%2")
+                    .arg(dialect.quoteIdentifier(after.schema), dialect.quoteIdentifier(was.name)));
+    }
+    for (const IndexDef &index : after.indexes) {
+        const auto was = std::ranges::find_if(
+            before.indexes, [&](const IndexDef &i) { return i.name == index.name; });
+        if (was == before.indexes.end() || !sameIndex(*was, index))
+            plan.steps << createIndex(index);
+    }
+    if (after.withData != before.withData)
+        plan.steps << step(
+            QStringLiteral("REFRESH MATERIALIZED VIEW %1%2")
+                .arg(name, after.withData ? QString() : QStringLiteral(" WITH NO DATA")));
+    if (after.comment != before.comment)
+        plan.steps << comment();
+    return plan;
+}
+
 } // namespace
+
+Result<DdlPlan> PgDialect::refreshMaterializedView(const ObjectPath &path, bool concurrently) const
+{
+    if (path.isRoot() || path.last().kind != kind::MaterializedView || path.last().name.isEmpty())
+        return fail(DbError::Category::Other, QStringLiteral("Not a materialized view."));
+    DdlPlan plan;
+    plan.transactional = false;
+    plan.steps << step(
+        QStringLiteral("REFRESH MATERIALIZED VIEW %1%2")
+            .arg(concurrently ? QStringLiteral("CONCURRENTLY ") : QString(), qualifiedName(path)));
+    return plan;
+}
 
 Result<DdlPlan> PgDialect::viewChanges(const ViewChange &change) const
 {
@@ -481,9 +602,8 @@ Result<DdlPlan> PgDialect::viewChanges(const ViewChange &change) const
         return fail(ok.error());
     const ViewDef &before = change.before;
     const ViewDef &after = change.after;
-    if (after.kind != kind::View)
-        return fail(DbError::Category::Unsupported,
-                    QStringLiteral("Editing materialized views is not available yet."));
+    if (after.kind == kind::MaterializedView)
+        return materializedViewChanges(*this, change);
     const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
     const auto comment = [&] {
         return step(QStringLiteral("COMMENT ON VIEW %1 IS %2")

@@ -23,6 +23,9 @@ Rectangle {
     property var rowStates: []
     property string emptyText
     property int currentRow: -1
+
+    // A row double-clicked.
+    signal activated(int row)
     property bool numbered: false
     // "sql:<driver>" for cells with sql.
     property string language: "sql"
@@ -125,6 +128,7 @@ Rectangle {
 
                 TapHandler {
                     onTapped: root.currentRow = rowItem.index
+                    onDoubleTapped: root.activated(rowItem.index)
                 }
 
                 RowLayout {

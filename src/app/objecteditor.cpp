@@ -11,6 +11,8 @@
 
 #include <QPointer>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 
 namespace owl::app {
@@ -30,7 +32,10 @@ QVariantMap viewMap(const ViewDef &v)
             {u"securityInvoker"_s, v.securityInvoker},
             {u"algorithm"_s, v.algorithm},
             {u"definer"_s, v.definer},
-            {u"sqlSecurity"_s, v.sqlSecurity}};
+            {u"sqlSecurity"_s, v.sqlSecurity},
+            {u"withData"_s, v.withData},
+            {u"tablespace"_s, v.tablespace},
+            {u"accessMethod"_s, v.accessMethod}};
 }
 
 QString statementText(const QStringList &statements)
@@ -210,6 +215,9 @@ void ObjectEditor::start()
             m_after = def;
             m_createText.clear();
             m_ddlError.clear();
+            m_dependencies.clear();
+            m_dependenciesError.clear();
+            resetIndexes();
             emit definitionChanged();
             editsUpdated();
         }
@@ -226,40 +234,194 @@ void ObjectEditor::start()
     const ObjectPath path = m_path;
     QPointer<ObjectEditor> self(this);
     worker->runTask([self, worker, token, path](IConnection *c) {
-        Result<ViewDef> view = fail(DbError::Category::Other, u"Not connected"_s);
-        Result<QString> ddl = fail(DbError::Category::Other, u"Not connected"_s);
+        DbError offline;
+        offline.message = u"Not connected"_s;
+        Loaded result{.view = fail(offline),
+                      .ddl = fail(offline),
+                      .dependencies = fail(offline),
+                      .indexMethods = {}};
         if (c) {
-            view = c->catalog().view(path);
-            ddl = c->catalog().ddl(path);
+            result.view = c->catalog().view(path);
+            result.ddl = c->catalog().ddl(path);
+            result.dependencies = c->catalog().dependencies(path);
+            if (path.last().kind == kind::MaterializedView) {
+                if (Result<EditChoices> choices = c->catalog().editChoices(path); choices)
+                    result.indexMethods = choices->indexMethods;
+            }
         }
         QMetaObject::invokeMethod(
             worker,
-            [self, token, view = std::move(view), ddl = std::move(ddl)] {
+            [self, token, result = std::move(result)] {
                 if (self)
-                    self->loaded(token, view, ddl);
+                    self->loaded(token, result);
             },
             Qt::QueuedConnection);
     });
 }
 
-void ObjectEditor::loaded(quint64 token, const Result<ViewDef> &view, const Result<QString> &ddl)
+void ObjectEditor::loaded(quint64 token, const Loaded &result)
 {
     if (token != m_token)
         return;
     setLoading(false);
-    if (!view) {
-        setError(view.error().toString());
+    if (!result.view) {
+        setError(result.view.error().toString());
         return;
     }
-    m_before = *view;
-    m_after = *view;
+    m_before = *result.view;
+    m_after = *result.view;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
-    m_createText = ddl ? *ddl : QString();
-    m_ddlError = ddl ? QString() : ddl.error().toString();
+    m_createText = result.ddl ? *result.ddl : QString();
+    m_ddlError = result.ddl ? QString() : result.ddl.error().toString();
+    m_dependencies = result.dependencies ? *result.dependencies : QList<DependencyDef>();
+    m_dependenciesError = result.dependencies ? QString() : result.dependencies.error().message;
+    m_indexMethods = result.indexMethods;
+    resetIndexes();
     emit definitionChanged();
     editsUpdated();
+}
+
+void ObjectEditor::resetIndexes()
+{
+    m_indexRows.clear();
+    if (!m_before)
+        return;
+    for (const IndexDef &index : m_before->indexes)
+        m_indexRows << IndexRow{.index = index, .origin = index, .removed = false};
+    m_after.indexes = m_before->indexes;
+}
+
+bool ObjectEditor::indexesEditable() const
+{
+    return m_before && m_before->kind == kind::MaterializedView && !m_applying && !m_handEdited
+        && lockReason().isEmpty();
+}
+
+void ObjectEditor::indexesUpdated()
+{
+    m_after.indexes.clear();
+    for (const IndexRow &row : std::as_const(m_indexRows)) {
+        if (!row.removed)
+            m_after.indexes << row.index;
+    }
+    editsUpdated();
+}
+
+int ObjectEditor::indexChangeCount() const
+{
+    return static_cast<int>(std::ranges::count_if(m_indexRows, [](const IndexRow &row) {
+        return row.removed || !row.origin || row.index != *row.origin;
+    }));
+}
+
+QVariantList ObjectEditor::indexes() const
+{
+    QVariantList out;
+    for (const IndexRow &row : m_indexRows) {
+        const QString state = row.removed ? u"removed"_s
+            : !row.origin                 ? u"new"_s
+            : row.index != *row.origin    ? u"edited"_s
+                                          : QString();
+        out << QVariantMap{{u"name"_s, row.index.name},           {u"columns"_s, row.index.columns},
+                           {u"unique"_s, row.index.unique},       {u"method"_s, row.index.method},
+                           {u"predicate"_s, row.index.predicate}, {u"state"_s, state}};
+    }
+    return out;
+}
+
+int ObjectEditor::addIndex()
+{
+    if (!indexesEditable())
+        return -1;
+    // A free name: <view>_idx, <view>_idx1…
+    const QString base = (m_after.name.isEmpty() ? u"matview"_s : m_after.name) + u"_idx"_s;
+    QString name = base;
+    for (int n = 1;
+         std::ranges::any_of(m_indexRows,
+                             [&](const IndexRow &row) {
+                                 return row.index.name.compare(name, Qt::CaseInsensitive) == 0;
+                             });
+         ++n)
+        name = base + QString::number(n);
+    IndexDef index;
+    index.name = name;
+    m_indexRows << IndexRow{.index = index, .origin = std::nullopt, .removed = false};
+    indexesUpdated();
+    return static_cast<int>(m_indexRows.size() - 1);
+}
+
+bool ObjectEditor::setIndexValue(int row, const QString &field, const QVariant &value)
+{
+    if (!indexesEditable() || row < 0 || row >= m_indexRows.size() || m_indexRows.at(row).removed)
+        return false;
+    IndexDef &index = m_indexRows[row].index;
+    if (field == u"name") {
+        index.name = value.toString().trimmed();
+    } else if (field == u"columns") {
+        QStringList columns;
+        const QStringList given = value.typeId() == QMetaType::QString
+            ? value.toString().split(u',', Qt::SkipEmptyParts)
+            : value.toStringList();
+        for (const QString &c : given) {
+            if (!c.trimmed().isEmpty())
+                columns << c.trimmed();
+        }
+        index.columns = columns;
+    } else if (field == u"unique") {
+        index.unique = value.toBool();
+    } else if (field == u"method") {
+        index.method = value.toString().trimmed();
+    } else if (field == u"predicate") {
+        index.predicate = value.toString().trimmed();
+    } else {
+        return false;
+    }
+    indexesUpdated();
+    return true;
+}
+
+void ObjectEditor::removeIndex(int row)
+{
+    if (!indexesEditable() || row < 0 || row >= m_indexRows.size())
+        return;
+    if (!m_indexRows.at(row).origin)
+        m_indexRows.removeAt(row);
+    else
+        m_indexRows[row].removed = !m_indexRows.at(row).removed;
+    indexesUpdated();
+}
+
+void ObjectEditor::revertIndex(int row)
+{
+    if (!indexesEditable() || row < 0 || row >= m_indexRows.size())
+        return;
+    IndexRow &target = m_indexRows[row];
+    if (const std::optional<IndexDef> origin = target.origin; origin) {
+        target.index = *origin;
+        target.removed = false;
+    } else {
+        m_indexRows.removeAt(row);
+    }
+    indexesUpdated();
+}
+
+QVariantList ObjectEditor::dependencies() const
+{
+    QVariantList out;
+    for (const DependencyDef &dependency : m_dependencies) {
+        const ObjectPath &p = dependency.object.path;
+        const QString schema
+            = p.find(kind::Schema).isEmpty() ? p.find(kind::Database) : p.find(kind::Schema);
+        out << QVariantMap{{u"usedBy"_s, dependency.usedBy},
+                           {u"kind"_s, p.isRoot() ? QString() : p.last().kind},
+                           {u"schema"_s, schema},
+                           {u"name"_s, p.isRoot() ? QString() : p.last().name},
+                           {u"icon"_s, dependency.object.icon},
+                           {u"path"_s, p.toVariant()}};
+    }
+    return out;
 }
 
 void ObjectEditor::reload()
@@ -276,6 +438,7 @@ void ObjectEditor::reload()
     }
     if (m_before)
         m_after = *m_before;
+    resetIndexes();
     editsUpdated();
     start();
 }
@@ -316,6 +479,8 @@ QStringList ObjectEditor::changed() const
         if (it.value() != was.value(it.key()))
             out << it.key();
     }
+    if (m_after.indexes != m_before->indexes)
+        out << u"indexes"_s;
     if (m_recreate)
         out << u"recreate"_s;
     return out;
@@ -351,8 +516,8 @@ QString ObjectEditor::lockReason() const
     const IDialect *dia = dialect();
     if (!dia || !dia->objectEditFeatures().views)
         return tr("Editing views is not available for this engine.");
-    if (m_before->kind == kind::MaterializedView)
-        return tr("Editing materialized views is not available yet.");
+    if (m_before->kind == kind::MaterializedView && !dia->objectEditFeatures().materializedViews)
+        return tr("Editing materialized views is not available for this engine.");
     if (isSystemSchema(driverId(), m_before->schema))
         return tr("System views can't be changed.");
     return {};
@@ -365,7 +530,17 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
     const IDialect *dia = dialect();
     const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
     ViewDef &v = m_after;
-    if (field == u"name")
+    const bool matview = v.kind == kind::MaterializedView;
+    if (matview
+        && (field == u"checkOption" || field == u"securityBarrier" || field == u"securityInvoker"))
+        return false;
+    if (field == u"withData" && matview)
+        v.withData = value.toBool();
+    else if (field == u"tablespace" && matview)
+        v.tablespace = value.toString().trimmed();
+    else if (field == u"accessMethod" && matview)
+        v.accessMethod = value.toString().trimmed();
+    else if (field == u"name")
         v.name = value.toString().trimmed();
     else if (field == u"query")
         v.query = value.toString();
@@ -405,7 +580,9 @@ int ObjectEditor::changeCount() const
 {
     if (m_handEdited)
         return 1;
-    return static_cast<int>(changed().size());
+    const QStringList fields = changed();
+    return static_cast<int>(fields.size()) - (fields.contains(u"indexes"_s) ? 1 : 0)
+        + indexChangeCount();
 }
 
 QStringList ObjectEditor::statements() const
@@ -496,6 +673,7 @@ void ObjectEditor::discard()
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
+    resetIndexes();
     editsUpdated();
 }
 
@@ -568,6 +746,7 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
+    resetIndexes();
     editsUpdated();
     // The parent covers both names: the tree lists the object again, and this tab reloads.
     Session *s = session();

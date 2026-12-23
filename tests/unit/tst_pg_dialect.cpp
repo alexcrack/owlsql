@@ -5,6 +5,7 @@
 
 #include <QTest>
 
+#include <algorithm>
 #include <limits>
 
 using namespace Qt::StringLiterals;
@@ -553,8 +554,7 @@ private slots:
         QVERIFY(plan->steps.at(0).destructive);
         QVERIFY(sql(plan).at(1).startsWith(u"CREATE VIEW "_s));
 
-        // Invalid: no name, no query, another schema, an unknown check option; materialized
-        // views aren't edited yet.
+        // Invalid: no name, no query, another schema, an unknown check option.
         change.recreate = false;
         change.after = view;
         change.after.name = u" "_s;
@@ -568,9 +568,115 @@ private slots:
         change.after = view;
         change.after.checkOption = u"SOMETIMES"_s;
         QVERIFY(!m_dialect.viewChanges(change));
-        change.before.kind = change.after.kind = owl::kind::MaterializedView;
-        change.after.comment = u"x"_s;
+    }
+
+    // Materialized views (decision 256): created with their indexes; tablespace, indexes,
+    // WITH [NO] DATA and the comment changed in place; a new query recreates them.
+    void materializedViewChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().materializedViews);
+        owl::ViewDef view;
+        view.schema = u"shop"_s;
+        view.name = u"totals"_s;
+        view.kind = owl::kind::MaterializedView;
+        view.query = u"SELECT customer_id, sum(total) AS total FROM orders GROUP BY 1"_s;
+        const auto column = [](const QString &name) {
+            owl::ColumnDef c;
+            c.name = name;
+            return c;
+        };
+        const auto index = [](const QString &name, const QStringList &columns, bool unique,
+                              const QString &method = {}) {
+            owl::IndexDef i;
+            i.name = name;
+            i.columns = columns;
+            i.unique = unique;
+            i.method = method;
+            return i;
+        };
+        view.columns = {column(u"customer_id"_s), column(u"total"_s)};
+        view.withData = false;
+        view.accessMethod = u"heap"_s;
+        view.tablespace = u"fast"_s;
+        view.indexes = {index(u"totals_customer"_s, {u"customer_id"_s}, true)};
+        owl::ViewChange change;
+        change.before.schema = u"shop"_s;
+        change.before.kind = owl::kind::MaterializedView;
+        change.after = view;
+        owl::Result<owl::DdlPlan> plan = m_dialect.viewChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE MATERIALIZED VIEW \"shop\".\"totals\" USING \"heap\" "
+                              "TABLESPACE \"fast\" AS\nSELECT customer_id, sum(total) AS total "
+                              "FROM orders GROUP BY 1\nWITH NO DATA"_s,
+                              u"CREATE UNIQUE INDEX \"totals_customer\" ON \"shop\".\"totals\" "
+                              "(\"customer_id\")"_s}));
+
+        // In place: the tablespace back to the default, an index replaced and one added, filled,
+        // a comment, renamed.
+        change.before = view;
+        change.after = view;
+        change.after.name = u"sums"_s;
+        change.after.tablespace.clear();
+        change.after.indexes = {index(u"totals_customer"_s, {u"customer_id"_s, u"total"_s}, true),
+                                index(u"totals_total"_s, {u"total DESC"_s}, false, u"btree"_s)};
+        change.after.withData = true;
+        change.after.comment = u"Per customer"_s;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        QCOMPARE(
+            sql(plan),
+            (QStringList{u"ALTER MATERIALIZED VIEW \"shop\".\"totals\" RENAME TO \"sums\""_s,
+                         u"ALTER MATERIALIZED VIEW \"shop\".\"sums\" SET TABLESPACE pg_default"_s,
+                         u"DROP INDEX \"shop\".\"totals_customer\""_s,
+                         u"CREATE UNIQUE INDEX \"totals_customer\" ON \"shop\".\"sums\" "
+                         "(\"customer_id\", \"total\")"_s,
+                         u"CREATE INDEX \"totals_total\" ON \"shop\".\"sums\" USING btree (total "
+                         "DESC)"_s,
+                         u"REFRESH MATERIALIZED VIEW \"shop\".\"sums\""_s,
+                         u"COMMENT ON MATERIALIZED VIEW \"shop\".\"sums\" IS 'Per customer'"_s}));
+        QVERIFY(
+            std::ranges::none_of(plan->steps, [](const owl::DdlStep &s) { return s.destructive; }));
+
+        // A new query drops and creates it again, with its indexes.
+        change.after = view;
+        change.after.query = u"SELECT customer_id, count(*) AS total FROM orders GROUP BY 1"_s;
+        plan = m_dialect.viewChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan).size(), 3);
+        QCOMPARE(sql(plan).at(0), u"DROP MATERIALIZED VIEW \"shop\".\"totals\""_s);
+        QVERIFY(plan->steps.at(0).destructive);
+        QVERIFY(sql(plan).at(1).startsWith(u"CREATE MATERIALIZED VIEW"_s));
+        QVERIFY(sql(plan).at(2).startsWith(u"CREATE UNIQUE INDEX"_s));
+
+        // Invalid indexes: no name, no columns, a name twice.
+        change.after = view;
+        change.after.indexes.first().name.clear();
         QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.indexes.first().columns.clear();
+        QVERIFY(!m_dialect.viewChanges(change));
+        change.after = view;
+        change.after.indexes << view.indexes.first();
+        QVERIFY(!m_dialect.viewChanges(change));
+    }
+
+    void refreshMaterializedView()
+    {
+        const owl::ObjectPath matview
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Schema, .name = u"shop"_s, .oid = {}})
+                  .child(
+                      {.kind = owl::kind::Group, .name = owl::group::MaterializedViews, .oid = {}})
+                  .child({.kind = owl::kind::MaterializedView, .name = u"totals"_s, .oid = {}});
+        owl::Result<owl::DdlPlan> plan = m_dialect.refreshMaterializedView(matview, false);
+        QVERIFY(plan);
+        QCOMPARE(sql(plan), QStringList{u"REFRESH MATERIALIZED VIEW \"shop\".\"totals\""_s});
+        QCOMPARE(sql(m_dialect.refreshMaterializedView(matview, true)),
+                 QStringList{u"REFRESH MATERIALIZED VIEW CONCURRENTLY \"shop\".\"totals\""_s});
+        QVERIFY(!m_dialect.refreshMaterializedView(matview.parent(), false));
     }
 
     void dropObject()

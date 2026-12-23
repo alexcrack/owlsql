@@ -220,6 +220,13 @@ struct ViewDef
     // SQLite: the CREATE TRIGGER texts of the view's INSTEAD OF triggers, which go with it when it
     // is dropped and so are created again with it.
     QStringList triggers;
+    // Materialized views (PostgreSQL, decision 256): whether it holds rows (WITH DATA, or
+    // refreshed since WITH NO DATA), its tablespace ("" for the database's default), its table
+    // access method ("heap"; "" for the default) and its indexes.
+    bool withData = true;
+    QString tablespace;
+    QString accessMethod;
+    QList<IndexDef> indexes;
 
     bool operator==(const ViewDef &) const = default;
 };
@@ -244,6 +251,16 @@ struct FoundObject
     QString icon; // Tabler icon name, as its tree node has
 
     bool operator==(const FoundObject &) const = default;
+};
+
+// An object another one uses or is used by (ICatalog::dependencies(), the object editor's
+// Dependencies tab): tables, views and materialized views for now.
+struct DependencyDef
+{
+    bool usedBy = false; // `object` uses the one asked about (false: that one uses `object`)
+    FoundObject object; // its path, as the tree has it, and icon
+
+    bool operator==(const DependencyDef &) const = default;
 };
 
 // A column Find in database can search (decision 239). Binary columns are never listed.
@@ -327,6 +344,9 @@ public:
     virtual Result<QList<SearchTable>> searchableColumns(const ObjectPath &container);
     // A view or materialized view for its object editor (decision 254). Unsupported by default.
     virtual Result<ViewDef> view(const ObjectPath &path);
+    // What the object at `path` uses and what uses it (decision 256), ordered: what it uses
+    // first, then by schema and name. Unsupported by default.
+    virtual Result<QList<DependencyDef>> dependencies(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

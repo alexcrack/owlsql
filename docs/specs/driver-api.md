@@ -288,6 +288,7 @@ public:
     virtual Result<QList<ObjectNode>> children(const ObjectPath&) = 0;
     virtual Result<TableDef>   table(const ObjectPath&) = 0;
     virtual Result<ViewDef>    view(const ObjectPath&) = 0;
+    virtual Result<QList<DependencyDef>> dependencies(const ObjectPath&); // (coreApi 21)
     virtual Result<RoutineDef> routine(const ObjectPath&) = 0;
     virtual Result<QString>    ddl(const ObjectPath&) = 0;   // "CREATE ..." text for the DDL tab
     virtual Result<EditChoices> editChoices(const ObjectPath&); // types, index methods (coreApi 14)
@@ -440,6 +441,12 @@ public:
 > columns, SQLite's INSTEAD OF triggers). `IDialect::objectEditFeatures()`, `viewChanges(ViewChange)`
 > → `DdlPlan` (`checkViewChange()` shared) and `dropObject(path, cascade)`; `SqlDialect` leaves view
 > editing unsupported and drops views, materialized views and tables generically.
+>
+> **`coreApiVersion` 21 (M3, decision 256):** materialized views and dependencies. `ViewDef` gains
+> `withData`, `tablespace`, `accessMethod` and `indexes`; `ObjectEditFeatures::materializedViews`;
+> `IDialect::refreshMaterializedView(path, concurrently)` (unsupported in `SqlDialect`);
+> `ICatalog::dependencies(path)` → `DependencyDef{usedBy, object}` (unsupported by default;
+> PostgreSQL from `pg_depend`, MySQL 8.0.13+ from `VIEW_TABLE_USAGE`, SQLite by name).
 
 ---
 
