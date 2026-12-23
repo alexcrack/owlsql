@@ -204,8 +204,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] b2. UI: the routine form (arguments, returns, options), the body editor, Run…; New
       Function… / New Procedure… / Edit… in the tree (decision 258) — #95.
   - [ ] c. Triggers and MySQL events:
-    - [ ] c1. Core + app: `TriggerDef` extended, `EventDef`, reading and planning them on the
-      three engines, `ObjectEditor` and `ObjectAction` for them (decision 259).
+    - [x] c1. Core + app: `TriggerDef` extended, `EventDef`, reading and planning them on the
+      three engines, `ObjectEditor` and `ObjectAction` for them (decision 259) — #96.
     - [ ] c2. UI: the trigger and event forms; New Trigger… / New Event… / Edit… in the tree.
   - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
   - [ ] e. Users and roles:
