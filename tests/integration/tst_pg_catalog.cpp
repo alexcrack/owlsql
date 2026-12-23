@@ -581,6 +581,115 @@ private slots:
         QVERIFY(nodePath(group::Views, u"owl_v3"_s).isRoot()); // went with it
     }
 
+    // Materialized views (decision 256): read with their indexes, access method and whether
+    // they hold rows; created, changed in place, recreated for a new query, refreshed.
+    void materializedViews()
+    {
+        Result<ViewDef> totals = cat().view(nodePath(group::MaterializedViews, u"order_totals"_s));
+        QVERIFY2(totals, qPrintable(totals ? QString() : totals.error().toString()));
+        QVERIFY(totals->withData);
+        QCOMPARE(totals->accessMethod, u"heap"_s);
+        QVERIFY(totals->tablespace.isEmpty());
+        QCOMPARE(totals->indexes.size(), 1);
+        QCOMPARE(totals->indexes.first().name, u"order_totals_customer"_s);
+        QCOMPARE(totals->indexes.first().columns, QStringList{u"customer_id"_s});
+
+        const IDialect &dialect = m_driver.dialect();
+        ViewDef fresh;
+        fresh.schema = u"owl_cat"_s;
+        fresh.name = u"owl_mv"_s;
+        fresh.kind = kind::MaterializedView;
+        fresh.query = u"SELECT customer_id, count(*) AS n FROM owl_cat.orders GROUP BY 1"_s;
+        fresh.withData = false;
+        fresh.comment = u"Counts"_s;
+        IndexDef unique;
+        unique.name = u"owl_mv_customer"_s;
+        unique.columns = {u"customer_id"_s};
+        unique.unique = true;
+        fresh.indexes = {unique};
+        ViewChange change;
+        change.before.schema = u"owl_cat"_s;
+        change.before.kind = kind::MaterializedView;
+        change.after = fresh;
+        runPlan(dialect.viewChanges(change));
+        Result<ViewDef> read = cat().view(nodePath(group::MaterializedViews, u"owl_mv"_s));
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QVERIFY(!read->withData);
+        QCOMPARE(read->comment, u"Counts"_s);
+        QCOMPARE(read->indexes.size(), 1);
+        QVERIFY(read->indexes.first().unique);
+        QCOMPARE(read->columns.size(), 2);
+
+        // Filled, an index added, renamed: in place; then planned against itself, no change.
+        change = ViewChange{.before = *read, .after = *read, .recreate = false};
+        change.after.name = u"owl_mv2"_s;
+        change.after.withData = true;
+        IndexDef byCount;
+        byCount.name = u"owl_mv_n"_s;
+        byCount.columns = {u"n DESC"_s};
+        change.after.indexes << byCount;
+        runPlan(dialect.viewChanges(change));
+        QVERIFY(nodePath(group::MaterializedViews, u"owl_mv"_s).isRoot());
+        const ObjectPath renamed = nodePath(group::MaterializedViews, u"owl_mv2"_s);
+        read = cat().view(renamed);
+        QVERIFY(read);
+        QVERIFY(read->withData);
+        QCOMPARE(read->indexes.size(), 2);
+        QCOMPARE(read->comment, u"Counts"_s);
+        change = ViewChange{.before = *read, .after = *read, .recreate = false};
+        Result<DdlPlan> same = dialect.viewChanges(change);
+        QVERIFY(same);
+        QVERIFY(same->steps.isEmpty());
+
+        // Refreshed, concurrently too (it has a unique index and rows).
+        runPlan(dialect.refreshMaterializedView(renamed, false));
+        Result<DdlPlan> concurrently = dialect.refreshMaterializedView(renamed, true);
+        QVERIFY(concurrently);
+        for (const DdlStep &step : concurrently->steps)
+            exec(step.sql);
+
+        // A new query drops it and creates it again, with its indexes.
+        change = ViewChange{.before = *read, .after = *read, .recreate = false};
+        change.after.query
+            = u"SELECT customer_id, sum(amount) AS n FROM owl_cat.orders GROUP BY 1"_s;
+        runPlan(dialect.viewChanges(change));
+        const ObjectPath recreated = nodePath(group::MaterializedViews, u"owl_mv2"_s); // new oid
+        read = cat().view(recreated);
+        QVERIFY(read);
+        QVERIFY(read->query.contains(u"sum("_s)); // 13 qualifies the column
+        QCOMPARE(read->indexes.size(), 2);
+        QCOMPARE(read->comment, u"Counts"_s);
+
+        runPlan(dialect.dropObject(recreated, false));
+        QVERIFY(nodePath(group::MaterializedViews, u"owl_mv2"_s).isRoot());
+    }
+
+    // What a view uses and what uses it, from pg_depend (decision 256).
+    void dependencies()
+    {
+        const auto names = [](const QList<DependencyDef> &list, bool usedBy) {
+            QStringList out;
+            for (const DependencyDef &d : list) {
+                if (d.usedBy == usedBy)
+                    out << d.object.path.last().kind + u':' + d.object.path.last().name;
+            }
+            return out;
+        };
+        Result<QList<DependencyDef>> deps
+            = cat().dependencies(nodePath(group::Views, u"big_orders"_s));
+        QVERIFY2(deps, qPrintable(deps ? QString() : deps.error().toString()));
+        QCOMPARE(names(*deps, false), QStringList{u"table:orders"_s});
+        QVERIFY(names(*deps, true).isEmpty());
+        // Opened like a tree node.
+        QCOMPARE(deps->first().object.path.find(kind::Schema), u"owl_cat"_s);
+        QCOMPARE(deps->first().object.path.parts.at(2).name, QString(group::Tables));
+        deps = cat().dependencies(nodePath(group::Tables, u"orders"_s));
+        QVERIFY(deps);
+        QVERIFY(names(*deps, false).isEmpty());
+        QCOMPARE(names(*deps, true),
+                 (QStringList{u"view:big_orders"_s, u"matview:order_totals"_s}));
+    }
+
     void ddlOfEveryKind()
     {
         const Result<QString> customer = cat().ddl(nodePath(group::Tables, u"customer"_s));

@@ -1003,7 +1003,7 @@ private slots:
             QTest::qWait(150);
             saveShot(window, u"object-editor-staged-"_s + theme);
             QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
-            sections->setProperty("currentIndex", 2);
+            sections->setProperty("currentIndex", 4); // DDL
             ddlArea->setProperty("text",
                                  u"DROP VIEW recent_orders;\nCREATE VIEW recent_orders "
                                  u"AS SELECT id FROM orders;"_s);
@@ -1022,6 +1022,24 @@ private slots:
             QTRY_COMPARE(viewEditor->columns().size(), 2);
             QTest::qWait(150);
             saveShot(window, u"object-editor-columns-"_s + theme);
+            // Dependencies (decision 256): SQLite's by name; a row opens the table's data.
+            QVERIFY(!findItem(editorTab, u"objectEditorIndexesSection"_s)->isVisible());
+            sections->setProperty("currentIndex", 3);
+            QTRY_COMPARE(viewEditor->dependencies().size(), 1);
+            QCOMPARE(viewEditor->dependencies().first().toMap().value(u"name"_s).toString(),
+                     u"orders"_s);
+            QQuickItem *dependencyList = findItem(editorTab, u"objectEditorDependencies"_s);
+            QVERIFY(dependencyList);
+            QTRY_COMPARE(findItem(dependencyList, u"structureRows"_s)->property("count").toInt(),
+                         1);
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-dependencies-"_s + theme);
+            QVERIFY(QMetaObject::invokeMethod(dependencyList, "activated", Q_ARG(int, 0)));
+            QTRY_COMPARE(window->property("tabCount").toInt(), 4);
+            QTRY_COMPARE(window->property("title").toString(), u"orders — OwlSql"_s);
+            owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
+            QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+            window->setProperty("currentTab", 2);
             owl::app::CommandRegistry::instance()->trigger(u"workspace.closeTab"_s);
             QTRY_COMPARE(window->property("tabCount").toInt(), 2);
             QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));

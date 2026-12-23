@@ -831,7 +831,23 @@ Result<void> checkViewChange(const ViewChange &change)
             return invalid(u"The column \"%1\" is listed twice."_s.arg(column));
         seen.insert(key);
     }
+    QSet<QString> indexNames;
+    for (const IndexDef &index : after.indexes) {
+        if (index.name.trimmed().isEmpty())
+            return invalid(u"Every index needs a name."_s);
+        if (index.columns.isEmpty())
+            return invalid(u"The index \"%1\" needs a column or an expression."_s.arg(index.name));
+        const QString key = index.name.toLower();
+        if (indexNames.contains(key))
+            return invalid(u"The index name \"%1\" is used twice."_s.arg(index.name));
+        indexNames.insert(key);
+    }
     return {};
+}
+
+Result<DdlPlan> SqlDialect::refreshMaterializedView(const ObjectPath &, bool) const
+{
+    return fail(DbError::Category::Unsupported, u"This engine has no materialized views."_s);
 }
 
 Result<DdlPlan> SqlDialect::viewChanges(const ViewChange &) const

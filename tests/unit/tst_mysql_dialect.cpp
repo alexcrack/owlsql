@@ -466,6 +466,9 @@ private slots:
     // CREATE OR REPLACE restating them; nothing transactional; no comments, no CASCADE.
     void viewChanges()
     {
+        // No materialized views (decision 256).
+        QVERIFY(!m_dialect.objectEditFeatures().materializedViews);
+        QVERIFY(!m_dialect.refreshMaterializedView(owl::ObjectPath{}, false));
         QVERIFY(m_dialect.objectEditFeatures().views);
         QVERIFY(!m_dialect.objectEditFeatures().viewComments);
         QVERIFY(!m_dialect.objectEditFeatures().dropCascade);

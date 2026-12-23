@@ -21,12 +21,20 @@ Rectangle {
     readonly property int changeCount: objectEditor.changeCount
     readonly property bool isProd: Sessions.info(sessionId).level === "prod"
     readonly property string objectLabel: path.length > 0 ? path[path.length - 1].name : ""
+    readonly property bool isMatview: objectEditor.kind === "matview"
+    // The tabs (sections): Definition, Columns, Indexes, Dependencies, DDL.
+    readonly property int ddlSection: 4
+    readonly property bool indexesEditable: objectEditor.lockReason === "" &&
+                                            !objectEditor.handEdited && !objectEditor.applying
 
     // The view's data tab; SQL in a new query tab; Rename… / Drop… (the window's dialogs).
     signal openData
     signal openInQuery(string sql)
     signal renameRequested
     signal dropRequested
+    // Refresh… of a materialized view (the window's dialog); a dependency opened.
+    signal refreshRequested
+    signal openDependency(var path)
     // Apply ran; `path` is the object's path now (a rename or a create changes it).
     signal applied(var path)
 
@@ -143,6 +151,15 @@ Rectangle {
                 }
 
                 ToolButton {
+                    objectName: "objectEditorRefresh"
+                    visible: root.isMatview && !objectEditor.creating
+                    enabled: objectEditor.connected && !objectEditor.applying
+                    icon.name: "player-play"
+                    ToolTip.text: qsTr("Refresh the rows (REFRESH MATERIALIZED VIEW)…")
+                    onClicked: root.refreshRequested()
+                }
+
+                ToolButton {
                     objectName: "objectEditorOpenData"
                     visible: !objectEditor.creating
                     icon.name: "table"
@@ -185,6 +202,20 @@ Rectangle {
                 text: objectEditor.columns.length > 0 ? qsTr("Columns %1").arg(
                                                             objectEditor.columns.length) : qsTr(
                                                             "Columns")
+            }
+            TabButton {
+                objectName: "objectEditorIndexesSection"
+                width: visible ? implicitWidth : 0
+                visible: root.isMatview
+                text: objectEditor.indexes.length > 0 ? qsTr("Indexes %1").arg(
+                                                            objectEditor.indexes.length) : qsTr(
+                                                            "Indexes")
+            }
+            TabButton {
+                objectName: "objectEditorDependenciesSection"
+                width: visible ? implicitWidth : 0
+                visible: !objectEditor.creating
+                text: qsTr("Dependencies")
             }
             TabButton {
                 objectName: "objectEditorDdlSection"
@@ -288,6 +319,217 @@ Rectangle {
                     }
                 ]
                 rows: objectEditor.columns.map(c => [c.name, c.type, c.nullable ? "✓" : ""])
+            }
+
+            // A materialized view's indexes (decision 256), edited as the structure editor's.
+            RowLayout {
+                spacing: 0
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: Theme.space.s
+                        spacing: Theme.space.s
+
+                        Button {
+                            objectName: "objectEditorAddIndex"
+                            small: true
+                            icon.name: "plus"
+                            text: qsTr("Index")
+                            enabled: root.indexesEditable
+                            onClicked: indexesList.currentRow = objectEditor.addIndex()
+                        }
+
+                        Button {
+                            objectName: "objectEditorRemoveIndex"
+                            small: true
+                            enabled: root.indexesEditable && indexesList.currentRow >= 0
+                                     && indexesList.currentRow < objectEditor.indexes.length
+                            text: objectEditor.indexes[indexesList.currentRow]?.state === "removed"
+                                  ? qsTr("Restore") : qsTr("Remove")
+                            onClicked: {
+                                const row = indexesList.currentRow;
+                                const isNew = objectEditor.indexes[row].state === "new";
+                                objectEditor.removeIndex(row);
+                                if (isNew)
+                                    indexesList.currentRow = Math.min(row,
+                                                                      objectEditor.indexes.length
+                                                                      - 1);
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    StructureList {
+                        id: indexesList
+
+                        objectName: "objectEditorIndexes"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        rowStates: objectEditor.indexes.map(i => i.state)
+                        emptyText: objectEditor.loaded ? qsTr("No indexes") : ""
+                        language: "sql:" + objectEditor.driverId
+                        columns: [
+                            {
+                                title: qsTr("Name"),
+                                width: 240
+                            },
+                            {
+                                title: qsTr("Columns"),
+                                width: 0,
+                                mono: true
+                            },
+                            {
+                                title: qsTr("Unique"),
+                                width: 60
+                            },
+                            {
+                                title: qsTr("Method"),
+                                width: 90,
+                                muted: true
+                            },
+                            {
+                                title: qsTr("Where"),
+                                width: 220,
+                                mono: true,
+                                muted: true
+                            }
+                        ]
+                        rows: objectEditor.indexes.map(i => [i.name, i.columns.join(", "), i.unique
+                        ? "✓" : "", i.method,
+                        {
+                            text: i.predicate,
+                            sql: true
+                        }
+                        ])
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    visible: indexPanel.visible
+                    color: Theme.color.borderDefault
+                }
+
+                StructurePanel {
+                    id: indexPanel
+
+                    objectName: "objectEditorIndexPanel"
+                    Layout.preferredWidth: Math.max(300, Math.round(root.width / 2))
+                    Layout.fillHeight: true
+                    visible: root.indexesEditable && item !== null
+                    row: indexesList.currentRow
+                    item: objectEditor.indexes[indexesList.currentRow] ?? null
+                    language: "sql:" + objectEditor.driverId
+                    title: item?.state === "new" ? qsTr("New index") : qsTr("Index")
+                    note: qsTr(
+                              "Pick columns or type an expression; drag a column, or Ctrl+Left / Ctrl+Right, to change the order.")
+                    fields: [
+                        {
+                            field: "name",
+                            label: qsTr("Name"),
+                            kind: "text"
+                        },
+                        {
+                            field: "columns",
+                            label: qsTr("Columns"),
+                            kind: "chips",
+                            choices: objectEditor.columns.map(c => c.name),
+                            placeholder: qsTr("Add a column or expression…")
+                        },
+                        {
+                            field: "unique",
+                            label: qsTr("Unique"),
+                            kind: "check"
+                        },
+                        {
+                            field: "method",
+                            label: qsTr("Method"),
+                            kind: "choice",
+                            choices: objectEditor.indexMethods,
+                            placeholder: qsTr("The engine's default")
+                        },
+                        {
+                            field: "predicate",
+                            label: qsTr("Where (partial index)"),
+                            kind: "sql"
+                        }
+                    ]
+                    onEdited: (row, field, value) => objectEditor.setIndexValue(row, field, value)
+                    onRevertRequested: row => {
+                        const isNew = objectEditor.indexes[row]?.state === "new";
+                        objectEditor.revertIndex(row);
+                        if (isNew)
+                            indexesList.currentRow = Math.min(row, objectEditor.indexes.length - 1);
+                    }
+                }
+            }
+
+            // What the object uses and what uses it; a row opens its object.
+            ColumnLayout {
+                spacing: 0
+
+                Label {
+                    objectName: "objectEditorDependenciesNote"
+                    Layout.fillWidth: true
+                    Layout.margins: Theme.space.s
+                    Layout.leftMargin: Theme.space.l
+                    text: objectEditor.dependenciesError !== "" ? objectEditor.dependenciesError :
+                                                                  objectEditor.driverId
+                                                                  === "sqlite" ? qsTr(
+                                                                                     "SQLite keeps no dependencies: these are the tables and views the SQL names. Double-click one to open it.") :
+                                                                                 qsTr("Double-click one to open it.")
+                    color: Theme.color.textMuted
+                    font: Theme.font.uiSmall
+                    wrapMode: Text.Wrap
+                }
+
+                StructureList {
+                    objectName: "objectEditorDependencies"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    emptyText: objectEditor.loaded && objectEditor.dependenciesError === "" ? qsTr(
+                                                                                                  "Nothing uses it, and it uses no table or view") :
+                                                                                              ""
+                    columns: [
+                        {
+                            title: qsTr("Relation"),
+                            width: 110,
+                            muted: true
+                        },
+                        {
+                            title: qsTr("Object"),
+                            width: 0
+                        },
+                        {
+                            title: objectEditor.driverId === "postgres" ? qsTr("Schema") : qsTr(
+                                                                              "Database"),
+                            width: 160,
+                            muted: true
+                        }
+                    ]
+                    rows: objectEditor.dependencies.map(d => [d.usedBy ? qsTr("Used by") : qsTr("Uses"),
+                    {
+                        parts: [
+                            {
+                                icon: d.icon,
+                                iconColor: Theme.color[Theme.objectColorKey(d.icon)]
+                                ?? Theme.color.textSecondary,
+                                text: d.name
+                            }
+                        ]
+                    },
+                    d.schema])
+                    onActivated: row => root.openDependency(objectEditor.dependencies[row].path)
+                }
             }
 
             ColumnLayout {
@@ -529,7 +771,8 @@ Rectangle {
                     ScrollView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 150
-                        visible: objectEditor.statements.length > 0 && sections.currentIndex !== 2
+                        visible: objectEditor.statements.length > 0 && sections.currentIndex
+                                 !== root.ddlSection
 
                         TextArea {
                             id: previewText
@@ -558,7 +801,7 @@ Rectangle {
         MenuItem {
             objectName: "objectEditorRename"
             text: qsTr("Rename…")
-            enabled: objectEditor.lockReason === "" && objectEditor.kind === "view"
+            enabled: objectEditor.lockReason === ""
             onTriggered: root.renameRequested()
         }
         MenuItem {

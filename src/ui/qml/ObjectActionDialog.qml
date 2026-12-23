@@ -17,6 +17,7 @@ Dialog {
     readonly property alias action: objectAction
     readonly property bool isProd: Sessions.info(objectAction.sessionId).level === "prod"
     readonly property bool dropping: objectAction.action === "drop"
+    readonly property bool renaming: objectAction.action === "rename"
     readonly property bool needsTick: dropping && isProd
     readonly property bool ready: objectAction.lockReason === "" && objectAction.statements.length
                                   > 0 && !objectAction.running
@@ -37,10 +38,13 @@ Dialog {
 
     objectName: "objectActionDialog"
     title: dropping ? qsTr("Drop %1 “%2”?").arg(kindName(objectAction.kind)).arg(objectAction.name) :
-                      qsTr("Rename %1 “%2”").arg(kindName(objectAction.kind)).arg(objectAction.name)
+                      renaming ? qsTr("Rename %1 “%2”").arg(kindName(objectAction.kind)).arg(
+                                     objectAction.name) : qsTr("Refresh %1 “%2”").arg(kindName(
+                                                                                          objectAction.kind)).arg(
+                                     objectAction.name)
     modal: true
     width: 560
-    onOpened: if (!dropping) {
+    onOpened: if (renaming) {
                   nameField.forceActiveFocus();
                   nameField.selectAll();
               }
@@ -68,7 +72,7 @@ Dialog {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: !root.dropping
+            visible: root.renaming
             spacing: Theme.space.s
 
             Label {
@@ -96,6 +100,17 @@ Dialog {
             text: qsTr("Cascade: also drop what depends on it (views, constraints…)")
             checked: objectAction.cascade
             onToggled: objectAction.cascade = checked
+        }
+
+        CheckBox {
+            objectName: "objectActionConcurrently"
+            visible: objectAction.action === "refresh"
+            enabled: objectAction.canConcurrently && !objectAction.running
+            text: objectAction.canConcurrently ? qsTr(
+                                                     "Concurrently: readers aren't blocked while it runs") :
+                                                 qsTr("Concurrently (needs a unique index on columns, and rows)")
+            checked: objectAction.concurrently
+            onToggled: objectAction.concurrently = checked
         }
 
         Label {
@@ -172,7 +187,7 @@ Dialog {
 
         Button {
             objectName: "objectActionConfirm"
-            text: root.dropping ? qsTr("Drop") : qsTr("Rename")
+            text: root.dropping ? qsTr("Drop") : root.renaming ? qsTr("Rename") : qsTr("Refresh")
             variant: root.dropping ? "danger" : "primary"
             enabled: root.ready && (!root.needsTick || tick.checked)
             onClicked: objectAction.run()

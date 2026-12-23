@@ -381,6 +381,19 @@ Rectangle {
             return [];
         }
         readonly property bool onView: onObject && ["view", "matview"].includes(row?.kind ?? "")
+        // Where New Materialized View… puts it: the group itself or the one holding a
+        // materialized view (only PostgreSQL has the group).
+        readonly property var matviewsPath: {
+            if (!index || !onObject)
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            if (last?.kind === "group" && last.name === "matviews")
+                return path;
+            if (last?.kind === "matview")
+                return path.slice(0, path.length - 1);
+            return [];
+        }
 
         // What Find in Database… / Find in Table… searches from this row, or null.
         readonly property var findTarget: index ? root.findTargetOf(index) : null
@@ -430,8 +443,26 @@ Rectangle {
                                                  "view")
         }
         MenuItem {
+            objectName: "newMatviewMenuItem"
+            visible: contextMenu.matviewsPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Materialized View…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.matviewsPath,
+                                                 "matview")
+        }
+        MenuItem {
+            objectName: "refreshMatviewMenuItem"
+            visible: contextMenu.onObject && contextMenu.row?.kind === "matview"
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("Refresh…")
+            onTriggered: root.objectActionRequested(contextMenu.sessionId, ObjectTree.pathOf(
+                                                        contextMenu.index), "refresh")
+        }
+        MenuItem {
             objectName: "renameObjectMenuItem"
-            visible: contextMenu.onObject && contextMenu.row?.kind === "view"
+            visible: contextMenu.onView
             height: visible ? implicitHeight : 0
             enabled: contextMenu.isOpen
             text: qsTr("Rename…")

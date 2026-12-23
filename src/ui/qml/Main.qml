@@ -504,6 +504,15 @@ ApplicationWindow {
         saveTabs();
     }
 
+    // A row of an editor's Dependencies tab: views open their editor, tables their data.
+    function openDependency(sessionId: string, path: var) {
+        const last = path[path.length - 1] ?? {};
+        if (last.kind === "view" || last.kind === "matview")
+            openObjectEditor(sessionId, path, last.name);
+        else
+            openObject(sessionId, path, last.name, "table", "");
+    }
+
     // An object dropped: its tabs close (what they show is gone).
     function objectDropped(sessionId: string, path: string) {
         for (let i = tabsModel.count - 1; i >= 0; --i) {
@@ -1304,6 +1313,10 @@ ApplicationWindow {
                                                                                "rename")
                                     onDropRequested: objectActionDialog.show(sessionId, path,
                                                                              "drop")
+                                    onRefreshRequested: objectActionDialog.show(sessionId, path,
+                                                                                "refresh")
+                                    onOpenDependency: target => window.openDependency(sessionId,
+                                                                                      target)
                                 }
                             }
 

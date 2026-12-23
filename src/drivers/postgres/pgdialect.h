@@ -24,6 +24,8 @@ public:
     // columns change). Materialized views: drop only, for now.
     ObjectEditFeatures objectEditFeatures() const override;
     Result<DdlPlan> viewChanges(const ViewChange &change) const override;
+    Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
+                                            bool concurrently) const override;
     // Unquoted names fold to lower case: upper case letters need quotes too.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

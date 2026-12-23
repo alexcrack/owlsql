@@ -247,4 +247,11 @@ Result<ViewDef> ICatalog::view(const ObjectPath &path)
                 QStringLiteral("Editing views is not available for this engine."));
 }
 
+Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("This engine doesn't report dependencies."));
+}
+
 } // namespace owl

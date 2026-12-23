@@ -8,6 +8,8 @@
 #include "export/dataexport.h"
 #include "import/csvimport.h"
 #include "mysqldriver.h"
+#include "objectaction.h"
+#include "objecteditor.h"
 #include "objecttreemodel.h"
 #include "owl/core/completion.h"
 #include "owl/core/driverregistry.h"
@@ -1090,6 +1092,150 @@ private slots:
 
         manager.close(info.id);
         exec(*admin, pg ? u"DROP SCHEMA owl_import CASCADE"_s : u"DROP DATABASE owl_import"_s);
+    }
+
+    // A materialized view through the object editor and Drop… / Rename… / Refresh…
+    // (database-objects.md §3.1, decision 256): created with an index, its rows and indexes
+    // changed in place, its dependencies listed, refreshed concurrently, renamed and dropped.
+    void editsMaterializedViewPostgres()
+    {
+        need(m_pg);
+        auto driver = std::make_shared<postgres::PgDriver>();
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(m_pg.params));
+            exec(*admin, u"DROP SCHEMA IF EXISTS owl_mv CASCADE"_s);
+            exec(*admin, u"CREATE SCHEMA owl_mv"_s);
+            exec(*admin,
+                 u"CREATE TABLE owl_mv.sale (id INTEGER PRIMARY KEY, region TEXT, "
+                 u"amount NUMERIC)"_s);
+            exec(*admin,
+                 u"INSERT INTO owl_mv.sale VALUES (1, 'north', 10), (2, 'south', 5), "
+                 u"(3, 'north', 7)"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"matview-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(m_pg, {});
+        m_secrets.write(info.id, secret::Password, m_pg.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath group
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = m_pg.params.database, .oid = {}})
+                  .child({.kind = kind::Schema, .name = u"owl_mv"_s, .oid = {}})
+                  .child({.kind = kind::Group, .name = group::MaterializedViews, .oid = {}});
+        const auto pathOf = [&](const QString &name) {
+            return group.child({.kind = kind::MaterializedView, .name = name, .oid = {}});
+        };
+
+        // New, with a unique index.
+        ObjectEditor created(&manager);
+        created.setSessionId(info.id);
+        created.setPath(pathOf({}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QVERIFY(created.set(u"name"_s, u"by_region"_s));
+        QVERIFY(created.set(u"query"_s,
+                            u"SELECT region, sum(amount) AS total FROM owl_mv.sale "
+                            u"GROUP BY region"_s));
+        QVERIFY(!created.set(u"checkOption"_s, u"LOCAL"_s)); // a view's option
+        const int index = created.addIndex();
+        QCOMPARE(index, 0);
+        QVERIFY(created.setIndexValue(index, u"columns"_s, QStringList{u"region"_s}));
+        QVERIFY(created.setIndexValue(index, u"unique"_s, true));
+        QCOMPARE(created.indexes().first().toMap().value(u"state"_s).toString(), u"new"_s);
+        QCOMPARE(created.statements().size(), 2);
+        QVERIFY(created.statements().last().startsWith(u"CREATE UNIQUE INDEX \"by_region_idx\""_s));
+        created.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!created.isApplying(), 15000);
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QTRY_VERIFY(!created.isCreating());
+
+        // Open it: indexes, dependencies, index methods; WITH NO DATA and a second index.
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(pathOf(u"by_region"_s).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isLoaded(), 15000);
+        QCOMPARE(editor.lockReason(), QString());
+        QCOMPARE(editor.indexes().size(), 1);
+        QVERIFY(editor.indexMethods().contains(u"btree"_s));
+        QCOMPARE(editor.dependencies().size(), 1);
+        QCOMPARE(editor.dependencies().first().toMap().value(u"name"_s).toString(), u"sale"_s);
+        QVERIFY(!editor.dependencies().first().toMap().value(u"usedBy"_s).toBool());
+        QVERIFY(editor.set(u"withData"_s, false));
+        const int second = editor.addIndex();
+        QVERIFY(editor.setIndexValue(second, u"columns"_s, QStringList{u"total DESC"_s}));
+        QCOMPARE(editor.changeCount(), 2);
+        QVERIFY(editor.destructive().isEmpty());
+        editor.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.isApplying(), 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(editor.indexes().size() == 2
+                                     && !editor.original().value(u"withData"_s).toBool(),
+                                 15000);
+        // A removed index is listed until Apply; a new query recreates the view.
+        editor.removeIndex(1);
+        QCOMPARE(editor.indexes().at(1).toMap().value(u"state"_s).toString(), u"removed"_s);
+        editor.removeIndex(1); // restored
+        QCOMPARE(editor.changeCount(), 0);
+        QVERIFY(editor.set(u"query"_s,
+                           u"SELECT region, count(*) AS total FROM owl_mv.sale "
+                           u"GROUP BY region"_s));
+        QCOMPARE(editor.destructive().size(), 1);
+        editor.discard();
+
+        // Refresh…: filled again, concurrently once it has rows and its unique index.
+        ObjectAction refresh(&manager);
+        refresh.prepare(info.id, pathOf(u"by_region"_s).toVariant(), u"refresh"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!refresh.isLoading(), 15000);
+        QCOMPARE(refresh.lockReason(), QString());
+        QVERIFY(!refresh.canConcurrently()); // no rows yet
+        QCOMPARE(refresh.statements(),
+                 QStringList{u"REFRESH MATERIALIZED VIEW \"owl_mv\".\"by_region\""_s});
+        QSignalSpy refreshed(&refresh, &ObjectAction::done);
+        refresh.run();
+        QTRY_COMPARE_WITH_TIMEOUT(refreshed.count(), 1, 15000);
+        QCOMPARE(refresh.error(), QString());
+        refresh.prepare(info.id, pathOf(u"by_region"_s).toVariant(), u"refresh"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!refresh.isLoading(), 15000);
+        QVERIFY(refresh.canConcurrently());
+        refresh.setConcurrently(true);
+        QVERIFY(refresh.statements().first().contains(u"CONCURRENTLY"_s));
+        refresh.run();
+        QTRY_COMPARE_WITH_TIMEOUT(refreshed.count(), 2, 15000);
+        QCOMPARE(refresh.error(), QString());
+
+        // Rename…, then Drop….
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, pathOf(u"by_region"_s).toVariant(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        rename.setNewName(u"per_region"_s);
+        QCOMPARE(rename.statements(),
+                 QStringList{u"ALTER MATERIALIZED VIEW \"owl_mv\".\"by_region\" RENAME TO "
+                             u"\"per_region\""_s});
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, pathOf(u"per_region"_s).toVariant(), u"drop"_s);
+        QVERIFY(drop.canCascade());
+        QCOMPARE(drop.statements(),
+                 QStringList{u"DROP MATERIALIZED VIEW \"owl_mv\".\"per_region\""_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
     }
 
     void importsPostgres()

@@ -604,6 +604,39 @@ private slots:
         QVERIFY(!m_conn->catalog().view(renamed));
     }
 
+    // Dependencies by name (decision 256): what a view's SQL names, the views naming an object.
+    void dependencies()
+    {
+        exec(u"CREATE VIEW dep_orders AS SELECT * FROM \"orders\" WHERE amount > 100"_s);
+        exec(u"CREATE VIEW dep_customers AS SELECT c.* FROM customer c JOIN dep_orders o "
+             u"ON o.customer_id = c.id"_s);
+        const auto names = [](const QList<DependencyDef> &list, bool usedBy) {
+            QStringList out;
+            for (const DependencyDef &d : list) {
+                if (d.usedBy == usedBy)
+                    out << d.object.path.last().kind + u':' + d.object.path.last().name;
+            }
+            return out;
+        };
+        const ObjectPath views = mainPath().child(ref(kind::Group, group::Views));
+        Result<QList<DependencyDef>> deps
+            = m_conn->catalog().dependencies(views.child(ref(kind::View, u"dep_orders"_s)));
+        QVERIFY2(deps, qPrintable(deps ? QString() : deps.error().toString()));
+        QCOMPARE(names(*deps, false), QStringList{u"table:orders"_s});
+        QCOMPARE(names(*deps, true), QStringList{u"view:dep_customers"_s});
+        QCOMPARE(deps->first().object.path.parts.at(1).name, QString(group::Tables));
+        deps = m_conn->catalog().dependencies(views.child(ref(kind::View, u"dep_customers"_s)));
+        QVERIFY(deps);
+        QCOMPARE(names(*deps, false), (QStringList{u"table:customer"_s, u"view:dep_orders"_s}));
+        QVERIFY(names(*deps, true).isEmpty());
+        deps = m_conn->catalog().dependencies(tablePath(u"orders"_s));
+        QVERIFY(deps);
+        QVERIFY(names(*deps, true).contains(u"view:dep_orders"_s)); // other tests' views too
+        QVERIFY(!names(*deps, true).contains(u"view:dep_customers"_s));
+        exec(u"DROP VIEW dep_customers"_s);
+        exec(u"DROP VIEW dep_orders"_s);
+    }
+
     void parseCreateView_data()
     {
         QTest::addColumn<QString>("sql");

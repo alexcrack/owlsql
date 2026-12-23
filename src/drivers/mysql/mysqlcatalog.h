@@ -28,6 +28,7 @@ public:
     Result<QString> ddl(const ObjectPath &path) override;
     // information_schema.VIEWS, and the algorithm from SHOW CREATE VIEW.
     Result<ViewDef> view(const ObjectPath &path) override;
+    Result<QList<DependencyDef>> dependencies(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
     // One information_schema query: a database's tables and views, or every non-system

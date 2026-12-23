@@ -489,6 +489,45 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s}};
 }
 
+Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
+{
+    const std::optional<Target> target = targetOf(path);
+    if (!target || (target->kind != kind::View && target->kind != kind::Table))
+        return fail(badPath(path));
+    // VIEW_TABLE_USAGE is MySQL 8.0.13+; MySQL 5.7 and MariaDB don't have it.
+    auto rows = query(m_conn,
+                      u"SELECT 0, u.TABLE_SCHEMA, u.TABLE_NAME, t.TABLE_TYPE = 'VIEW' "
+                      "FROM information_schema.VIEW_TABLE_USAGE u "
+                      "LEFT JOIN information_schema.TABLES t "
+                      "ON t.TABLE_SCHEMA = u.TABLE_SCHEMA AND t.TABLE_NAME = u.TABLE_NAME "
+                      "WHERE u.VIEW_SCHEMA = ? AND u.VIEW_NAME = ? "
+                      "UNION SELECT 1, u.VIEW_SCHEMA, u.VIEW_NAME, 1 "
+                      "FROM information_schema.VIEW_TABLE_USAGE u "
+                      "WHERE u.TABLE_SCHEMA = ? AND u.TABLE_NAME = ? "
+                      "ORDER BY 1, 2, 3"_s,
+                      {Value::text(target->database), Value::text(target->name),
+                       Value::text(target->database), Value::text(target->name)});
+    if (!rows) {
+        if (rows.error().message.contains(u"VIEW_TABLE_USAGE"_s, Qt::CaseInsensitive))
+            return fail(DbError::Category::Unsupported,
+                        u"This server doesn't report what views use (MySQL 8.0.13 and later "
+                        "do)."_s);
+        return fail(rows.error());
+    }
+    QList<DependencyDef> out;
+    for (const Row &r : *rows) {
+        const QLatin1StringView k = integer(r.at(3)) == 1 ? kind::View : kind::Table;
+        const ObjectPath found
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(1)), .oid = {}})
+                  .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
+                  .child({.kind = k, .name = text(r.at(2)), .oid = {}});
+        out.append(
+            {.usedBy = integer(r.at(0)) == 1, .object = {.path = found, .icon = iconFor(k)}});
+    }
+    return out;
+}
+
 Result<ViewDef> MySqlCatalog::view(const ObjectPath &path)
 {
     const std::optional<Target> target = targetOf(path);
