@@ -24,7 +24,8 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // 254): the object as read from the catalog and as edited, the statements the dialect makes of
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
 // statements once something is, or what was typed into it by hand (which then takes over until
-// backToForm()). Views for now; the other kinds join with their slices.
+// backToForm()). Views and materialized views, functions and procedures (decision 257); the
+// other kinds join with their slices.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it.
 class ObjectEditor
@@ -45,11 +46,16 @@ class ObjectEditor
     Q_PROPERTY(bool loaded READ isLoaded NOTIFY definitionChanged FINAL)
     // What the engine edits (ObjectEditFeatures by field name: views, viewComments,
     // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
-    // dropCascade).
+    // dropCascade, materializedViews, routines, routineOptions, routineCharacteristics,
+    // replaceRoutine, routineRename, routineOverloads).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
     // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
-    // withData, tablespace, accessMethod } (the last three for materialized views).
+    // withData, tablespace, accessMethod } (the last three for materialized views). Functions
+    // and procedures: { schema, name, kind, arguments: [{ mode, name, type, defaultValue }],
+    // returnType, returnsTable: [{ name, type }], language, body, standardBody, comment,
+    // volatility, strict, securityDefiner, leakproof, parallel, cost, rows, config,
+    // deterministic, dataAccess, definer, sqlSecurity }.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -63,6 +69,12 @@ class ObjectEditor
     Q_PROPERTY(QVariantList indexes READ indexes NOTIFY editsChanged FINAL)
     // Index methods to pick from (btree, hash, gin…), from the catalog's edit choices.
     Q_PROPERTY(QStringList indexMethods READ indexMethods NOTIFY definitionChanged FINAL)
+    // Functions and procedures: argument and return types, and languages, to pick from.
+    Q_PROPERTY(QStringList types READ types NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QStringList languages READ languages NOTIFY definitionChanged FINAL)
+    // Run…: the call of the routine as it is on the server (SELECT f(:a) / CALL p(:a)); "" for
+    // other kinds and a new one.
+    Q_PROPERTY(QString callText READ callText NOTIFY definitionChanged FINAL)
     // What the object uses and what uses it: [{ usedBy, kind, schema, name, icon, path }]; or
     // why they can't be listed.
     Q_PROPERTY(QVariantList dependencies READ dependencies NOTIFY definitionChanged FINAL)
@@ -101,7 +113,7 @@ public:
     bool isLoading() const { return m_loading; }
     QString error() const { return m_error; }
     bool isConnected() const;
-    bool isLoaded() const { return m_before.has_value(); }
+    bool isLoaded() const { return m_before.has_value() || m_routineBefore.has_value(); }
     QVariantMap features() const;
     QVariantMap original() const;
     QVariantMap values() const;
@@ -111,6 +123,9 @@ public:
     QVariantList columns() const;
     QVariantList indexes() const;
     QStringList indexMethods() const { return m_indexMethods; }
+    QStringList types() const { return m_types; }
+    QStringList languages() const { return m_languages; }
+    QString callText() const;
     QVariantList dependencies() const;
     QString dependenciesError() const { return m_dependenciesError; }
     QString lockReason() const;
@@ -127,11 +142,14 @@ public:
     QString failedStatement() const { return m_failedStatement; }
     // The staged view edit as the dialect takes it.
     ViewChange viewChange() const;
+    // The staged function or procedure edit as the dialect takes it.
+    RoutineChange routineChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
     // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
-    // object is locked, or the DDL is edited by hand.
+    // object is locked, or the DDL is edited by hand. Lists (arguments, returnsTable, config)
+    // are set whole.
     Q_INVOKABLE bool set(const QString &field, const QVariant &value);
     // A materialized view's indexes (decision 256): a new one (its row), a field of one (name,
     // columns, unique, method, predicate), removing (a new one goes, an existing one is marked
@@ -172,10 +190,14 @@ private:
     struct Loaded
     {
         Result<ViewDef> view;
+        Result<RoutineDef> routine;
         Result<QString> ddl;
         Result<QList<DependencyDef>> dependencies;
         QStringList indexMethods;
+        QStringList types;
+        QStringList languages;
     };
+    bool isRoutine() const;
     // One of a materialized view's indexes as edited: `origin` as read (none: new).
     struct IndexRow
     {
@@ -184,6 +206,8 @@ private:
         bool removed = false;
     };
     void loaded(quint64 token, const Loaded &result);
+    // A new routine's types and languages (nothing else is read for it).
+    void loadChoices();
     void resetIndexes();
     bool indexesEditable() const;
     void indexesUpdated();
@@ -200,6 +224,10 @@ private:
     QString m_error;
     std::optional<ViewDef> m_before;
     ViewDef m_after;
+    std::optional<RoutineDef> m_routineBefore;
+    RoutineDef m_routineAfter;
+    QStringList m_types;
+    QStringList m_languages;
     bool m_recreate = false;
     QString m_createText; // ICatalog::ddl()
     QString m_ddlError;

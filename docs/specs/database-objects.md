@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): slice a (a1–a3) built.
+Status: in progress (§10): slice a (a1–a3) and b1 built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -129,24 +129,37 @@ its engine has **Comment**.
 
 ### 3.2 Functions and procedures
 
-- Name, schema; **Arguments**: a list of mode (In / Out / InOut / Variadic, as the engine has them),
-  name, type (the types picker), default; **Returns** (functions): a type, `SETOF` a type, or
-  `TABLE` with its own column list, or `trigger` / `event_trigger`; **Language** (from
-  `pg_language`; MySQL: SQL). PostgreSQL: **Volatility** (Volatile / Stable / Immutable),
-  **Strict**, **Security definer**, **Leakproof**, **Parallel** (Unsafe / Restricted / Safe),
-  **Cost**, **Rows**, the `SET` configuration list. MySQL: **Deterministic**, **Data access**
-  (Contains SQL / No SQL / Reads SQL data / Modifies SQL data), **SQL security**, **Definer**.
-- The **body** in the body editor (PostgreSQL's `$$ … $$` content or a SQL-standard `BEGIN ATOMIC`
-  body; MySQL's routine body).
-- Applying: PostgreSQL `CREATE OR REPLACE` while the signature (name, argument types, return type)
-  is unchanged; a changed signature is `DROP` + `CREATE` in one transaction, destructive (dependents
-  and grants are lost: the preview says so). MySQL has no `OR REPLACE` for routines: `DROP` +
-  `CREATE` (not transactional — the old routine is gone if the new one fails, said in the preview),
-  unless only characteristics changed (`ALTER FUNCTION … COMMENT …`); MariaDB uses `CREATE OR
-  REPLACE`.
-- **Run…**: a query tab with `SELECT schema.f(…)` / `CALL schema.p(…)` and one placeholder per
-  argument (sql-editor.md's parameters dialog asks for them when it runs).
-- Overloads (PostgreSQL) are separate objects; their editors are titled with the argument types.
+Built in the core and app (b1, decision 257); the form, body editor and Run… in the UI are b2.
+
+- Name, schema; **Arguments**: a list of mode (In / Out / InOut / Variadic on PostgreSQL;
+  MySQL functions take In only, procedures In / Out / InOut), name, type (the types picker),
+  default (PostgreSQL); **Returns** (functions): a type, `SETOF` a type, `TABLE` with its own
+  column list (PostgreSQL), or `trigger` / `event_trigger`; **Language** (from `pg_language`
+  without C and internal; MySQL: SQL). PostgreSQL: **Volatility** (Volatile / Stable /
+  Immutable), **Strict**, **Security definer**, **Leakproof**, **Parallel** (Unsafe / Restricted /
+  Safe), **Cost**, **Rows** (set-returning functions), the `SET` configuration list (procedures:
+  security definer and `SET` only). MySQL: **Deterministic**, **Data access** (Contains SQL / No
+  SQL / Reads SQL data / Modifies SQL data), **SQL security**, **Definer** (restated as read).
+- The **body** in the body editor: PostgreSQL's dollar-quoted content (`$$`, or `$body$`… when the
+  body contains `$$`) or a SQL-standard body (`BEGIN ATOMIC … END`, `RETURN …`; PostgreSQL 14+),
+  written as it is; MySQL's routine body.
+- Applying: PostgreSQL renames with `ALTER … RENAME TO` (the OID stays), replaces the body,
+  language and options with `CREATE OR REPLACE` and comments with `COMMENT ON`, in one
+  transaction. A changed argument list (types, modes, names or defaults: `OR REPLACE` refuses
+  those) or return type is `DROP` + `CREATE`, destructive (dependents and grants are lost: the
+  preview says so; a view calling it makes PostgreSQL refuse). C and internal functions are only
+  renamed and commented; aggregates and window functions open read-only. MySQL and MariaDB alter
+  the comment, data access and SQL security in place (`ALTER FUNCTION … COMMENT …`); anything
+  else is `DROP` + `CREATE`, not transactional — the old routine is gone if the new one fails,
+  said in the preview. (MariaDB's `CREATE OR REPLACE` is not used: one dialect serves both.)
+- Overloads (PostgreSQL) are separate objects, named by their OID in the tree; their editors are
+  titled with the argument types. Drop… names one by its arguments; after a create or a new
+  signature the editor finds the new OID by the input argument types before the tab moves.
+- **Run…** (b2): a query tab with `SELECT schema.f(:a, …)` (`SELECT * FROM` for a set or a table)
+  / `CALL schema.p(:a, …)` (`NULL` for OUT arguments), one named parameter per argument passed
+  (`:argN` when unnamed) — sql-editor.md's parameters dialog asks for them when it runs.
+- **Dependencies**: PostgreSQL lists the views calling the function, the tables whose triggers run
+  it and the relations a SQL-standard body reads; MySQL 8.0.13+ the views calling a function.
 
 ### 3.3 Triggers and events
 
@@ -251,37 +264,48 @@ the earlier steps done, and the error names the step that failed.
 
 ## 6. API
 
-- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3):
+- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
     `DependencyDef{usedBy, object}` (a `FoundObject`: path as the tree has it, icon; unsupported by
-    default). Later slices: `routine()`, `trigger()`, `event()`, `sequence()`,
-    `type()`, `extension()`, `role()` → `RoutineDef`, `TriggerDef` (extended from today's
-    table-level one), `EventDef`, `SequenceDef`, `TypeDef`, `ExtensionDef`, `RoleDef` with
-    `PrivilegeDef` rows; `dependencies()` covering them; `children()` lists Roles / Users and
-    MariaDB's Sequences; `editChoices()` gains languages, trigger functions, privileges per object
-    kind, authentication plugins.
-  - `IDialect::viewChanges(ViewChange)` → `Result<DdlPlan>` (and per kind later: `routineChanges()`
-    …); `checkViewChange()` holds the checks every engine shares. `IDialect::objectEditFeatures()`
-    → `ObjectEditFeatures` says which kinds and fields the engine edits (views, comments, check
-    option, security barrier / invoker, algorithm, definer, whether views are replaced in place,
-    `DROP … CASCADE`, materialized views). `IDialect::dropObject(path, cascade)` → a plan of one
-    destructive `DROP` (views, materialized views, tables; more kinds with their slices);
-    `refreshMaterializedView(path, concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an
-    edit of the name through the kind's `*Changes()`.
+    default). `ICatalog::routine(path)` → `RoutineDef{schema, name, kind, arguments (mode, name,
+    type, defaultValue), returnType, returnsTable, language, body, standardBody, comment,
+    volatility, strict, securityDefiner, leakproof, parallel, cost, rows, config, deterministic,
+    dataAccess, definer, sqlSecurity, oid}`; `EditChoices::languages`. Later slices:
+    `trigger()`, `event()`, `sequence()`, `type()`, `extension()`, `role()` → `TriggerDef`
+    (extended from today's table-level one), `EventDef`, `SequenceDef`, `TypeDef`,
+    `ExtensionDef`, `RoleDef` with `PrivilegeDef` rows; `dependencies()` covering them;
+    `children()` lists Roles / Users and MariaDB's Sequences; `editChoices()` gains trigger
+    functions, privileges per object kind, authentication plugins.
+  - `IDialect::viewChanges(ViewChange)` and `routineChanges(RoutineChange)` → `Result<DdlPlan>` (and
+    per kind later); `checkViewChange()` and `checkRoutineChange()` hold the checks every engine
+    shares, `routineArguments()` writes an argument list. `dropRoutine(def, cascade)` drops a
+    function or procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text.
+    `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says which kinds and fields the engine
+    edits (views, comments, check option, security barrier / invoker, algorithm, definer, whether
+    views are replaced in place, `DROP … CASCADE`, materialized views; routines, PostgreSQL's
+    options or MySQL's characteristics, replace in place, rename, overloads).
+    `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP` (views, materialized
+    views, tables; more kinds with their slices); `refreshMaterializedView(path, concurrently)` →
+    one `REFRESH MATERIALIZED VIEW`. A rename is an edit of the name through the kind's
+    `*Changes()`.
 - **App**: `ObjectAction` (Drop… / Rename… / Refresh…: `prepare(sessionId, path, "drop" |
-  "rename" | "refresh")`, `newName`, `canCascade` / `cascade`, `canConcurrently` / `concurrently`,
-  `lockReason`, `statements`, `destructive`, `previewError`,
-  `run()` with `running`, `error`, `failedStatement` and `done(path)`). `ObjectEditor` (QML element,
-  one per tab): `sessionId`, `path`, `kind`, `creating`,
-  `original` / `values` as maps, `changed`, `recreate`, `columns`, `indexes` with `addIndex()`,
-  `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `dependencies` /
-  `dependenciesError`, `features`, `lockReason`,
-  `set(field, value)`, `statements`, `previewError`, `destructive`, `transactional`, `ddl`,
-  `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`, `apply()` with `applying`,
-  `applyError`, `failedStatement` and `applied(path)`; loading and errors as `TableStructure`'s.
-  `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for both and the structure editor.
+  "rename" | "refresh")` — it reads a function or procedure first, for its arguments — `newName`,
+  `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`, `statements`,
+  `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement` and
+  `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
+  `creating`, `original` / `values` as maps (a view's or a routine's fields; a routine's
+  `arguments`, `returnsTable` and `config` set whole), `changed`, `recreate`, `columns`, `indexes`
+  with `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`,
+  `types` and `languages` (routines), `callText` (Run…), `dependencies` / `dependenciesError`,
+  `features`, `lockReason`, `set(field, value)`, `statements`, `previewError`, `destructive`,
+  `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`, `discard()`, `reload()`,
+  `apply()` with `applying`, `applyError`, `failedStatement` and `applied(path)`; loading and
+  errors as `TableStructure`'s. A new routine starts from a body (`BEGIN … END`); after it is
+  created, or given a new signature, on PostgreSQL the editor reads its new OID by the input
+  argument types before `applied(path)`. `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans
+  for both and the structure editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
   `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
   `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors (`openObjectEditor()`,
@@ -303,11 +327,14 @@ the earlier steps done, and the error names the step that failed.
   destructive flags, the checks' errors — compared with expected SQL, and `dropObject()`.
   `tst_sqlite_catalog` reads SQLite views (column list, query, triggers; `parseCreateView()` on
   temp, quoted and commented texts) and runs their plans: a changed query keeps the triggers, a
-  rename loses them; and SQLite's dependencies by name. `tst_table_browser` drives `ObjectEditor` on a SQLite session: the CREATE text,
-  an edit's statements in the DDL tab, hand edits taking over (the form refusing edits) and Back to
-  the form, apply and the reload, a failing script naming its statement and rolled back, a new view
-  created, a table refused; and `ObjectAction`: a view renamed (drop and create) and dropped, a
-  failing drop keeping its error, a table's rename refused.
+  rename loses them; and SQLite's dependencies by name. `tst_table_browser` drives `ObjectEditor` on
+  a SQLite session: the CREATE text, an edit's statements in the DDL tab, hand edits taking over
+  (the form refusing edits) and Back to the form, apply and the reload, a failing script naming its
+  statement and rolled back, a new view created, a table refused; and `ObjectAction`: a view renamed
+  (drop and create) and dropped, a failing drop keeping its error, a table's rename refused. The
+  dialect tests plan functions and procedures too (create with every option, in place, a new
+  signature, MySQL's ALTER and drop and create, Run…'s call, the shared checks); SQLite refuses
+  them.
 - Integration (`tst_pg_catalog`, `tst_mysql_catalog`, per server URL): each kind read, then created,
   changed and dropped with the dialect's plans on PostgreSQL 13 and 18 and MySQL 8.4 (MariaDB where
   set), read back equal to what was applied; materialized views created with an index, filled,
@@ -315,12 +342,20 @@ the earlier steps done, and the error names the step that failed.
   view and a table. `tst_session_servers::editsMaterializedViewPostgres` drives `ObjectEditor` and
   `ObjectAction` on a PostgreSQL session: a new materialized view with a unique index, WITH NO DATA
   and a second index applied, an index removed and restored, a new query destructive, Refresh
-  (Concurrently only once it has rows), Rename and Drop. Later: a role created with a password
+  (Concurrently only once it has rows), Rename and Drop. `tst_pg_catalog::routines` and
+  `tst_mysql_catalog::routines` read overloads, defaults, OUT / INOUT / VARIADIC arguments,
+  `RETURNS TABLE`, options, `SET` and SQL-standard bodies, recreate each from what was read and
+  read it back equal, then change, rename and drop them. `tst_session_servers::editsRoutines*`
+  drive `ObjectEditor` and `ObjectAction` on both engines: a function created (the tab on its
+  OID), a view calling it in its dependencies, a body and comment applied, a new argument
+  (refused while the view uses it, then the tab on the new OID), Rename, Drop, a procedure
+  created. Later: a role created with a password
   logs in, grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
-  to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View… with its name focused, applied, the tab renamed; Drop…
-  from the editor's dialog closing the tab; light and dark screenshots. Later kinds add theirs.
+  to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View…
+  with its name focused, applied, the tab renamed; Drop… from the editor's dialog closing the tab;
+  light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
 
@@ -341,8 +376,12 @@ directly; ownership changes beyond `OWNER TO` in the form.
     `ObjectActionDialog` (decision 255). Built.
   - **a3.** Materialized views: their form, indexes, Refresh; Dependencies tab (decision 256).
     Built.
-- **b.** Functions and procedures: `RoutineDef`, the routine form with arguments and body, Run…,
-  MySQL's drop-and-create path.
+- **b.** Functions and procedures:
+  - **b1.** Core + app: `RoutineDef`, `ICatalog::routine()`, `routineChanges()`, `dropRoutine()`
+    and `routineCall()` on PostgreSQL and MySQL / MariaDB (MySQL's drop-and-create path);
+    `ObjectEditor` and `ObjectAction` for them (decision 257). Built.
+  - **b2.** UI: the routine form with arguments, returns and options, the body editor, Run…; New
+    Function… / New Procedure…, Edit…, Rename… and Drop… in the tree.
 - **c.** Triggers and MySQL events.
 - **d.** Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
 - **e.** Users and roles:

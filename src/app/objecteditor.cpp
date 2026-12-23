@@ -9,6 +9,7 @@
 #include "session.h"
 #include "sessionmanager.h"
 
+#include <QJSValue>
 #include <QPointer>
 
 #include <algorithm>
@@ -36,6 +37,85 @@ QVariantMap viewMap(const ViewDef &v)
             {u"withData"_s, v.withData},
             {u"tablespace"_s, v.tablespace},
             {u"accessMethod"_s, v.accessMethod}};
+}
+
+QVariantList argumentList(const QList<RoutineArgument> &arguments, bool modes)
+{
+    QVariantList out;
+    for (const RoutineArgument &a : arguments) {
+        QVariantMap m{{u"name"_s, a.name}, {u"type"_s, a.type}};
+        if (modes) {
+            m.insert(u"mode"_s, a.mode);
+            m.insert(u"defaultValue"_s, a.defaultValue);
+        }
+        out << m;
+    }
+    return out;
+}
+
+QVariantMap routineMap(const RoutineDef &r)
+{
+    return {{u"schema"_s, r.schema},
+            {u"name"_s, r.name},
+            {u"kind"_s, r.kind},
+            {u"arguments"_s, argumentList(r.arguments, true)},
+            {u"returnType"_s, r.returnType},
+            {u"returnsTable"_s, argumentList(r.returnsTable, false)},
+            {u"language"_s, r.language},
+            {u"body"_s, r.body},
+            {u"standardBody"_s, r.standardBody},
+            {u"comment"_s, r.comment},
+            {u"volatility"_s, r.volatility},
+            {u"strict"_s, r.strict},
+            {u"securityDefiner"_s, r.securityDefiner},
+            {u"leakproof"_s, r.leakproof},
+            {u"parallel"_s, r.parallel},
+            {u"cost"_s, r.cost},
+            {u"rows"_s, r.rows},
+            {u"config"_s, r.config},
+            {u"deterministic"_s, r.deterministic},
+            {u"dataAccess"_s, r.dataAccess},
+            {u"definer"_s, r.definer},
+            {u"sqlSecurity"_s, r.sqlSecurity}};
+}
+
+// A list from QML (a JS array arrives as a QJSValue or a QVariantList).
+QVariantList listOf(const QVariant &value)
+{
+    if (value.canConvert<QJSValue>() && value.typeId() == qMetaTypeId<QJSValue>())
+        return value.value<QJSValue>().toVariant().toList();
+    return value.toList();
+}
+
+QList<RoutineArgument> argumentsOf(const QVariant &value, bool modes)
+{
+    QList<RoutineArgument> out;
+    for (const QVariant &item : listOf(value)) {
+        const QVariantMap m = item.toMap();
+        RoutineArgument a;
+        a.name = m.value(u"name"_s).toString().trimmed();
+        a.type = m.value(u"type"_s).toString().trimmed();
+        if (modes) {
+            a.mode = m.value(u"mode"_s, u"IN"_s).toString().trimmed().toUpper();
+            a.defaultValue = m.value(u"defaultValue"_s).toString().trimmed();
+        } else {
+            a.mode.clear();
+        }
+        out << a;
+    }
+    return out;
+}
+
+// "(integer, text)": the input argument types, how the PostgreSQL catalog finds a routine it
+// has no OID for yet.
+QString inputSignature(const RoutineDef &r)
+{
+    QStringList types;
+    for (const RoutineArgument &a : r.arguments) {
+        if (a.mode != u"OUT")
+            types << a.type;
+    }
+    return u'(' + types.join(u", "_s) + u')';
 }
 
 QString statementText(const QStringList &statements)
@@ -94,6 +174,7 @@ void ObjectEditor::setPath(const QVariantList &path)
         return;
     m_path = p;
     m_before.reset();
+    m_routineBefore.reset();
     emit targetChanged();
     if (m_complete)
         start();
@@ -124,6 +205,19 @@ QString ObjectEditor::kind() const
 bool ObjectEditor::isCreating() const
 {
     return !m_path.isRoot() && m_path.last().name.isEmpty();
+}
+
+bool ObjectEditor::isRoutine() const
+{
+    return kind() == kind::Function || kind() == kind::Procedure;
+}
+
+QString ObjectEditor::callText() const
+{
+    const IDialect *dia = dialect();
+    if (!dia || !m_routineBefore || isCreating())
+        return {};
+    return dia->routineCall(*m_routineBefore);
 }
 
 QString ObjectEditor::driverId() const
@@ -162,7 +256,7 @@ void ObjectEditor::sessionStateChanged(const QString &sessionId)
     emit editsChanged(); // lockReason
     const Session *s = session();
     if (s && s->state() == Session::State::Connected) {
-        if (!m_before || !m_error.isEmpty())
+        if (!isLoaded() || !m_error.isEmpty())
             start(); // (re)connected
     } else {
         // What is shown stays, marked disconnected; an answer still on its way doesn't count.
@@ -195,11 +289,46 @@ void ObjectEditor::start()
         setLoading(false);
         return;
     }
-    if (kind() != kind::View && kind() != kind::MaterializedView) {
+    if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
+    if (isCreating() && isRoutine()) {
+        // A new function or procedure with a body to start from; the types and languages
+        // still come from the catalog.
+        setLoading(false);
+        setError({});
+        if (!m_routineBefore) {
+            const IDialect *dia = dialect();
+            const bool pg = dia && dia->objectEditFeatures().routineOptions;
+            const bool function = kind() == kind::Function;
+            RoutineDef def;
+            def.kind = kind();
+            def.schema = m_path.find(kind::Schema);
+            if (def.schema.isEmpty())
+                def.schema = m_path.find(kind::Database);
+            if (pg) {
+                def.language = u"plpgsql"_s;
+                def.returnType = function ? u"void"_s : QString();
+                def.body = u"BEGIN\n\nEND;"_s;
+            } else {
+                def.language = u"SQL"_s;
+                def.returnType = function ? u"INT"_s : QString();
+                def.body = function ? u"BEGIN\n  RETURN 0;\nEND"_s : u"BEGIN\n\nEND"_s;
+            }
+            m_routineBefore = def;
+            m_routineAfter = def;
+            m_createText.clear();
+            m_ddlError.clear();
+            m_dependencies.clear();
+            m_dependenciesError.clear();
+            emit definitionChanged();
+            editsUpdated();
+            loadChoices();
+        }
+        return;
+    }
     if (isCreating()) {
         // Nothing to read: an empty view in the schema (or database) the path names. Staged
         // edits survive a reconnect.
@@ -237,16 +366,34 @@ void ObjectEditor::start()
         DbError offline;
         offline.message = u"Not connected"_s;
         Loaded result{.view = fail(offline),
+                      .routine = fail(offline),
                       .ddl = fail(offline),
                       .dependencies = fail(offline),
-                      .indexMethods = {}};
+                      .indexMethods = {},
+                      .types = {},
+                      .languages = {}};
         if (c) {
-            result.view = c->catalog().view(path);
-            result.ddl = c->catalog().ddl(path);
-            result.dependencies = c->catalog().dependencies(path);
-            if (path.last().kind == kind::MaterializedView) {
-                if (Result<EditChoices> choices = c->catalog().editChoices(path); choices)
+            const bool routine
+                = path.last().kind == kind::Function || path.last().kind == kind::Procedure;
+            if (routine) {
+                result.routine = c->catalog().routine(path);
+                // By its OID from now on: what the catalog's DDL and dependencies take.
+                ObjectPath read = path;
+                if (result.routine && !result.routine->oid.isEmpty())
+                    read.parts.last().oid = result.routine->oid;
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
+            } else {
+                result.view = c->catalog().view(path);
+                result.ddl = c->catalog().ddl(path);
+                result.dependencies = c->catalog().dependencies(path);
+            }
+            if (routine || path.last().kind == kind::MaterializedView) {
+                if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
+                    result.types = choices->types;
+                    result.languages = choices->languages;
+                }
             }
         }
         QMetaObject::invokeMethod(
@@ -264,12 +411,23 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
     if (token != m_token)
         return;
     setLoading(false);
-    if (!result.view) {
-        setError(result.view.error().toString());
-        return;
+    if (isRoutine()) {
+        if (!result.routine) {
+            setError(result.routine.error().toString());
+            return;
+        }
+        m_routineBefore = *result.routine;
+        m_routineAfter = *result.routine;
+        m_types = result.types;
+        m_languages = result.languages;
+    } else {
+        if (!result.view) {
+            setError(result.view.error().toString());
+            return;
+        }
+        m_before = *result.view;
+        m_after = *result.view;
     }
-    m_before = *result.view;
-    m_after = *result.view;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -281,6 +439,32 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
     resetIndexes();
     emit definitionChanged();
     editsUpdated();
+}
+
+void ObjectEditor::loadChoices()
+{
+    Session *s = session();
+    ConnectionWorker *worker = s ? s->workerFor(m_path.find(kind::Database)) : nullptr;
+    if (!worker)
+        return;
+    const ObjectPath path = m_path;
+    QPointer<ObjectEditor> self(this);
+    worker->runTask([self, worker, path](IConnection *c) {
+        Result<EditChoices> choices = c ? c->catalog().editChoices(path)
+                                        : fail(DbError::Category::Other, u"Not connected"_s);
+        if (!choices)
+            return;
+        QMetaObject::invokeMethod(
+            worker,
+            [self, path, choices = *choices] {
+                if (!self || self->m_path != path)
+                    return;
+                self->m_types = choices.types;
+                self->m_languages = choices.languages;
+                emit self->definitionChanged();
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void ObjectEditor::resetIndexes()
@@ -433,11 +617,14 @@ void ObjectEditor::reload()
     m_handText.clear();
     if (isCreating()) {
         m_before.reset();
+        m_routineBefore.reset();
         start();
         return;
     }
     if (m_before)
         m_after = *m_before;
+    if (m_routineBefore)
+        m_routineAfter = *m_routineBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -455,22 +642,42 @@ QVariantMap ObjectEditor::features() const
             {u"securityInvoker"_s, f.securityInvoker},
             {u"algorithm"_s, f.algorithm},
             {u"definer"_s, f.definer},
-            {u"replaceView"_s, f.replaceView}};
+            {u"replaceView"_s, f.replaceView},
+            {u"materializedViews"_s, f.materializedViews},
+            {u"routines"_s, f.routines},
+            {u"routineOptions"_s, f.routineOptions},
+            {u"routineCharacteristics"_s, f.routineCharacteristics},
+            {u"replaceRoutine"_s, f.replaceRoutine},
+            {u"routineRename"_s, f.routineRename},
+            {u"routineOverloads"_s, f.routineOverloads}};
 }
 
 QVariantMap ObjectEditor::original() const
 {
+    if (m_routineBefore)
+        return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
 }
 
 QVariantMap ObjectEditor::values() const
 {
+    if (m_routineBefore)
+        return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
 }
 
 QStringList ObjectEditor::changed() const
 {
     QStringList out;
+    if (m_routineBefore) {
+        const QVariantMap was = routineMap(*m_routineBefore);
+        const QVariantMap now = routineMap(m_routineAfter);
+        for (auto it = now.cbegin(); it != now.cend(); ++it) {
+            if (it.value() != was.value(it.key()))
+                out << it.key();
+        }
+        return out;
+    }
     if (!m_before)
         return out;
     const QVariantMap was = viewMap(*m_before);
@@ -488,7 +695,8 @@ QStringList ObjectEditor::changed() const
 
 void ObjectEditor::setRecreate(bool recreate)
 {
-    if (recreate == m_recreate || isCreating() || m_handEdited || !lockReason().isEmpty())
+    if (recreate == m_recreate || isCreating() || isRoutine() || m_handEdited
+        || !lockReason().isEmpty())
         return;
     m_recreate = recreate;
     editsUpdated();
@@ -506,7 +714,7 @@ QVariantList ObjectEditor::columns() const
 
 QString ObjectEditor::lockReason() const
 {
-    if (!m_before)
+    if (!isLoaded())
         return tr("The definition is not loaded.");
     const Session *s = session();
     if (!s || s->state() != Session::State::Connected)
@@ -514,21 +722,88 @@ QString ObjectEditor::lockReason() const
     if (s->info().options.readOnly)
         return tr("The session is read-only.");
     const IDialect *dia = dialect();
+    if (m_routineBefore) {
+        if (!dia || !dia->objectEditFeatures().routines)
+            return tr("Editing functions and procedures is not available for this engine.");
+        if (isSystemSchema(driverId(), m_routineBefore->schema))
+            return tr("System functions and procedures can't be changed.");
+        return {};
+    }
     if (!dia || !dia->objectEditFeatures().views)
         return tr("Editing views is not available for this engine.");
-    if (m_before->kind == kind::MaterializedView && !dia->objectEditFeatures().materializedViews)
+    const std::optional<ViewDef> &view = m_before;
+    if (!view)
+        return tr("The definition is not loaded.");
+    if (view->kind == kind::MaterializedView && !dia->objectEditFeatures().materializedViews)
         return tr("Editing materialized views is not available for this engine.");
-    if (isSystemSchema(driverId(), m_before->schema))
+    if (isSystemSchema(driverId(), view->schema))
         return tr("System views can't be changed.");
     return {};
 }
 
 bool ObjectEditor::set(const QString &field, const QVariant &value)
 {
-    if (!m_before || m_applying || m_handEdited || !lockReason().isEmpty())
+    if (!isLoaded() || m_applying || m_handEdited || !lockReason().isEmpty())
         return false;
     const IDialect *dia = dialect();
     const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+    if (m_routineBefore) {
+        RoutineDef &r = m_routineAfter;
+        const bool function = r.kind == kind::Function;
+        const bool options = f.routineOptions;
+        const bool characteristics = f.routineCharacteristics;
+        if (field == u"name")
+            r.name = value.toString().trimmed();
+        else if (field == u"arguments")
+            r.arguments = argumentsOf(value, true);
+        else if (field == u"returnType" && function)
+            r.returnType = value.toString().trimmed();
+        else if (field == u"returnsTable" && function && options)
+            r.returnsTable = argumentsOf(value, false);
+        else if (field == u"language" && options)
+            r.language = value.toString().trimmed();
+        else if (field == u"body")
+            r.body = value.toString();
+        else if (field == u"standardBody" && options)
+            r.standardBody = value.toBool();
+        else if (field == u"comment")
+            r.comment = value.toString();
+        else if (field == u"volatility" && options && function)
+            r.volatility = value.toString().toUpper();
+        else if (field == u"strict" && options && function)
+            r.strict = value.toBool();
+        else if (field == u"securityDefiner" && options)
+            r.securityDefiner = value.toBool();
+        else if (field == u"leakproof" && options && function)
+            r.leakproof = value.toBool();
+        else if (field == u"parallel" && options && function)
+            r.parallel = value.toString().toUpper();
+        else if (field == u"cost" && options && function)
+            r.cost = value.toDouble();
+        else if (field == u"rows" && options && function)
+            r.rows = value.toDouble();
+        else if (field == u"config" && options) {
+            QStringList lines;
+            for (const QVariant &line : listOf(value)) {
+                if (!line.toString().trimmed().isEmpty())
+                    lines << line.toString().trimmed();
+            }
+            r.config = lines;
+        } else if (field == u"deterministic" && characteristics)
+            r.deterministic = value.toBool();
+        else if (field == u"dataAccess" && characteristics)
+            r.dataAccess = value.toString().toUpper();
+        else if (field == u"definer" && characteristics)
+            r.definer = value.toString().trimmed();
+        else if (field == u"sqlSecurity" && characteristics)
+            r.sqlSecurity = value.toString().toUpper();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
+    if (!m_before)
+        return false;
     ViewDef &v = m_after;
     const bool matview = v.kind == kind::MaterializedView;
     if (matview
@@ -564,6 +839,18 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
         return false;
     editsUpdated();
     return true;
+}
+
+RoutineChange ObjectEditor::routineChange() const
+{
+    RoutineChange change;
+    if (m_routineBefore)
+        change.before = *m_routineBefore;
+    // A new routine's `before` has the schema only: the dialects read an empty name as create.
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_routineAfter;
+    return change;
 }
 
 ViewChange ObjectEditor::viewChange() const
@@ -644,7 +931,7 @@ QString ObjectEditor::ddl() const
 
 void ObjectEditor::setDdl(const QString &text)
 {
-    if (!m_before || m_applying || !lockReason().isEmpty())
+    if (!isLoaded() || m_applying || !lockReason().isEmpty())
         return;
     if (!m_handEdited && text == ddl())
         return;
@@ -670,6 +957,8 @@ void ObjectEditor::discard()
         return;
     if (m_before)
         m_after = *m_before;
+    if (m_routineBefore)
+        m_routineAfter = *m_routineBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -681,8 +970,12 @@ void ObjectEditor::editsUpdated()
 {
     const IDialect *dia = dialect();
     m_plan.reset();
-    if (m_before && dia && !changed().isEmpty())
-        m_plan = dia->viewChanges(viewChange());
+    if (dia && !changed().isEmpty()) {
+        if (m_routineBefore)
+            m_plan = dia->routineChanges(routineChange());
+        else if (m_before)
+            m_plan = dia->viewChanges(viewChange());
+    }
     emit editsChanged();
 }
 
@@ -690,7 +983,7 @@ void ObjectEditor::apply()
 {
     Session *s = session();
     const IDialect *dia = dialect();
-    if (m_applying || !s || !dia || !m_before || !lockReason().isEmpty())
+    if (m_applying || !s || !dia || !isLoaded() || !lockReason().isEmpty())
         return;
     DdlPlan plan;
     if (m_handEdited) {
@@ -704,14 +997,55 @@ void ObjectEditor::apply()
     // A rename or a create moves the tab to the new name; a hand-typed script keeps the path
     // (its names aren't read back).
     ObjectPath newPath = m_path;
-    if (!m_handEdited && !newPath.isRoot() && m_after.name != m_before->name) {
-        newPath.parts.last().name = m_after.name;
-        newPath.parts.last().oid.clear();
+    bool resolve = false; // a PostgreSQL routine to find again by its argument types
+    if (!m_handEdited && !newPath.isRoot()) {
+        if (m_routineBefore) {
+            const RoutineChange change = routineChange();
+            const bool signature = change.after.arguments != change.before.arguments
+                || change.after.returnType != change.before.returnType
+                || change.after.returnsTable != change.before.returnsTable;
+            const bool overloads = dia->objectEditFeatures().routineOverloads;
+            newPath.parts.last().name = change.after.name;
+            // ALTER … RENAME TO keeps the OID; a drop and create, or a create, makes another.
+            if (change.creates() || signature || !overloads) {
+                newPath.parts.last().oid = overloads ? inputSignature(change.after) : QString();
+                resolve = overloads;
+            }
+        } else if (const std::optional<ViewDef> &view = m_before;
+                   view && m_after.name != view->name) {
+            newPath.parts.last().name = m_after.name;
+            newPath.parts.last().oid.clear();
+        }
     }
-    const bool started = runDdlPlan(s, m_path.find(kind::Database), plan, this,
-                                    [this, newPath](const QString &error, const QString &failed) {
-                                        applyFinished(error, failed, newPath);
-                                    });
+    const QString database = m_path.find(kind::Database);
+    QPointer<ObjectEditor> self(this);
+    const auto finished = [self, database, newPath, resolve](const QString &error,
+                                                             const QString &failed) {
+        if (!self)
+            return;
+        Session *current = self->session();
+        ConnectionWorker *worker
+            = resolve && error.isEmpty() && current ? current->workerFor(database) : nullptr;
+        if (!worker) {
+            self->applyFinished(error, failed, newPath);
+            return;
+        }
+        worker->runTask([self, worker, newPath](IConnection *c) {
+            ObjectPath resolved = newPath;
+            if (c) {
+                if (Result<RoutineDef> r = c->catalog().routine(newPath); r && !r->oid.isEmpty())
+                    resolved.parts.last().oid = r->oid;
+            }
+            QMetaObject::invokeMethod(
+                worker,
+                [self, resolved] {
+                    if (self)
+                        self->applyFinished({}, {}, resolved);
+                },
+                Qt::QueuedConnection);
+        });
+    };
+    const bool started = runDdlPlan(s, database, plan, this, finished);
     if (!started)
         return;
     m_applying = true;
@@ -739,10 +1073,16 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
         emit targetChanged();
     }
     // What was applied stands until the reload brings the server's own definition.
-    if (!m_handEdited || !m_before)
+    if (m_routineBefore) {
+        if (!m_handEdited)
+            m_routineBefore = m_routineAfter;
+        else
+            m_routineAfter = *m_routineBefore;
+    } else if (!m_handEdited || !m_before) {
         m_before = m_after;
-    else
+    } else {
         m_after = *m_before;
+    }
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();

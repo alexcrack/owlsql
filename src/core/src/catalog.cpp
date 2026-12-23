@@ -247,6 +247,14 @@ Result<ViewDef> ICatalog::view(const ObjectPath &path)
                 QStringLiteral("Editing views is not available for this engine."));
 }
 
+Result<RoutineDef> ICatalog::routine(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Editing functions and procedures is not available for this "
+                               "engine."));
+}
+
 Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)
 {
     (void)path;

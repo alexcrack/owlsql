@@ -231,6 +231,59 @@ struct ViewDef
     bool operator==(const ViewDef &) const = default;
 };
 
+// One argument of a function or procedure (decision 257). `mode`: "IN", "OUT", "INOUT",
+// "VARIADIC" (PostgreSQL); MySQL functions take IN only, procedures IN / OUT / INOUT.
+struct RoutineArgument
+{
+    QString mode = QStringLiteral("IN");
+    QString name; // may be empty (PostgreSQL)
+    QString type; // as the engine writes it: "integer", "varchar(20)"
+    QString defaultValue; // an expression, PostgreSQL only; "" for none
+
+    bool operator==(const RoutineArgument &) const = default;
+};
+
+// A function or procedure for its object editor (decision 257).
+struct RoutineDef
+{
+    QString schema; // PostgreSQL schema / MySQL database
+    QString name;
+    QString kind = QString(kind::Function); // kind::Function, kind::Procedure
+    QList<RoutineArgument> arguments;
+    // Functions: the return type as written ("integer", "SETOF text", "trigger"); empty with
+    // `returnsTable` (RETURNS TABLE (…), PostgreSQL) and for procedures.
+    QString returnType;
+    QList<RoutineArgument> returnsTable; // names and types
+    QString language; // "plpgsql", "sql", "c"…; MySQL: "SQL"
+    // PostgreSQL: what goes between the dollar quotes (or the C object, as AS takes it), or a
+    // SQL-standard body ("BEGIN ATOMIC … END" or "RETURN …") with `standardBody`. MySQL: the
+    // routine's body statement as the server keeps it.
+    QString body;
+    bool standardBody = false;
+    QString comment;
+    // PostgreSQL: "VOLATILE" / "STABLE" / "IMMUTABLE", "UNSAFE" / "RESTRICTED" / "SAFE",
+    // COST and ROWS (0: the default), SET lines as "name=value" (as pg_proc.proconfig has them).
+    QString volatility = QStringLiteral("VOLATILE");
+    bool strict = false;
+    bool securityDefiner = false;
+    bool leakproof = false;
+    QString parallel = QStringLiteral("UNSAFE");
+    double cost = 0;
+    double rows = 0;
+    QStringList config;
+    // MySQL: DETERMINISTIC, "CONTAINS SQL" / "NO SQL" / "READS SQL DATA" / "MODIFIES SQL DATA",
+    // DEFINER ("user@host" as the server reports it) and SQL SECURITY ("DEFINER" / "INVOKER").
+    bool deterministic = false;
+    QString dataAccess;
+    QString definer;
+    QString sqlSecurity;
+    // PostgreSQL: the pg_proc OID it was read by (overloads share a name); "" otherwise and for
+    // a new one. Not part of the definition: the dialects don't read it.
+    QString oid;
+
+    bool operator==(const RoutineDef &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -240,6 +293,8 @@ struct EditChoices
     QStringList types;
     // Index access methods (btree, gin…; BTREE, FULLTEXT…); empty: the engine has one kind.
     QStringList indexMethods;
+    // Languages a function can be written in (PostgreSQL: pg_language; MySQL: "SQL").
+    QStringList languages;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -347,6 +402,8 @@ public:
     // What the object at `path` uses and what uses it (decision 256), ordered: what it uses
     // first, then by schema and name. Unsupported by default.
     virtual Result<QList<DependencyDef>> dependencies(const ObjectPath &path);
+    // A function or procedure for its object editor (decision 257). Unsupported by default.
+    virtual Result<RoutineDef> routine(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

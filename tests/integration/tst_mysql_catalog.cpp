@@ -524,6 +524,96 @@ private slots:
     }
 
     // What a view uses and what uses it, from VIEW_TABLE_USAGE (MySQL 8.0.13+; decision 256).
+    // Functions and procedures (decision 257): read, recreated from what was read, changed in
+    // place (ALTER) and by drop and create, dropped.
+    void routines()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        const auto path
+            = [&](QLatin1StringView group, QLatin1StringView kind, const QString &name) {
+                  return groupPath(group).child(ref(kind, name));
+              };
+        exec(
+            u"CREATE PROCEDURE owl_cat.split_name(IN full_name VARCHAR(40), OUT first VARCHAR(20), "
+            "INOUT n INT) COMMENT 'Splits' READS SQL DATA SQL SECURITY INVOKER "
+            "BEGIN SET first = SUBSTRING_INDEX(full_name, ' ', 1); SET n = n + 1; END"_s);
+        Result<RoutineDef> addOne
+            = cat().routine(path(group::Functions, kind::Function, u"add_one"_s));
+        QVERIFY2(addOne, qPrintable(addOne ? QString() : addOne.error().toString()));
+        // "int", or "int(11)" where display widths are still reported (MySQL 5.7, MariaDB).
+        QVERIFY2(addOne->returnType.toLower().startsWith(u"int"_s), qPrintable(addOne->returnType));
+        QVERIFY(addOne->deterministic);
+        QCOMPARE(addOne->arguments.size(), 1);
+        QCOMPARE(addOne->arguments.first().name, u"x"_s);
+        QCOMPARE(addOne->arguments.first().mode, u"IN"_s);
+        QCOMPARE(addOne->body, u"RETURN x + 1"_s);
+        QVERIFY(!addOne->definer.isEmpty());
+        Result<RoutineDef> split
+            = cat().routine(path(group::Procedures, kind::Procedure, u"split_name"_s));
+        QVERIFY2(split, qPrintable(split ? QString() : split.error().toString()));
+        QCOMPARE(split->arguments.size(), 3);
+        QCOMPARE(split->arguments.at(1).mode, u"OUT"_s);
+        QCOMPARE(split->arguments.at(2).mode, u"INOUT"_s);
+        QCOMPARE(split->arguments.at(0).type.toLower(), u"varchar(40)"_s);
+        QCOMPARE(split->comment, u"Splits"_s);
+        QCOMPARE(split->dataAccess, u"READS SQL DATA"_s);
+        QCOMPARE(split->sqlSecurity, u"INVOKER"_s);
+        QVERIFY(split->returnType.isEmpty());
+
+        // Planned against itself: nothing. Recreated under another name: read back the same.
+        for (const RoutineDef *r : {&*addOne, &*split}) {
+            const Result<DdlPlan> same = dialect.routineChanges({.before = *r, .after = *r});
+            QVERIFY(same);
+            QVERIFY(same->steps.isEmpty());
+            RoutineDef copy = *r;
+            copy.name += u"_copy"_s;
+            RoutineChange create;
+            create.before.schema = r->schema;
+            create.after = copy;
+            runPlan(dialect.routineChanges(create));
+            const bool function = r->kind == kind::Function;
+            Result<RoutineDef> back
+                = cat().routine(path(function ? group::Functions : group::Procedures,
+                                     function ? kind::Function : kind::Procedure, copy.name));
+            QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+            QCOMPARE(*back, copy);
+            runPlan(dialect.dropRoutine(copy, false));
+        }
+
+        // The comment and SQL security: ALTER, nothing dropped.
+        RoutineChange change{.before = *split, .after = *split};
+        change.after.comment = u"Splits names"_s;
+        change.after.sqlSecurity = u"DEFINER"_s;
+        Result<DdlPlan> plan = dialect.routineChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 1);
+        QVERIFY(plan->steps.first().sql.startsWith(u"ALTER PROCEDURE"_s));
+        runPlan(plan);
+        split = cat().routine(path(group::Procedures, kind::Procedure, u"split_name"_s));
+        QVERIFY(split);
+        QCOMPARE(split->comment, u"Splits names"_s);
+        QCOMPARE(split->sqlSecurity, u"DEFINER"_s);
+        // A new body and name: dropped and created.
+        change = RoutineChange{.before = *addOne, .after = *addOne};
+        change.after.name = u"add_two"_s;
+        change.after.body = u"RETURN x + 2"_s;
+        plan = dialect.routineChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.first().destructive);
+        runPlan(plan);
+        QVERIFY(!cat().routine(path(group::Functions, kind::Function, u"add_one"_s)));
+        Result<RoutineDef> two
+            = cat().routine(path(group::Functions, kind::Function, u"add_two"_s));
+        QVERIFY2(two, qPrintable(two ? QString() : two.error().toString()));
+        QCOMPARE(two->body, u"RETURN x + 2"_s);
+        QVERIFY(two->deterministic);
+        QCOMPARE(dialect.routineCall(*two), u"SELECT `owl_cat`.`add_two`(:x)"_s);
+        QCOMPARE(dialect.routineCall(*split),
+                 u"CALL `owl_cat`.`split_name`(:full_name, NULL, :n)"_s);
+        runPlan(dialect.dropRoutine(*split, false));
+        QVERIFY(!cat().routine(path(group::Procedures, kind::Procedure, u"split_name"_s)));
+    }
+
     void dependencies()
     {
         Result<QList<DependencyDef>> deps = cat().dependencies(viewPath(u"big_orders"_s));

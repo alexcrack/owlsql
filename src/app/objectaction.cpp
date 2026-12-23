@@ -48,6 +48,11 @@ QString ObjectAction::name() const
     return m_path.isRoot() ? QString() : m_path.last().name;
 }
 
+bool ObjectAction::isRoutine() const
+{
+    return kind() == kind::Function || kind() == kind::Procedure;
+}
+
 bool ObjectAction::canCascade() const
 {
     const IDialect *dia = dialect();
@@ -100,6 +105,17 @@ QString ObjectAction::lockReason() const
                                                                : m_path.find(kind::Schema);
     if (isSystemSchema(s->info().driverId, schema))
         return tr("System objects can't be changed.");
+    if (isRoutine() && m_action != u"refresh") {
+        const IDialect *dia = dialect();
+        if (!dia || !dia->objectEditFeatures().routines)
+            return tr("Changing functions and procedures is not available for this engine.");
+        if (m_loading)
+            return kind() == kind::Function ? tr("Reading the function…")
+                                            : tr("Reading the procedure…");
+        if (!m_loadError.isEmpty())
+            return m_loadError;
+        return {};
+    }
     if (m_action == u"rename" || m_action == u"refresh") {
         const IDialect *dia = dialect();
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
@@ -129,13 +145,16 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_concurrently = false;
     m_newName = action == u"rename" ? name() : QString();
     m_view.reset();
+    m_routine.reset();
     m_loadError.clear();
     m_error.clear();
     m_failedStatement.clear();
     m_loading = false;
     ++m_token;
     emit targetChanged();
-    if ((action == u"rename" || action == u"refresh") && lockReason().isEmpty()) {
+    const bool read
+        = action == u"rename" || action == u"refresh" || (isRoutine() && action == u"drop");
+    if (read && lockReason().isEmpty()) {
         Session *s = session();
         ConnectionWorker *worker = s->workerFor(m_path.find(kind::Database));
         if (!worker) {
@@ -145,14 +164,21 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
             const quint64 token = m_token;
             const ObjectPath target = m_path;
             QPointer<ObjectAction> self(this);
-            worker->runTask([self, worker, token, target](IConnection *c) {
-                Result<ViewDef> view = c ? c->catalog().view(target)
-                                         : fail(DbError::Category::Other, u"Not connected"_s);
+            const bool routine = isRoutine();
+            worker->runTask([self, worker, token, target, routine](IConnection *c) {
+                DbError offline;
+                offline.message = u"Not connected"_s;
+                Result<ViewDef> view = fail(offline);
+                Result<RoutineDef> def = fail(offline);
+                if (c && routine)
+                    def = c->catalog().routine(target);
+                else if (c)
+                    view = c->catalog().view(target);
                 QMetaObject::invokeMethod(
                     worker,
-                    [self, token, view = std::move(view)] {
+                    [self, token, view = std::move(view), def = std::move(def)] {
                         if (self)
-                            self->loaded(token, view);
+                            self->loaded(token, view, def);
                     },
                     Qt::QueuedConnection);
             });
@@ -162,15 +188,22 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     replan();
 }
 
-void ObjectAction::loaded(quint64 token, const Result<ViewDef> &view)
+void ObjectAction::loaded(quint64 token, const Result<ViewDef> &view,
+                          const Result<RoutineDef> &routine)
 {
     if (token != m_token)
         return;
     m_loading = false;
-    if (view)
+    if (isRoutine()) {
+        if (routine)
+            m_routine = *routine;
+        else
+            m_loadError = routine.error().toString();
+    } else if (view) {
         m_view = *view;
-    else
+    } else {
         m_loadError = view.error().toString();
+    }
     emit stateChanged();
     replan();
 }
@@ -179,7 +212,18 @@ void ObjectAction::replan()
 {
     m_plan.reset();
     const IDialect *dia = dialect();
-    if (dia && lockReason().isEmpty()) {
+    if (dia && lockReason().isEmpty() && isRoutine()) {
+        if (m_action == u"drop" && m_routine) {
+            m_plan = dia->dropRoutine(*m_routine, m_cascade);
+        } else if (m_action == u"rename" && m_routine && !m_newName.isEmpty()
+                   && m_newName != m_routine->name) {
+            RoutineChange change;
+            change.before = *m_routine;
+            change.after = *m_routine;
+            change.after.name = m_newName;
+            m_plan = dia->routineChanges(change);
+        }
+    } else if (dia && lockReason().isEmpty()) {
         if (m_action == u"drop") {
             m_plan = dia->dropObject(m_path, m_cascade);
         } else if (m_action == u"refresh" && m_view) {
@@ -236,7 +280,10 @@ void ObjectAction::run()
     ObjectPath newPath = m_path;
     if (m_action == u"rename") {
         newPath.parts.last().name = m_newName;
-        newPath.parts.last().oid.clear();
+        // ALTER … RENAME TO keeps a PostgreSQL function's OID, which names its overload.
+        const IDialect *dia = dialect();
+        if (!isRoutine() || !dia || !dia->objectEditFeatures().routineRename)
+            newPath.parts.last().oid.clear();
     }
     const bool started = runDdlPlan(s, m_path.find(kind::Database), **m_plan, this,
                                     [this, newPath](const QString &error, const QString &failed) {

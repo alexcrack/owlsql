@@ -482,7 +482,17 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
                                         "ORDER BY amname"));
     if (!methods)
         return fail(methods.error());
+    // What a function can be written in: C and internal name objects this editor doesn't write.
+    auto languages = query(m_conn,
+                           QStringLiteral("SELECT lanname FROM pg_catalog.pg_language "
+                                          "WHERE lanname NOT IN ('c', 'internal') "
+                                          "ORDER BY lanname <> 'plpgsql', lanname <> 'sql', "
+                                          "lanname COLLATE \"C\""));
+    if (!languages)
+        return fail(languages.error());
     EditChoices out;
+    for (const Row &r : *languages)
+        out.languages << text(r.at(0));
     for (const Row &r : *types)
         out.types << text(r.at(0));
     out.types.removeDuplicates();
@@ -682,21 +692,171 @@ Result<ViewDef> PgCatalog::view(const ObjectPath &path)
     return v;
 }
 
+// A function or procedure (decision 257) by the OID its path carries, or by its input argument
+// types when that "OID" is "(integer, text)" (what the object editor knows after creating one),
+// or by name when the path has none and the name has one overload: its arguments with their
+// defaults, its return type (a table when it has TABLE arguments), language, options and body.
+Result<RoutineDef> PgCatalog::routine(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot()
+        || (path.last().kind != kind::Function && path.last().kind != kind::Procedure))
+        return fail(badPath(path));
+    QString oid = path.last().oid;
+    if (oid.startsWith(u'(')) {
+        auto found = query(m_conn,
+                           QStringLiteral("SELECT to_regprocedure(quote_ident($1) || '.' || "
+                                          "quote_ident($2) || $3)::oid"),
+                           {Value::text(path.find(kind::Schema)), Value::text(path.last().name),
+                            Value::text(oid)});
+        if (!found)
+            return fail(found.error());
+        if (found->isEmpty() || found->first().at(0).isNull())
+            return fail(badPath(path));
+        oid = text(found->first().at(0));
+    } else if (oid.isEmpty()) {
+        auto found = query(m_conn,
+                           QStringLiteral("SELECT p.oid FROM pg_catalog.pg_proc p "
+                                          "JOIN pg_catalog.pg_namespace n "
+                                          "ON n.oid = p.pronamespace "
+                                          "WHERE n.nspname = $1 AND p.proname = $2"),
+                           {Value::text(path.find(kind::Schema)), Value::text(path.last().name)});
+        if (!found)
+            return fail(found.error());
+        if (found->size() != 1)
+            return fail(badPath(path));
+        oid = text(found->first().at(0));
+    }
+    // prosqlbody (a SQL-standard body) is PostgreSQL 14+: asked for without naming it.
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT p.proname, n.nspname, p.prokind, l.lanname, "
+                                     "p.prosrc, p.provolatile, p.proisstrict, p.prosecdef, "
+                                     "p.proleakproof, p.proparallel, p.procost, p.prorows, "
+                                     "array_to_string(p.proconfig, chr(1)), "
+                                     "obj_description(p.oid, 'pg_proc'), p.proretset, "
+                                     "pg_catalog.format_type(p.prorettype, NULL), "
+                                     "(to_jsonb(p) ->> 'prosqlbody') IS NOT NULL "
+                                     "FROM pg_catalog.pg_proc p "
+                                     "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                                     "JOIN pg_catalog.pg_language l ON l.oid = p.prolang "
+                                     "WHERE p.oid = $1::oid"),
+                      {Value::text(oid)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    const QString prokind = text(r.at(2));
+    if (prokind == u"a" || prokind == u"w")
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Aggregate and window functions can't be edited here."));
+    RoutineDef out;
+    out.oid = oid;
+    out.name = text(r.at(0));
+    out.schema = text(r.at(1));
+    out.kind = prokind == u"p" ? QString(kind::Procedure) : QString(kind::Function);
+    out.language = text(r.at(3));
+    out.body = text(r.at(4));
+    const QString volatility = text(r.at(5));
+    out.volatility = volatility == u"i" ? QStringLiteral("IMMUTABLE")
+        : volatility == u"s"            ? QStringLiteral("STABLE")
+                                        : QStringLiteral("VOLATILE");
+    out.strict = boolean(r.at(6));
+    out.securityDefiner = boolean(r.at(7));
+    out.leakproof = boolean(r.at(8));
+    const QString parallel = text(r.at(9));
+    out.parallel = parallel == u"s" ? QStringLiteral("SAFE")
+        : parallel == u"r"          ? QStringLiteral("RESTRICTED")
+                                    : QStringLiteral("UNSAFE");
+    out.cost = text(r.at(10)).toDouble();
+    const bool set = boolean(r.at(14));
+    out.rows = set ? text(r.at(11)).toDouble() : 0;
+    out.config = text(r.at(12)).split(QChar(1), Qt::SkipEmptyParts);
+    out.comment = text(r.at(13));
+    const QString returnType = text(r.at(15));
+    if (boolean(r.at(16))) {
+        auto body = query(m_conn, QStringLiteral("SELECT pg_get_function_sqlbody($1::oid)"),
+                          {Value::text(oid)});
+        if (!body)
+            return fail(body.error());
+        if (!body->isEmpty())
+            out.body = text(body->first().at(0)).trimmed();
+        out.standardBody = true;
+    }
+    // Every argument in order (proallargtypes when some are OUT, else proargtypes, all IN).
+    auto arguments = query(
+        m_conn,
+        QStringLiteral("SELECT coalesce(p.proargmodes[a.ord]::text, 'i'), "
+                       "coalesce(p.proargnames[a.ord], ''), "
+                       "pg_catalog.format_type(a.typ, NULL), "
+                       "coalesce(pg_catalog.pg_get_function_arg_default(p.oid, a.ord::int), '') "
+                       "FROM pg_catalog.pg_proc p, "
+                       "unnest(coalesce(p.proallargtypes, p.proargtypes::oid[])) "
+                       "WITH ORDINALITY a(typ, ord) "
+                       "WHERE p.oid = $1::oid ORDER BY a.ord"),
+        {Value::text(oid)});
+    if (!arguments)
+        return fail(arguments.error());
+    for (const Row &a : *arguments) {
+        RoutineArgument argument;
+        const QString mode = text(a.at(0));
+        argument.name = text(a.at(1));
+        argument.type = text(a.at(2));
+        argument.defaultValue = text(a.at(3));
+        if (mode == u"t") {
+            argument.mode.clear();
+            out.returnsTable << argument;
+            continue;
+        }
+        argument.mode = mode == u"o" ? QStringLiteral("OUT")
+            : mode == u"b"           ? QStringLiteral("INOUT")
+            : mode == u"v"           ? QStringLiteral("VARIADIC")
+                                     : QStringLiteral("IN");
+        out.arguments << argument;
+    }
+    if (out.kind == kind::Function && out.returnsTable.isEmpty())
+        out.returnType = set ? QStringLiteral("SETOF ") + returnType : returnType;
+    return out;
+}
+
 Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)
         return fail(ok.error());
-    Result<QString> oid = relationOid(path);
-    if (!oid)
-        return fail(oid.error());
-    // A view's rewrite rule depends on what its query reads: what it uses are the relations its
-    // rule depends on, what uses it the views whose rules depend on it.
-    auto rows = query(
-        m_conn,
-        QStringLiteral(
-            "SELECT u.used_by, c.relname, c.oid, c.relkind, n.nspname, n.oid, "
-            "d.datname, d.oid "
-            "FROM (SELECT false AS used_by, dep.refobjid AS rel "
+    const bool routine = !path.isRoot()
+        && (path.last().kind == kind::Function || path.last().kind == kind::Procedure);
+    QString objectOid;
+    QString related;
+    if (routine) {
+        // A function: the views calling it (their rewrite rules depend on it) and the tables
+        // whose triggers run it use it; it uses the relations a SQL-standard body reads.
+        objectOid = path.last().oid;
+        if (objectOid.isEmpty() || objectOid.startsWith(u'(')) {
+            Result<RoutineDef> r = this->routine(path);
+            if (!r)
+                return fail(r.error());
+            objectOid = r->oid;
+        }
+        related = QStringLiteral(
+            "SELECT false AS used_by, dep.refobjid AS rel FROM pg_catalog.pg_depend dep "
+            "WHERE dep.classid = 'pg_catalog.pg_proc'::regclass AND dep.objid = $1::oid "
+            "AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
+            "UNION SELECT true, r.ev_class FROM pg_catalog.pg_depend dep "
+            "JOIN pg_catalog.pg_rewrite r ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
+            "AND r.oid = dep.objid "
+            "WHERE dep.refclassid = 'pg_catalog.pg_proc'::regclass AND dep.refobjid = $1::oid "
+            "UNION SELECT true, t.tgrelid FROM pg_catalog.pg_trigger t "
+            "WHERE t.tgfoid = $1::oid AND NOT t.tgisinternal");
+    } else {
+        Result<QString> oid = relationOid(path);
+        if (!oid)
+            return fail(oid.error());
+        objectOid = *oid;
+        // A view's rewrite rule depends on what its query reads: what it uses are the relations
+        // its rule depends on, what uses it the views whose rules depend on it.
+        related = QStringLiteral(
+            "SELECT false AS used_by, dep.refobjid AS rel "
             "FROM pg_catalog.pg_rewrite r "
             "JOIN pg_catalog.pg_depend dep ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
             "AND dep.objid = r.oid AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
@@ -705,13 +865,20 @@ Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
             "FROM pg_catalog.pg_depend dep "
             "JOIN pg_catalog.pg_rewrite r ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
             "AND r.oid = dep.objid "
-            "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.refobjid = $1::oid) u "
-            "JOIN pg_catalog.pg_class c ON c.oid = u.rel "
-            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-            "JOIN pg_catalog.pg_database d ON d.datname = current_database() "
-            "WHERE c.oid <> $1::oid AND c.relkind IN ('r', 'p', 'v', 'm') "
-            "ORDER BY u.used_by, n.nspname COLLATE \"C\", c.relname COLLATE \"C\""),
-        {Value::text(*oid)});
+            "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.refobjid = $1::oid");
+    }
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT u.used_by, c.relname, c.oid, c.relkind, n.nspname, "
+                                     "n.oid, d.datname, d.oid FROM (%1) u "
+                                     "JOIN pg_catalog.pg_class c ON c.oid = u.rel "
+                                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                     "JOIN pg_catalog.pg_database d "
+                                     "ON d.datname = current_database() "
+                                     "WHERE c.oid <> $1::oid AND c.relkind IN ('r', 'p', 'v', 'm') "
+                                     "ORDER BY u.used_by, n.nspname COLLATE \"C\", "
+                                     "c.relname COLLATE \"C\"")
+                          .arg(related),
+                      {Value::text(objectOid)});
     if (!rows)
         return fail(rows.error());
     QList<DependencyDef> out;

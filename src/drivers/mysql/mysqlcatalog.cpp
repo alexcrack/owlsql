@@ -486,11 +486,40 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
         u"geometrycollection"_s,
     };
     return EditChoices{.types = types,
-                       .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s}};
+                       .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s},
+                       .languages = {u"SQL"_s}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
 {
+    if (!path.isRoot() && path.last().kind == kind::Function) {
+        // The views calling a stored function (VIEW_ROUTINE_USAGE, MySQL 8.0.13+); what a
+        // routine's body uses isn't recorded.
+        auto rows = query(m_conn,
+                          u"SELECT TABLE_SCHEMA, TABLE_NAME FROM "
+                          "information_schema.VIEW_ROUTINE_USAGE "
+                          "WHERE SPECIFIC_SCHEMA = ? AND SPECIFIC_NAME = ? ORDER BY 1, 2"_s,
+                          {Value::text(path.find(kind::Database)), Value::text(path.last().name)});
+        if (!rows) {
+            if (rows.error().message.contains(u"VIEW_ROUTINE_USAGE"_s, Qt::CaseInsensitive))
+                return fail(DbError::Category::Unsupported,
+                            u"This server doesn't report which views call a function (MySQL "
+                            "8.0.13 and later do)."_s);
+            return fail(rows.error());
+        }
+        QList<DependencyDef> out;
+        for (const Row &r : *rows) {
+            const ObjectPath found
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = text(r.at(0)), .oid = {}})
+                      .child({.kind = kind::Group, .name = group::Views, .oid = {}})
+                      .child({.kind = kind::View, .name = text(r.at(1)), .oid = {}});
+            out.append({.usedBy = true, .object = {.path = found, .icon = iconFor(kind::View)}});
+        }
+        return out;
+    }
+    if (!path.isRoot() && path.last().kind == kind::Procedure)
+        return QList<DependencyDef>{}; // nothing records what calls or is called by one
     const std::optional<Target> target = targetOf(path);
     if (!target || (target->kind != kind::View && target->kind != kind::Table))
         return fail(badPath(path));
@@ -563,6 +592,64 @@ Result<ViewDef> MySqlCatalog::view(const ObjectPath &path)
         return fail(columns.error());
     v.columns = columns->columns;
     return v;
+}
+
+// A function or procedure (decision 257) from information_schema.ROUTINES and PARAMETERS.
+Result<RoutineDef> MySqlCatalog::routine(const ObjectPath &path)
+{
+    if (path.isRoot()
+        || (path.last().kind != kind::Function && path.last().kind != kind::Procedure))
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    const bool function = path.last().kind == kind::Function;
+    const QList<Value> params{Value::text(database), Value::text(path.last().name),
+                              Value::text(function ? u"FUNCTION"_s : u"PROCEDURE"_s)};
+    auto rows = query(m_conn,
+                      u"SELECT ROUTINE_NAME, ROUTINE_DEFINITION, DTD_IDENTIFIER, "
+                      "IS_DETERMINISTIC, SQL_DATA_ACCESS, SECURITY_TYPE, DEFINER, "
+                      "ROUTINE_COMMENT FROM information_schema.ROUTINES "
+                      "WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?"_s,
+                      params);
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    if (r.at(1).isNull())
+        return fail(DbError::Category::Permission,
+                    u"The server doesn't show this routine's body to you: only its definer, "
+                    "or a user with SHOW_ROUTINE (MySQL) or SELECT on mysql.proc (MariaDB), "
+                    "can read it."_s);
+    RoutineDef out;
+    out.schema = database;
+    out.name = text(r.at(0));
+    out.kind = function ? QString(kind::Function) : QString(kind::Procedure);
+    out.language = u"SQL"_s;
+    out.body = text(r.at(1));
+    if (function)
+        out.returnType = text(r.at(2));
+    out.deterministic = text(r.at(3)).toUpper() == u"YES";
+    out.dataAccess = text(r.at(4)).toUpper();
+    out.sqlSecurity = text(r.at(5)).toUpper();
+    out.definer = text(r.at(6));
+    out.comment = text(r.at(7));
+    auto arguments = query(m_conn,
+                           u"SELECT PARAMETER_MODE, PARAMETER_NAME, DTD_IDENTIFIER "
+                           "FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ? "
+                           "AND SPECIFIC_NAME = ? AND ROUTINE_TYPE = ? AND ORDINAL_POSITION > 0 "
+                           "ORDER BY ORDINAL_POSITION"_s,
+                           params);
+    if (!arguments)
+        return fail(arguments.error());
+    for (const Row &a : *arguments) {
+        RoutineArgument argument;
+        if (!a.at(0).isNull())
+            argument.mode = text(a.at(0)).toUpper();
+        argument.name = text(a.at(1));
+        argument.type = text(a.at(2));
+        out.arguments << argument;
+    }
+    return out;
 }
 
 Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
