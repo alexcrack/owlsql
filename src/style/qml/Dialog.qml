@@ -15,6 +15,12 @@ T.Dialog {
                                  implicitHeaderHeight > 0 ? implicitHeaderHeight + spacing : 0) + (
                                  implicitFooterHeight > 0 ? implicitFooterHeight + spacing : 0))
 
+    // Centered in the window, wherever the dialog is declared (a tab, a pane); a dialog can still
+    // set its own parent, x or y.
+    parent: T.Overlay.overlay
+    x: parent ? Math.max(0, Math.round((parent.width - width) / 2)) : 0
+    y: parent ? Math.max(0, Math.round((parent.height - height) / 2)) : 0
+
     padding: Theme.space.xl
     topPadding: Theme.space.s
     font: Theme.font.ui
