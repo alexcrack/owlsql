@@ -540,7 +540,8 @@ private slots:
         Result<RoutineDef> addOne
             = cat().routine(path(group::Functions, kind::Function, u"add_one"_s));
         QVERIFY2(addOne, qPrintable(addOne ? QString() : addOne.error().toString()));
-        QCOMPARE(addOne->returnType.toLower(), u"int"_s);
+        // "int", or "int(11)" where display widths are still reported (MySQL 5.7, MariaDB).
+        QVERIFY2(addOne->returnType.toLower().startsWith(u"int"_s), qPrintable(addOne->returnType));
         QVERIFY(addOne->deterministic);
         QCOMPARE(addOne->arguments.size(), 1);
         QCOMPARE(addOne->arguments.first().name, u"x"_s);
