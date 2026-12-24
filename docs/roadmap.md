@@ -209,7 +209,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] c2. UI: the trigger and event forms; New Trigger… / New Event… / Edit… in the tree
       (decision 260) — #97.
   - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL):
-    - [ ] d1. Sequences: core, app and UI; Set Value…; MariaDB's Sequences group (decision 261).
+    - [x] d1. Sequences: core, app and UI; Set Value…; MariaDB's Sequences group (decision 261) —
+      #98.
     - [ ] d2. Types (enum, domain, composite, range): core, app and UI.
     - [ ] d3. Extensions: New Extension… from the available ones, version updates, members.
   - [ ] e. Users and roles:
