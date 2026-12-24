@@ -69,6 +69,7 @@ class TestMySqlCatalog : public QObject
     std::unique_ptr<IConnection> m_conn;
     bool m_checks = false; // CHECK constraints reported (MySQL 8.0.16+, MariaDB)
     bool m_expressionDefaults = false; // DEFAULT (expr) (MySQL 8.0.13+)
+    bool m_mariaDb = false;
 
     void exec(const QString &sql)
     {
@@ -186,6 +187,7 @@ private slots:
         const ServerInfo info = m_conn->serverInfo();
         m_checks = info.product == u"MariaDB"_s || info.versionNumber >= 80016;
         m_expressionDefaults = info.product != u"MariaDB"_s && info.versionNumber >= 80013;
+        m_mariaDb = info.product == u"MariaDB"_s;
         for (const QString &sql : fixture)
             exec(sql);
     }
@@ -209,9 +211,12 @@ private slots:
         QVERIFY(byName(*dbs, u"information_schema"_s)->isSystem);
         QVERIFY(byName(*dbs, m_server.params.database)->badges.value(u"current"_s).toBool());
         QCOMPARE(byName(*dbs, u"owl_cat"_s)->badges.value(u"charset"_s).toString(), u"utf8mb4"_s);
-        QCOMPARE(names(*cat().children(dbPath())),
-                 (QStringList{u"tables"_s, u"views"_s, u"functions"_s, u"procedures"_s,
-                              u"triggers"_s, u"events"_s}));
+        // Sequences: MariaDB's.
+        QStringList groups{u"tables"_s,     u"views"_s,    u"functions"_s,
+                           u"procedures"_s, u"triggers"_s, u"events"_s};
+        if (m_mariaDb)
+            groups.insert(2, u"sequences"_s);
+        QCOMPARE(names(*cat().children(dbPath())), groups);
 
         const Result<QList<ObjectNode>> tables = cat().children(groupPath(group::Tables));
         QCOMPARE(names(*tables), (QStringList{u"customer"_s, u"orders"_s}));
@@ -530,6 +535,75 @@ private slots:
     // as FOLLOWS the one before; planned against themselves no change; copied and read back
     // equal; renamed (dropped and created); their table as what they use. Events: read, created
     // once at a time, altered (renamed, recurring, disabled on replicas), dropped.
+    // MariaDB's sequences (decision 261): listed apart from the tables, read, planned against
+    // themselves, copied, changed, renamed, commented, restarted and dropped.
+    void sequences()
+    {
+        if (!m_mariaDb)
+            QSKIP("Sequences are MariaDB's");
+        const IDialect &dialect = m_driver.dialect();
+        exec(u"CREATE SEQUENCE owl_cat.seq_a START WITH 5 INCREMENT BY 2 MAXVALUE 1000 CACHE 10 "
+             "CYCLE COMMENT = 'Tickets'"_s);
+        exec(u"SELECT NEXTVAL(owl_cat.seq_a)"_s);
+        const ObjectPath sequences = groupPath(group::Sequences);
+        const Result<QList<ObjectNode>> nodes = cat().children(sequences);
+        QVERIFY2(nodes, qPrintable(nodes ? QString() : nodes.error().toString()));
+        QCOMPARE(names(*nodes), QStringList{u"seq_a"_s});
+        QCOMPARE(nodes->first().badges.value(u"comment"_s).toString(), u"Tickets"_s);
+        QVERIFY(!names(*cat().children(groupPath(group::Tables))).contains(u"seq_a"_s));
+
+        const ObjectPath a = sequences.child(ref(kind::Sequence, u"seq_a"_s));
+        Result<SequenceDef> q = cat().sequence(a);
+        QVERIFY2(q, qPrintable(q ? QString() : q.error().toString()));
+        QCOMPARE(q->schema, u"owl_cat"_s);
+        QVERIFY(q->dataType.isEmpty());
+        QCOMPARE(q->start, u"5"_s);
+        QCOMPARE(q->increment, u"2"_s);
+        QCOMPARE(q->minimum, u"1"_s);
+        QCOMPARE(q->maximum, u"1000"_s);
+        QCOMPARE(q->cache, u"10"_s);
+        QVERIFY(q->cycle);
+        QCOMPARE(q->comment, u"Tickets"_s);
+        QCOMPARE(q->nextNotCached, u"25"_s); // 5, then ten cached
+        QVERIFY(cat().ddl(a)->startsWith(u"CREATE SEQUENCE `seq_a`"_s));
+        const Result<QList<DependencyDef>> uses = cat().dependencies(a);
+        QVERIFY(uses && uses->isEmpty());
+
+        QVERIFY(dialect.sequenceChanges({.before = *q, .after = *q})->steps.isEmpty());
+        SequenceDef copy = *q;
+        copy.name = u"seq_copy"_s;
+        copy.nextNotCached = u"5"_s; // where a new one starts
+        SequenceChange create;
+        create.before.schema = copy.schema;
+        create.after = copy;
+        runPlan(dialect.sequenceChanges(create));
+        const ObjectPath copyPath = sequences.child(ref(kind::Sequence, u"seq_copy"_s));
+        Result<SequenceDef> back = cat().sequence(copyPath);
+        QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+        QCOMPARE(*back, copy);
+        runPlan(dialect.dropObject(copyPath, false));
+
+        SequenceChange change{.before = *q, .after = *q};
+        change.after.minimum = u"3"_s;
+        change.after.maximum.clear();
+        change.after.cycle = false;
+        change.after.name = u"seq_b"_s;
+        change.after.comment = u"Renamed"_s;
+        runPlan(dialect.sequenceChanges(change));
+        const ObjectPath b = sequences.child(ref(kind::Sequence, u"seq_b"_s));
+        Result<SequenceDef> changed = cat().sequence(b);
+        QVERIFY2(changed, qPrintable(changed ? QString() : changed.error().toString()));
+        QCOMPARE(changed->minimum, u"3"_s);
+        QCOMPARE(changed->maximum, u"9223372036854775806"_s);
+        QVERIFY(!changed->cycle);
+        QCOMPARE(changed->comment, u"Renamed"_s);
+
+        runPlan(dialect.restartSequence(b, u"500"_s));
+        QCOMPARE(cat().sequence(b)->nextNotCached, u"500"_s);
+        runPlan(dialect.dropObject(b, false));
+        QVERIFY(cat().children(sequences)->isEmpty());
+    }
+
     void triggersAndEvents()
     {
         const IDialect &dialect = m_driver.dialect();

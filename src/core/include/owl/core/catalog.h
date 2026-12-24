@@ -335,6 +335,36 @@ struct EventDef
     bool operator==(const EventDef &) const = default;
 };
 
+// A sequence (decision 261): PostgreSQL's, or MariaDB's (10.3+). Numbers are kept as written
+// (they may not fit an int64: MariaDB's unsigned ones); an empty minimum or maximum is the data
+// type's own bound (NO MINVALUE / NO MAXVALUE), an empty start the bound it counts from.
+struct SequenceDef
+{
+    QString schema; // PostgreSQL schema / MariaDB database
+    QString name;
+    QString dataType; // PostgreSQL: "smallint", "integer", "bigint"; "" on MariaDB
+    QString start;
+    QString increment = QStringLiteral("1");
+    QString minimum;
+    QString maximum;
+    QString cache = QStringLiteral("1");
+    bool cycle = false;
+    // PostgreSQL: the column it belongs to (OWNED BY table.column; dropped with it), in the
+    // sequence's schema; empty for none.
+    QString ownedByTable;
+    QString ownedByColumn;
+    QString comment;
+    // Read-only. PostgreSQL: the last value written (pg_sequences.last_value: with a cache, the
+    // end of the values handed out to sessions so far; "" before the first nextval(), or without
+    // the privilege to read it) and whether the sequence backs an identity column (OWNED BY
+    // can't change then). MariaDB: the next value not cached yet.
+    QString lastValue;
+    bool identity = false;
+    QString nextNotCached;
+
+    bool operator==(const SequenceDef &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -465,6 +495,8 @@ public:
     virtual Result<TriggerDef> trigger(const ObjectPath &path);
     // A MySQL event (decision 259). Unsupported by default.
     virtual Result<EventDef> event(const ObjectPath &path);
+    // A sequence (decision 261). Unsupported by default.
+    virtual Result<SequenceDef> sequence(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

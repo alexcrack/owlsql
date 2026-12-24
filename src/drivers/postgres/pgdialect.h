@@ -33,6 +33,10 @@ public:
     // again, in one transaction (nothing is lost: triggers have no grants or dependents).
     // Constraint triggers are only renamed, enabled and commented.
     Result<DdlPlan> triggerChanges(const TriggerChange &change) const override;
+    // Sequences (decision 261): one ALTER SEQUENCE with what changed (AS first, OWNED BY), then
+    // RENAME TO and COMMENT ON SEQUENCE, in one transaction; CREATE SEQUENCE with what isn't
+    // the default. An identity column's sequence keeps its owner.
+    Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override;
     // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,

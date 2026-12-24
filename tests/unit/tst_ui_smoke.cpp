@@ -3474,6 +3474,149 @@ private slots:
                  QString());
     }
 
+    void sequenceEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL sequence (decision 261): New Sequence… with its name focused and
+    // PostgreSQL's fields, owned by a column, applied and read back; Set Value… from the
+    // toolbar; Drop… closing the tab.
+    void sequenceEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        const QString suffix
+            = u"%1_%2"_s.arg(theme).arg(QDateTime::currentMSecsSinceEpoch() % 1000000);
+        const QString table = u"owl_ui_ticket_"_s + suffix;
+        const QString name = u"owl_ui_ticket_no_"_s + suffix;
+        QCOMPARE(
+            execOn(server, u"postgres"_s,
+                   {u"CREATE TABLE public.%1 (no bigint PRIMARY KEY, note text)"_s.arg(table)}),
+            QString());
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"pg-sequences"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Sequence… in public's Sequences group: a bigint, PostgreSQL's fields.
+        const QVariantList sequences{
+            QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, server.params.database}},
+            QVariantMap{{u"kind"_s, u"schema"_s}, {u"name"_s, u"public"_s}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"sequences"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(sequences)),
+                                          Q_ARG(QString, u"sequence"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QTRY_VERIFY(findItem(editorTab, u"sequenceNameField"_s)->hasActiveFocus());
+        QCOMPARE(window->property("title").toString(), u"New Sequence — OwlSql"_s);
+        QVERIFY(findItem(editorTab, u"sequenceDataType"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"sequenceOwnerTable"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"sequenceReached"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"objectEditorSetValue"_s)->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->tables().contains(table), 15000);
+
+        QVERIFY(editor->set(u"name"_s, name));
+        QVERIFY(editor->set(u"start"_s, u"100"_s));
+        QVERIFY(editor->set(u"increment"_s, u"5"_s));
+        QVERIFY(editor->set(u"ownedByTable"_s, table));
+        QVERIFY(editor->set(u"ownedByColumn"_s, u"no"_s));
+        QVERIFY(editor->set(u"comment"_s, u"Ticket numbers"_s));
+        QTRY_COMPARE(findItem(editorTab, u"sequenceStart"_s)->property("text").toString(),
+                     u"100"_s);
+        QCOMPARE(editor->previewError(), QString());
+        QTRY_VERIFY(findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"sequence-new-"_s + theme);
+
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"%1 · Sequence — OwlSql"_s.arg(name));
+        QTRY_VERIFY(editor->isLoaded() && !editor->isLoading());
+        // The server's definition once it is read again: the bigint's maximum.
+        QTRY_COMPARE_WITH_TIMEOUT(editor->original().value(u"maximum"_s).toString(),
+                                  u"9223372036854775807"_s, 10000);
+        QCOMPARE(editor->original().value(u"ownedByTable"_s).toString(), table);
+        QTRY_COMPARE(findItem(editorTab, u"sequenceReached"_s)->property("text").toString(),
+                     u"Not used yet"_s);
+        QQuickItem *setValue = findItem(editorTab, u"objectEditorSetValue"_s);
+        QTRY_VERIFY(setValue->isVisible() && setValue->isEnabled());
+        QTest::qWait(150);
+        saveShot(window, u"sequence-postgres-"_s + theme);
+
+        // Set Value…: the window's dialog with the next value.
+        QVERIFY(QMetaObject::invokeMethod(setValue, "clicked"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QCOMPARE(dialog->property("title").toString(),
+                 u"Set the value of sequence “%1”"_s.arg(name));
+        QTRY_VERIFY(
+            findItem(dialog->property("contentItem").value<QQuickItem *>(), u"objectActionValue"_s)
+                ->hasActiveFocus());
+        action->setValue(u"500"_s);
+        QCOMPARE(action->statements(),
+                 QStringList{u"ALTER SEQUENCE \"public\".\"%1\" RESTART WITH 500"_s.arg(name)});
+        QTest::qWait(150);
+        saveShot(window, u"sequence-set-value-"_s + theme);
+        action->run();
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(action->error(), QString());
+
+        // Drop…: the tab closes.
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_COMPARE(action->statements(),
+                     QStringList{u"DROP SEQUENCE \"public\".\"%1\""_s.arg(name)});
+        QCOMPARE(dialog->property("title").toString(), u"Drop sequence “%1”?"_s.arg(name));
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+        QCOMPARE(execOn(server, u"postgres"_s, {u"DROP TABLE public.%1"_s.arg(table)}), QString());
+    }
+
     void eventEditor_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");

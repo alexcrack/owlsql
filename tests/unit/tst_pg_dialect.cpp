@@ -1023,6 +1023,110 @@ private slots:
         QVERIFY(refused([](owl::TriggerDef &d) { d.order = u"FOLLOWS"_s; }));
         QVERIFY(!m_dialect.eventChanges({.before = {}, .after = {}}));
     }
+
+    // Sequences (decision 261): created with what isn't the default, changed by one ALTER
+    // SEQUENCE (AS first), renamed and commented after it, in one transaction; restarted;
+    // dropped; the checks.
+    void sequenceChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.sequences && f.sequenceTypes && f.sequenceOwner);
+        owl::SequenceDef q;
+        q.schema = u"shop"_s;
+        q.name = u"Order_no"_s;
+        owl::SequenceChange change{.before = {}, .after = q};
+        change.before.schema = u"shop"_s;
+        owl::Result<owl::DdlPlan> plan = m_dialect.sequenceChanges(change);
+        QVERIFY(plan && plan->transactional);
+        QCOMPARE(sql(plan), QStringList{u"CREATE SEQUENCE \"shop\".\"Order_no\""_s});
+
+        q.dataType = u"integer"_s;
+        q.start = u"100"_s;
+        q.increment = u"-2"_s;
+        q.minimum = u"-1000"_s;
+        q.maximum = u"+1000"_s;
+        q.cache = u"20"_s;
+        q.cycle = true;
+        q.ownedByTable = u"orders"_s;
+        q.ownedByColumn = u"no"_s;
+        q.comment = u"Order's numbers"_s;
+        change.after = q;
+        QCOMPARE(
+            sql(m_dialect.sequenceChanges(change)),
+            (QStringList{u"CREATE SEQUENCE \"shop\".\"Order_no\"\nAS integer\n"
+                         "INCREMENT BY -2\nMINVALUE -1000\nMAXVALUE 1000\nSTART WITH 100\n"
+                         "CACHE 20\nCYCLE\nOWNED BY \"shop\".\"orders\".\"no\""_s,
+                         u"COMMENT ON SEQUENCE \"shop\".\"Order_no\" IS 'Order''s numbers'"_s}));
+
+        // Unchanged: nothing. Each option on its own, in one ALTER SEQUENCE.
+        QVERIFY(sql(m_dialect.sequenceChanges({.before = q, .after = q})).isEmpty());
+        change.before = q;
+        change.after = q;
+        change.after.maximum = u"01000"_s; // the same number
+        QVERIFY(sql(m_dialect.sequenceChanges(change)).isEmpty());
+        change.after.dataType = u"bigint"_s;
+        change.after.minimum.clear();
+        change.after.cycle = false;
+        change.after.ownedByTable.clear();
+        change.after.ownedByColumn.clear();
+        QCOMPARE(sql(m_dialect.sequenceChanges(change)),
+                 QStringList{u"ALTER SEQUENCE \"shop\".\"Order_no\"\nAS bigint\nNO MINVALUE\n"
+                             "NO CYCLE\nOWNED BY NONE"_s});
+        change.after = q;
+        change.after.start.clear(); // kept: not written
+        change.after.name = u"order_no"_s;
+        change.after.comment.clear();
+        QCOMPARE(sql(m_dialect.sequenceChanges(change)),
+                 (QStringList{u"ALTER SEQUENCE \"shop\".\"Order_no\" RENAME TO \"order_no\""_s,
+                              u"COMMENT ON SEQUENCE \"shop\".\"order_no\" IS NULL"_s}));
+
+        // An identity column's sequence: options change, the owner doesn't.
+        owl::SequenceDef identity = q;
+        identity.identity = true;
+        change.before = identity;
+        change.after = identity;
+        change.after.cache = u"1"_s;
+        QCOMPARE(sql(m_dialect.sequenceChanges(change)),
+                 QStringList{u"ALTER SEQUENCE \"shop\".\"Order_no\"\nCACHE 1"_s});
+        change.after.ownedByTable = u"other"_s;
+        QVERIFY(!m_dialect.sequenceChanges(change));
+
+        // Restart and drop.
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Schema, .name = u"shop"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Sequences, .oid = {}})
+                  .child({.kind = owl::kind::Sequence, .name = u"Order_no"_s, .oid = u"7"_s});
+        plan = m_dialect.restartSequence(path, u" 42 "_s);
+        QCOMPARE(sql(plan), QStringList{u"ALTER SEQUENCE \"shop\".\"Order_no\" RESTART WITH 42"_s});
+        QVERIFY(plan->steps.first().destructive);
+        QCOMPARE(sql(m_dialect.restartSequence(path, {})),
+                 QStringList{u"ALTER SEQUENCE \"shop\".\"Order_no\" RESTART"_s});
+        QVERIFY(!m_dialect.restartSequence(path, u"4x"_s));
+        QVERIFY(!m_dialect.restartSequence(path.parent(), u"1"_s));
+        QCOMPARE(sql(m_dialect.dropObject(path, true)),
+                 QStringList{u"DROP SEQUENCE \"shop\".\"Order_no\" CASCADE"_s});
+
+        // The checks.
+        const auto refused = [&](const std::function<void(owl::SequenceDef &)> &edit) {
+            owl::SequenceChange c{.before = q, .after = q};
+            edit(c.after);
+            return !m_dialect.sequenceChanges(c);
+        };
+        QVERIFY(refused([](owl::SequenceDef &d) { d.name.clear(); }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.schema = u"other"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.dataType = u"numeric"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.start = u"1.5"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.increment = u"0"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.increment.clear(); }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.cache = u"0"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.minimum = u"1000"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.start = u"-1001"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.start = u"99999999999999999999"_s; }));
+        QVERIFY(refused([](owl::SequenceDef &d) { d.ownedByColumn.clear(); }));
+        QVERIFY(!refused([](owl::SequenceDef &d) { d.start = u"-1000"_s; }));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

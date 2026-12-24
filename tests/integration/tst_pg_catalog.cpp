@@ -800,6 +800,119 @@ private slots:
         exec(u"DROP FUNCTION owl_cat.trg_log()"_s);
     }
 
+    // Sequences (decision 261): read with their owner column, identity and last value;
+    // planned against themselves, copied, changed in one ALTER SEQUENCE, renamed keeping their
+    // OID, restarted, dropped; what uses them.
+    void sequences()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        exec(u"CREATE TABLE owl_cat.seq_items (id serial PRIMARY KEY, "
+             "code bigint GENERATED ALWAYS AS IDENTITY, note text)"_s);
+        exec(u"CREATE SEQUENCE owl_cat.seq_a AS integer INCREMENT 5 MINVALUE 10 MAXVALUE 1000 "
+             "START 20 CACHE 3 CYCLE"_s);
+        exec(u"COMMENT ON SEQUENCE owl_cat.seq_a IS 'Tickets'"_s);
+        exec(u"SELECT nextval('owl_cat.seq_a')"_s);
+
+        const ObjectPath a = nodePath(group::Sequences, u"seq_a"_s);
+        QVERIFY(!a.isRoot());
+        Result<SequenceDef> q = cat().sequence(a);
+        QVERIFY2(q, qPrintable(q ? QString() : q.error().toString()));
+        QCOMPARE(q->schema, u"owl_cat"_s);
+        QCOMPARE(q->dataType, u"integer"_s);
+        QCOMPARE(q->start, u"20"_s);
+        QCOMPARE(q->increment, u"5"_s);
+        QCOMPARE(q->minimum, u"10"_s);
+        QCOMPARE(q->maximum, u"1000"_s);
+        QCOMPARE(q->cache, u"3"_s);
+        QVERIFY(q->cycle);
+        QCOMPARE(q->comment, u"Tickets"_s);
+        QCOMPARE(q->lastValue, u"30"_s); // written: 20, and the two cached after it
+        QVERIFY(q->ownedByTable.isEmpty() && !q->identity);
+        // By name too (a new one has no OID yet).
+        QVERIFY(cat().sequence(groupPath(group::Sequences).child(ref(kind::Sequence, u"seq_a"_s))));
+        QVERIFY(cat().ddl(a)->contains(u"COMMENT ON SEQUENCE owl_cat.seq_a IS 'Tickets'"_s));
+
+        // A serial's sequence and an identity's: owned by their columns, used by their table.
+        const ObjectPath serial = nodePath(group::Sequences, u"seq_items_id_seq"_s);
+        Result<SequenceDef> owned = cat().sequence(serial);
+        QVERIFY(owned);
+        QCOMPARE(owned->ownedByTable, u"seq_items"_s);
+        QCOMPARE(owned->ownedByColumn, u"id"_s);
+        QVERIFY(!owned->identity);
+        QVERIFY(owned->lastValue.isEmpty()); // nextval() not called yet
+        QVERIFY(cat().ddl(serial)->contains(u"OWNED BY owl_cat.seq_items.id"_s));
+        const Result<QList<DependencyDef>> users = cat().dependencies(serial);
+        QVERIFY2(users, qPrintable(users ? QString() : users.error().toString()));
+        QCOMPARE(users->size(), 1);
+        QVERIFY(users->first().usedBy);
+        QCOMPARE(users->first().object.path.last().name, u"seq_items"_s);
+        const ObjectPath identityPath = nodePath(group::Sequences, u"seq_items_code_seq"_s);
+        Result<SequenceDef> identity = cat().sequence(identityPath);
+        QVERIFY(identity);
+        QVERIFY(identity->identity);
+        QCOMPARE(identity->ownedByColumn, u"code"_s);
+        SequenceChange change{.before = *identity, .after = *identity};
+        change.after.cache = u"10"_s;
+        runPlan(dialect.sequenceChanges(change));
+        QCOMPARE(cat().sequence(identityPath)->cache, u"10"_s);
+        change.after.ownedByTable.clear();
+        change.after.ownedByColumn.clear();
+        QVERIFY(!dialect.sequenceChanges(change));
+
+        // Planned against itself, no change; copied, read back the same.
+        QVERIFY(dialect.sequenceChanges({.before = *q, .after = *q})->steps.isEmpty());
+        SequenceDef copy = *q;
+        copy.name = u"seq_copy"_s;
+        copy.lastValue.clear();
+        SequenceChange create;
+        create.before.schema = copy.schema;
+        create.after = copy;
+        runPlan(dialect.sequenceChanges(create));
+        const ObjectPath copyPath
+            = groupPath(group::Sequences).child(ref(kind::Sequence, u"seq_copy"_s));
+        Result<SequenceDef> back = cat().sequence(copyPath);
+        QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+        QCOMPARE(*back, copy);
+        runPlan(dialect.dropObject(copyPath, false));
+
+        // Changed: a bigint without a maximum, owned by a column, renamed (the same OID),
+        // without a comment.
+        change = SequenceChange{.before = *q, .after = *q};
+        change.after.dataType = u"bigint"_s;
+        change.after.maximum.clear();
+        change.after.cycle = false;
+        change.after.ownedByTable = u"seq_items"_s;
+        change.after.ownedByColumn = u"note"_s;
+        change.after.name = u"seq_b"_s;
+        change.after.comment.clear();
+        runPlan(dialect.sequenceChanges(change));
+        const ObjectPath b = nodePath(group::Sequences, u"seq_b"_s);
+        QCOMPARE(b.last().oid, a.last().oid);
+        Result<SequenceDef> changed = cat().sequence(b);
+        QVERIFY2(changed, qPrintable(changed ? QString() : changed.error().toString()));
+        QCOMPARE(changed->dataType, u"bigint"_s);
+        QCOMPARE(changed->maximum, u"9223372036854775807"_s);
+        QVERIFY(!changed->cycle);
+        QCOMPARE(changed->ownedByTable, u"seq_items"_s);
+        QCOMPARE(changed->ownedByColumn, u"note"_s);
+        QVERIFY(changed->comment.isEmpty());
+
+        // Restarted: nextval() gives the value.
+        runPlan(dialect.restartSequence(b, u"500"_s));
+        Statement next;
+        next.sql = u"SELECT nextval('owl_cat.seq_b')"_s;
+        Result<std::unique_ptr<IResultCursor>> c = m_conn->execute(next, {});
+        QVERIFY(c);
+        const Result<RowBatch> batch = (*c)->fetch(1);
+        (*c)->close();
+        QVERIFY(batch && batch->rowCount() == 1);
+        QCOMPARE(batch->at(0, 0).toInt(), 500);
+
+        runPlan(dialect.dropObject(b, false));
+        exec(u"DROP TABLE owl_cat.seq_items"_s);
+        QVERIFY(!names(*cat().children(groupPath(group::Sequences))).contains(u"seq_b"_s));
+    }
+
     void routines()
     {
         const IDialect &dialect = m_driver.dialect();

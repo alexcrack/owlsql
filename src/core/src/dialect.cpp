@@ -5,6 +5,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 using namespace Qt::StringLiterals;
@@ -1032,6 +1033,137 @@ Result<void> checkEventChange(const EventChange &change)
     return {};
 }
 
+namespace {
+
+// A whole number as a sequence takes it: digits with an optional sign.
+bool isWholeNumber(const QString &text)
+{
+    QStringView t = QStringView(text).trimmed();
+    if (t.startsWith(u'-') || t.startsWith(u'+'))
+        t = t.mid(1);
+    return !t.isEmpty() && std::ranges::all_of(t, [](QChar c) { return c.isDigit(); });
+}
+
+// Compares whole numbers written as text, whatever their size: -1, 0 or 1.
+int compareWhole(const QString &a, const QString &b)
+{
+    const auto parts = [](const QString &text) {
+        QString t = text.trimmed();
+        const bool negative = t.startsWith(u'-');
+        if (negative || t.startsWith(u'+'))
+            t.remove(0, 1);
+        while (t.size() > 1 && t.startsWith(u'0'))
+            t.remove(0, 1);
+        return std::pair{negative && t != u"0", t};
+    };
+    const auto [aNegative, aDigits] = parts(a);
+    const auto [bNegative, bDigits] = parts(b);
+    if (aNegative != bNegative)
+        return aNegative ? -1 : 1;
+    int magnitude = aDigits.size() != bDigits.size() ? (aDigits.size() < bDigits.size() ? -1 : 1)
+                                                     : aDigits.compare(bDigits);
+    magnitude = magnitude < 0 ? -1 : (magnitude > 0 ? 1 : 0);
+    return aNegative ? -magnitude : magnitude;
+}
+
+} // namespace
+
+Result<void> checkSequenceChange(const SequenceChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const SequenceDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The sequence needs a name."_s);
+    if (!change.creates() && after.schema != change.before.schema)
+        return invalid(u"Moving a sequence to another schema is not supported."_s);
+    const std::array<std::pair<QString, QString>, 3> numbers{
+        {{u"Start"_s, after.start}, {u"Minimum"_s, after.minimum}, {u"Maximum"_s, after.maximum}}};
+    for (const auto &[label, value] : numbers) {
+        if (!value.trimmed().isEmpty() && !isWholeNumber(value))
+            return invalid(u"%1 must be a whole number."_s.arg(label));
+    }
+    if (!isWholeNumber(after.increment) || compareWhole(after.increment, u"0"_s) == 0)
+        return invalid(u"Increment must be a whole number other than 0."_s);
+    if (!isWholeNumber(after.cache) || compareWhole(after.cache, u"1"_s) < 0)
+        return invalid(u"Cache must be a whole number, 1 or more."_s);
+    const bool hasMin = !after.minimum.trimmed().isEmpty();
+    const bool hasMax = !after.maximum.trimmed().isEmpty();
+    if (hasMin && hasMax && compareWhole(after.minimum, after.maximum) >= 0)
+        return invalid(u"The minimum must be below the maximum."_s);
+    if (!after.start.trimmed().isEmpty()) {
+        if (hasMin && compareWhole(after.start, after.minimum) < 0)
+            return invalid(u"The start can't be below the minimum."_s);
+        if (hasMax && compareWhole(after.start, after.maximum) > 0)
+            return invalid(u"The start can't be above the maximum."_s);
+    }
+    if (after.ownedByTable.trimmed().isEmpty() != after.ownedByColumn.trimmed().isEmpty())
+        return invalid(u"Owned by needs a table and a column."_s);
+    return {};
+}
+
+QStringList sequenceOptions(const SequenceChange &change, const QString &noCycle)
+{
+    const SequenceDef &a = change.after;
+    const SequenceDef &b = change.before;
+    const bool create = change.creates();
+    // Changed: emptied or set, or another number.
+    const auto differs = [](const QString &x, const QString &y) {
+        const bool xSet = !x.trimmed().isEmpty();
+        const bool ySet = !y.trimmed().isEmpty();
+        return xSet != ySet || (xSet && compareWhole(x, y) != 0);
+    };
+    const auto number = [](const QString &text) {
+        const QString t = text.trimmed();
+        return t.startsWith(u'+') ? t.mid(1) : t;
+    };
+    QStringList out;
+    if (create ? compareWhole(a.increment, u"1"_s) != 0 : differs(a.increment, b.increment))
+        out << u"INCREMENT BY "_s + number(a.increment);
+    if (create ? !a.minimum.trimmed().isEmpty() : differs(a.minimum, b.minimum))
+        out << (a.minimum.trimmed().isEmpty() ? u"NO MINVALUE"_s
+                                              : u"MINVALUE "_s + number(a.minimum));
+    if (create ? !a.maximum.trimmed().isEmpty() : differs(a.maximum, b.maximum))
+        out << (a.maximum.trimmed().isEmpty() ? u"NO MAXVALUE"_s
+                                              : u"MAXVALUE "_s + number(a.maximum));
+    // An emptied start isn't written: the sequence keeps the one it has.
+    if (!a.start.trimmed().isEmpty() && (create || differs(a.start, b.start)))
+        out << u"START WITH "_s + number(a.start);
+    if (create ? compareWhole(a.cache, u"1"_s) != 0 : differs(a.cache, b.cache))
+        out << u"CACHE "_s + number(a.cache);
+    if (create ? a.cycle : a.cycle != b.cycle)
+        out << (a.cycle ? u"CYCLE"_s : noCycle);
+    return out;
+}
+
+Result<DdlPlan> SqlDialect::sequenceChanges(const SequenceChange &) const
+{
+    return fail(DbError::Category::Unsupported, u"Sequences are not available for this engine."_s);
+}
+
+Result<DdlPlan> SqlDialect::restartSequence(const ObjectPath &path, const QString &value) const
+{
+    if (!objectEditFeatures().sequences)
+        return fail(DbError::Category::Unsupported,
+                    u"Sequences are not available for this engine."_s);
+    if (path.isRoot() || path.last().kind != kind::Sequence || path.last().name.isEmpty())
+        return fail(DbError::Category::Other, u"Only a sequence is restarted."_s);
+    const QString given = value.trimmed();
+    if (!given.isEmpty() && !isWholeNumber(given))
+        return fail(DbError::Category::Other, u"The value must be a whole number."_s);
+    DdlStep step;
+    step.sql = u"ALTER SEQUENCE %1 RESTART"_s.arg(qualifiedName(path));
+    if (!given.isEmpty())
+        step.sql += u" WITH "_s + given;
+    step.destructive = true;
+    step.note = u"Restarts sequence %1: values it already gave out may be given again"_s.arg(
+        path.last().name);
+    DdlPlan plan;
+    plan.steps << step;
+    return plan;
+}
+
 Result<DdlPlan> SqlDialect::triggerChanges(const TriggerChange &) const
 {
     return fail(DbError::Category::Unsupported,
@@ -1132,6 +1264,9 @@ Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) con
     } else if (last.kind == kind::Table) {
         what = u"TABLE"_s;
         noun = u"table"_s;
+    } else if (last.kind == kind::Sequence) {
+        what = u"SEQUENCE"_s;
+        noun = u"sequence"_s;
     } else if (last.kind == kind::Trigger || last.kind == kind::Event) {
         // Named in their schema or database, wherever the path reached them from.
         const bool trigger = last.kind == kind::Trigger;

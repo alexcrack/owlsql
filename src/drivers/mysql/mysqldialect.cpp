@@ -641,7 +641,10 @@ ObjectEditFeatures MySqlDialect::objectEditFeatures() const
             .triggerDefiner = true,
             .triggerRename = false,
             .events = true,
-            .triggerInsteadOf = false};
+            .triggerInsteadOf = false,
+            .sequences = true,
+            .sequenceTypes = false,
+            .sequenceOwner = false};
 }
 
 namespace {
@@ -965,6 +968,43 @@ Result<DdlPlan> MySqlDialect::eventChanges(const EventChange &change) const
     if (!clauses.isEmpty())
         sql += u'\n' + clauses.join(u'\n');
     plan.steps << step(sql);
+    return plan;
+}
+
+Result<DdlPlan> MySqlDialect::sequenceChanges(const SequenceChange &change) const
+{
+    if (Result<void> ok = checkSequenceChange(change); !ok)
+        return fail(ok.error());
+    const SequenceDef &before = change.before;
+    const SequenceDef &after = change.after;
+    if (!after.dataType.trimmed().isEmpty() && after.dataType != before.dataType)
+        return fail(DbError::Category::Unsupported,
+                    u"A sequence's data type isn't changed on this engine."_s);
+    if (!after.ownedByTable.trimmed().isEmpty() || !after.ownedByColumn.trimmed().isEmpty())
+        return fail(DbError::Category::Unsupported,
+                    u"Sequences belong to no column on this engine."_s);
+    const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
+    const QString comment = u"COMMENT = "_s + quoteLiteral(Value::text(after.comment));
+    const QStringList options = sequenceOptions(change, u"NOCYCLE"_s);
+    DdlPlan plan;
+    if (change.creates()) {
+        QString sql = u"CREATE SEQUENCE "_s + name;
+        if (!options.isEmpty())
+            sql += u'\n' + options.join(u'\n');
+        if (!after.comment.isEmpty())
+            sql += u'\n' + comment;
+        plan.steps << step(sql);
+        return plan;
+    }
+    // Each statement commits: the options, the name (RENAME TABLE: ALTER SEQUENCE has no
+    // RENAME), then the comment, a table option.
+    const QString old = quoteIdentifier(before.schema) + u'.' + quoteIdentifier(before.name);
+    if (!options.isEmpty())
+        plan.steps << step(u"ALTER SEQUENCE "_s + old + u'\n' + options.join(u'\n'));
+    if (after.name != before.name)
+        plan.steps << step(u"RENAME TABLE %1 TO %2"_s.arg(old, name));
+    if (after.comment != before.comment)
+        plan.steps << step(u"ALTER TABLE %1 %2"_s.arg(name, comment));
     return plan;
 }
 

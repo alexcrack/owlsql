@@ -245,6 +245,29 @@ struct EventChange
 // a known status, the same database as before.
 Result<void> checkEventChange(const EventChange &change);
 
+// A sequence edit (decision 261): as loaded and as edited; a `before` without a name is one to
+// create.
+struct SequenceChange
+{
+    SequenceDef before;
+    SequenceDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks what every engine needs of a sequence edit: a name, the same schema as before, whole
+// numbers (start, minimum and maximum may be empty), an increment other than 0, a cache of 1 or
+// more, a minimum below the maximum and a start between them, an owner's table and column
+// together.
+Result<void> checkSequenceChange(const SequenceChange &change);
+
+// The options of CREATE / ALTER SEQUENCE that PostgreSQL and MariaDB write alike: INCREMENT BY,
+// MINVALUE or NO MINVALUE, MAXVALUE or NO MAXVALUE, START WITH, CACHE, CYCLE or NO CYCLE — for a
+// create the ones that aren't the default, for an alter the ones that changed.
+// `noCycle`: the engine's word for NO CYCLE (MariaDB: NOCYCLE).
+QStringList sequenceOptions(const SequenceChange &change,
+                            const QString &noCycle = QStringLiteral("NO CYCLE"));
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -294,6 +317,11 @@ struct ObjectEditFeatures
     bool events = false;
     // INSTEAD OF triggers (on views): not on MySQL.
     bool triggerInsteadOf = false;
+    // Sequences are created, changed (ALTER SEQUENCE), renamed, restarted and dropped (decision
+    // 261); PostgreSQL also changes their data type (AS) and owner column (OWNED BY).
+    bool sequences = false;
+    bool sequenceTypes = false;
+    bool sequenceOwner = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -350,6 +378,11 @@ public:
     // Dropped through dropObject().
     virtual Result<DdlPlan> triggerChanges(const TriggerChange &change) const = 0;
     virtual Result<DdlPlan> eventChanges(const EventChange &change) const = 0;
+    // Sequences (decision 261); only where objectEditFeatures().sequences. Dropped through
+    // dropObject(). restartSequence(): ALTER SEQUENCE … RESTART [WITH value] (an empty value:
+    // its start), one destructive step, as values already given out may come again.
+    virtual Result<DdlPlan> sequenceChanges(const SequenceChange &change) const = 0;
+    virtual Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -391,7 +424,7 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     ObjectEditFeatures objectEditFeatures() const override { return {}; }
     Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
-    // DROP VIEW / MATERIALIZED VIEW / TABLE with the qualified name (and CASCADE); DROP
+    // DROP VIEW / MATERIALIZED VIEW / TABLE / SEQUENCE with the qualified name (and CASCADE); DROP
     // TRIGGER / EVENT with the name in its schema or database.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
@@ -405,6 +438,8 @@ public:
     QString routineCall(const RoutineDef &routine) const override;
     Result<DdlPlan> triggerChanges(const TriggerChange &change) const override; // unsupported
     Result<DdlPlan> eventChanges(const EventChange &change) const override; // unsupported
+    Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override; // unsupported
+    Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const override;
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

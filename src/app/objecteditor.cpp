@@ -110,6 +110,25 @@ QVariantMap eventMap(const EventDef &e)
             {u"comment"_s, e.comment},   {u"definer"_s, e.definer},   {u"body"_s, e.body}};
 }
 
+QVariantMap sequenceMap(const SequenceDef &q)
+{
+    return {{u"schema"_s, q.schema},
+            {u"name"_s, q.name},
+            {u"dataType"_s, q.dataType},
+            {u"start"_s, q.start},
+            {u"increment"_s, q.increment},
+            {u"minimum"_s, q.minimum},
+            {u"maximum"_s, q.maximum},
+            {u"cache"_s, q.cache},
+            {u"cycle"_s, q.cycle},
+            {u"ownedByTable"_s, q.ownedByTable},
+            {u"ownedByColumn"_s, q.ownedByColumn},
+            {u"comment"_s, q.comment},
+            {u"lastValue"_s, q.lastValue},
+            {u"identity"_s, q.identity},
+            {u"nextNotCached"_s, q.nextNotCached}};
+}
+
 // A list from QML (a JS array arrives as a QJSValue or a QVariantList).
 QVariantList listOf(const QVariant &value)
 {
@@ -235,6 +254,7 @@ void ObjectEditor::setPath(const QVariantList &path)
     m_routineBefore.reset();
     m_triggerBefore.reset();
     m_eventBefore.reset();
+    m_sequenceBefore.reset();
     emit targetChanged();
     if (m_complete)
         start();
@@ -350,15 +370,16 @@ void ObjectEditor::start()
         return;
     }
     if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
-        && kind() != kind::Trigger && kind() != kind::Event) {
+        && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
-    if (isCreating() && (kind() == kind::Trigger || kind() == kind::Event)) {
+    if (isCreating()
+        && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence)) {
         setLoading(false);
         setError({});
-        if (!m_triggerBefore && !m_eventBefore)
+        if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore)
             startCreating();
         return;
     }
@@ -437,6 +458,7 @@ void ObjectEditor::start()
                       .routine = fail(offline),
                       .trigger = fail(offline),
                       .event = fail(offline),
+                      .sequence = fail(offline),
                       .ddl = fail(offline),
                       .dependencies = fail(offline),
                       .indexMethods = {},
@@ -459,6 +481,10 @@ void ObjectEditor::start()
                 result.event = c->catalog().event(path);
                 result.ddl = c->catalog().ddl(path);
                 result.dependencies = c->catalog().dependencies(path);
+            } else if (k == kind::Sequence) {
+                result.sequence = c->catalog().sequence(path);
+                result.ddl = c->catalog().ddl(path);
+                result.dependencies = c->catalog().dependencies(path);
             } else if (routine) {
                 result.routine = c->catalog().routine(path);
                 // By its OID from now on: what the catalog's DDL and dependencies take.
@@ -472,7 +498,8 @@ void ObjectEditor::start()
                 result.ddl = c->catalog().ddl(path);
                 result.dependencies = c->catalog().dependencies(path);
             }
-            if (routine || k == kind::MaterializedView || k == kind::Trigger) {
+            if (routine || k == kind::MaterializedView || k == kind::Trigger
+                || k == kind::Sequence) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
@@ -513,6 +540,14 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         }
         m_eventBefore = *result.event;
         m_eventAfter = *result.event;
+    } else if (kind() == kind::Sequence) {
+        if (!result.sequence) {
+            setError(result.sequence.error().toString());
+            return;
+        }
+        m_sequenceBefore = *result.sequence;
+        m_sequenceAfter = *result.sequence;
+        m_tables = result.tables;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -589,6 +624,14 @@ void ObjectEditor::startCreating()
             def.body = f.triggerOrder ? u"BEGIN\n\nEND"_s : QString();
         m_triggerBefore = def;
         m_triggerAfter = def;
+    } else if (kind() == kind::Sequence) {
+        // Counting up by one from 1, as CREATE SEQUENCE does; bigint where there is a type.
+        SequenceDef def;
+        def.schema = schema;
+        if (f.sequenceTypes)
+            def.dataType = u"bigint"_s;
+        m_sequenceBefore = def;
+        m_sequenceAfter = def;
     } else {
         // Every day from now, kept enabled.
         EventDef def;
@@ -605,7 +648,7 @@ void ObjectEditor::startCreating()
     m_dependenciesError.clear();
     emit definitionChanged();
     editsUpdated();
-    if (kind() == kind::Trigger)
+    if (kind() == kind::Trigger || (kind() == kind::Sequence && f.sequenceOwner))
         loadChoices();
 }
 
@@ -762,6 +805,7 @@ void ObjectEditor::reload()
         m_routineBefore.reset();
         m_triggerBefore.reset();
         m_eventBefore.reset();
+        m_sequenceBefore.reset();
         start();
         return;
     }
@@ -773,6 +817,8 @@ void ObjectEditor::reload()
         m_triggerAfter = *m_triggerBefore;
     if (m_eventBefore)
         m_eventAfter = *m_eventBefore;
+    if (m_sequenceBefore)
+        m_sequenceAfter = *m_sequenceBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -812,7 +858,10 @@ QVariantMap ObjectEditor::features() const
             {u"triggerDefiner"_s, f.triggerDefiner},
             {u"triggerRename"_s, f.triggerRename},
             {u"events"_s, f.events},
-            {u"triggerInsteadOf"_s, f.triggerInsteadOf}};
+            {u"triggerInsteadOf"_s, f.triggerInsteadOf},
+            {u"sequences"_s, f.sequences},
+            {u"sequenceTypes"_s, f.sequenceTypes},
+            {u"sequenceOwner"_s, f.sequenceOwner}};
 }
 
 QVariantMap ObjectEditor::original() const
@@ -821,6 +870,8 @@ QVariantMap ObjectEditor::original() const
         return triggerMap(*m_triggerBefore);
     if (m_eventBefore)
         return eventMap(*m_eventBefore);
+    if (m_sequenceBefore)
+        return sequenceMap(*m_sequenceBefore);
     if (m_routineBefore)
         return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
@@ -832,6 +883,8 @@ QVariantMap ObjectEditor::values() const
         return triggerMap(m_triggerAfter);
     if (m_eventBefore)
         return eventMap(m_eventAfter);
+    if (m_sequenceBefore)
+        return sequenceMap(m_sequenceAfter);
     if (m_routineBefore)
         return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
@@ -840,7 +893,7 @@ QVariantMap ObjectEditor::values() const
 QStringList ObjectEditor::changed() const
 {
     QStringList out;
-    if (m_routineBefore || m_triggerBefore || m_eventBefore) {
+    if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore) {
         const QVariantMap was = original();
         const QVariantMap now = values();
         for (auto it = now.cbegin(); it != now.cend(); ++it) {
@@ -905,6 +958,13 @@ QString ObjectEditor::lockReason() const
             return tr("Editing events is not available for this engine.");
         if (isSystemSchema(driverId(), event->schema))
             return tr("System events can't be changed.");
+        return {};
+    }
+    if (const std::optional<SequenceDef> &sequence = m_sequenceBefore; sequence) {
+        if (!dia || !dia->objectEditFeatures().sequences)
+            return tr("Editing sequences is not available for this engine.");
+        if (isSystemSchema(driverId(), sequence->schema))
+            return tr("System sequences can't be changed.");
         return {};
     }
     if (m_routineBefore) {
@@ -1000,6 +1060,35 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
             e.definer = value.toString().trimmed();
         else if (field == u"body")
             e.body = value.toString();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
+    if (m_sequenceBefore) {
+        SequenceDef &q = m_sequenceAfter;
+        if (field == u"name")
+            q.name = value.toString().trimmed();
+        else if (field == u"dataType" && f.sequenceTypes)
+            q.dataType = value.toString().trimmed().toLower();
+        else if (field == u"start")
+            q.start = value.toString().trimmed();
+        else if (field == u"increment")
+            q.increment = value.toString().trimmed();
+        else if (field == u"minimum")
+            q.minimum = value.toString().trimmed();
+        else if (field == u"maximum")
+            q.maximum = value.toString().trimmed();
+        else if (field == u"cache")
+            q.cache = value.toString().trimmed();
+        else if (field == u"cycle")
+            q.cycle = value.toBool();
+        else if (field == u"ownedByTable" && f.sequenceOwner && !q.identity)
+            q.ownedByTable = value.toString().trimmed();
+        else if (field == u"ownedByColumn" && f.sequenceOwner && !q.identity)
+            q.ownedByColumn = value.toString().trimmed();
+        else if (field == u"comment")
+            q.comment = value.toString();
         else
             return false;
         editsUpdated();
@@ -1133,6 +1222,17 @@ EventChange ObjectEditor::eventChange() const
     return change;
 }
 
+SequenceChange ObjectEditor::sequenceChange() const
+{
+    SequenceChange change;
+    if (m_sequenceBefore)
+        change.before = *m_sequenceBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_sequenceAfter;
+    return change;
+}
+
 ViewChange ObjectEditor::viewChange() const
 {
     ViewChange change;
@@ -1243,6 +1343,8 @@ void ObjectEditor::discard()
         m_triggerAfter = *m_triggerBefore;
     if (m_eventBefore)
         m_eventAfter = *m_eventBefore;
+    if (m_sequenceBefore)
+        m_sequenceAfter = *m_sequenceBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -1259,6 +1361,8 @@ void ObjectEditor::editsUpdated()
             m_plan = dia->triggerChanges(triggerChange());
         else if (m_eventBefore)
             m_plan = dia->eventChanges(eventChange());
+        else if (m_sequenceBefore)
+            m_plan = dia->sequenceChanges(sequenceChange());
         else if (m_routineBefore)
             m_plan = dia->routineChanges(routineChange());
         else if (m_before)
@@ -1302,6 +1406,12 @@ void ObjectEditor::apply()
             resolve = true;
         } else if (m_eventBefore) {
             newPath.parts.last().name = m_eventAfter.name;
+        } else if (m_sequenceBefore) {
+            // ALTER SEQUENCE … RENAME TO keeps a PostgreSQL sequence's OID; a new one is found
+            // by its name.
+            newPath.parts.last().name = m_sequenceAfter.name;
+            if (isCreating())
+                newPath.parts.last().oid.clear();
         } else if (m_routineBefore) {
             const RoutineChange change = routineChange();
             const bool signature = change.after.arguments != change.before.arguments
@@ -1389,6 +1499,11 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
             m_eventBefore = m_eventAfter;
         else
             m_eventAfter = *m_eventBefore;
+    } else if (m_sequenceBefore) {
+        if (!m_handEdited)
+            m_sequenceBefore = m_sequenceAfter;
+        else
+            m_sequenceAfter = *m_sequenceBefore;
     } else if (m_routineBefore) {
         if (!m_handEdited)
             m_routineBefore = m_routineAfter;

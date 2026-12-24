@@ -295,9 +295,12 @@ Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
     const ObjectRef &last = path.last();
     const QString db = path.find(kind::Database);
     if (path.depth() == 1 && last.kind == kind::Database) {
-        return QList<ObjectNode>{groupNode(group::Tables),    groupNode(group::Views),
-                                 groupNode(group::Functions), groupNode(group::Procedures),
-                                 groupNode(group::Triggers),  groupNode(group::Events)};
+        QList<ObjectNode> groups{groupNode(group::Tables), groupNode(group::Views)};
+        if (isMariaDb()) // sequences: MariaDB 10.3+
+            groups << groupNode(group::Sequences);
+        groups << groupNode(group::Functions) << groupNode(group::Procedures)
+               << groupNode(group::Triggers) << groupNode(group::Events);
+        return groups;
     }
 
     const QList<Value> dbParam{Value::text(db)};
@@ -361,6 +364,22 @@ Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
                 n.badges.insert(QStringLiteral("table"), text(r.at(1)));
                 n.badges.insert(QStringLiteral("timing"), text(r.at(2)));
                 n.badges.insert(QStringLiteral("event"), text(r.at(3)));
+                out.append(n);
+            }
+            return out;
+        }
+        if (last.name == group::Sequences) {
+            auto rows = query(m_conn,
+                              QStringLiteral("SELECT TABLE_NAME, TABLE_COMMENT "
+                                             "FROM information_schema.TABLES "
+                                             "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'SEQUENCE' "
+                                             "ORDER BY TABLE_NAME"),
+                              dbParam);
+            if (!rows)
+                return fail(rows.error());
+            for (const Row &r : *rows) {
+                ObjectNode n = node(kind::Sequence, text(r.at(0)), false);
+                addComment(n, r.at(1));
                 out.append(n);
             }
             return out;
@@ -537,6 +556,8 @@ Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
         return QList<DependencyDef>{}; // nothing records what calls or is called by one
     if (!path.isRoot() && path.last().kind == kind::Event)
         return QList<DependencyDef>{}; // nor what an event's body uses
+    if (!path.isRoot() && path.last().kind == kind::Sequence)
+        return QList<DependencyDef>{}; // nor which defaults or bodies call NEXTVAL()
     if (!path.isRoot() && path.last().kind == kind::Trigger) {
         // A trigger uses its table; what its body uses isn't recorded.
         Result<TriggerDef> t = trigger(path);
@@ -708,6 +729,43 @@ Result<EventDef> MySqlCatalog::event(const ObjectPath &path)
     out.status = status == u"ENABLED" || status == u"DISABLED" ? status : u"REPLICA"_s;
     out.preserve = text(r.at(10)).toUpper() == u"PRESERVE";
     out.comment = text(r.at(11));
+    return out;
+}
+
+Result<SequenceDef> MySqlCatalog::sequence(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::Sequence)
+        return fail(badPath(path));
+    const QString database = path.find(kind::Database);
+    auto table = query(m_conn,
+                       u"SELECT TABLE_COMMENT FROM information_schema.TABLES "
+                       "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'SEQUENCE'"_s,
+                       {Value::text(database), Value::text(path.last().name)});
+    if (!table)
+        return fail(table.error());
+    if (table->isEmpty())
+        return fail(badPath(path));
+    // A sequence reads as a table of one row: its definition and the next value not cached.
+    auto rows = query(
+        m_conn,
+        u"SELECT next_not_cached_value, minimum_value, maximum_value, start_value, "
+        "increment, cache_size, cycle_option FROM %1"_s.arg(qualified(database, path.last().name)));
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    SequenceDef out;
+    out.schema = database;
+    out.name = path.last().name;
+    out.nextNotCached = text(r.at(0));
+    out.minimum = text(r.at(1));
+    out.maximum = text(r.at(2));
+    out.start = text(r.at(3));
+    out.increment = text(r.at(4));
+    out.cache = text(r.at(5));
+    out.cycle = integer(r.at(6)) != 0;
+    out.comment = text(table->first().at(0));
     return out;
 }
 
@@ -991,6 +1049,8 @@ Result<QString> MySqlCatalog::ddl(const ObjectPath &path)
     }
     if (last.kind == kind::Event)
         return terminated(showCreate(QStringLiteral("EVENT"), name, 3));
+    if (last.kind == kind::Sequence)
+        return terminated(showCreate(QStringLiteral("SEQUENCE"), name, 1));
     if (last.kind == kind::Trigger && !targetOf(path))
         return terminated(showCreate(QStringLiteral("TRIGGER"), name, 2));
 

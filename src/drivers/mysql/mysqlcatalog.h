@@ -11,7 +11,7 @@ namespace owl::mysql {
 QStringList enumMembers(QStringView columnType);
 
 // MySQL / MariaDB catalog over information_schema and SHOW CREATE (decision 163). Tree:
-//   database → tables / views / functions / procedures / triggers / events
+//   database → tables / views / sequences (MariaDB) / functions / procedures / triggers / events
 //     table → columns / indexes / constraints / triggers;  view → columns
 // All databases are browsable from one connection (no USE needed). Column defaults are reported
 // as SQL expressions on both flavours (MySQL reports plain values; they are quoted here). CHECK
@@ -33,6 +33,8 @@ public:
     // Triggers and events from information_schema (decision 259).
     Result<TriggerDef> trigger(const ObjectPath &path) override;
     Result<EventDef> event(const ObjectPath &path) override;
+    // MariaDB's sequences (decision 261): the sequence's own row and its table comment.
+    Result<SequenceDef> sequence(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
     // One information_schema query: a database's tables and views, or every non-system
