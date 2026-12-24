@@ -119,6 +119,15 @@ QString ObjectAction::lockReason() const
     if (m_action == u"rename" || m_action == u"refresh") {
         const IDialect *dia = dialect();
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+        if (m_action == u"rename" && (kind() == kind::Trigger || kind() == kind::Event)) {
+            const bool trigger = kind() == kind::Trigger;
+            if (trigger ? !f.triggers : !f.events)
+                return trigger ? tr("Renaming triggers is not available for this engine.")
+                               : tr("Renaming events is not available for this engine.");
+            if (m_loading)
+                return trigger ? tr("Reading the trigger…") : tr("Reading the event…");
+            return m_loadError;
+        }
         if (m_action == u"refresh" && (kind() != kind::MaterializedView || !f.materializedViews))
             return tr("Only materialized views are refreshed.");
         if (kind() == kind::MaterializedView && !f.materializedViews)
@@ -146,6 +155,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_newName = action == u"rename" ? name() : QString();
     m_view.reset();
     m_routine.reset();
+    m_trigger.reset();
+    m_event.reset();
     m_loadError.clear();
     m_error.clear();
     m_failedStatement.clear();
@@ -164,21 +175,27 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
             const quint64 token = m_token;
             const ObjectPath target = m_path;
             QPointer<ObjectAction> self(this);
-            const bool routine = isRoutine();
-            worker->runTask([self, worker, token, target, routine](IConnection *c) {
+            worker->runTask([self, worker, token, target](IConnection *c) {
                 DbError offline;
                 offline.message = u"Not connected"_s;
-                Result<ViewDef> view = fail(offline);
-                Result<RoutineDef> def = fail(offline);
-                if (c && routine)
-                    def = c->catalog().routine(target);
+                Read answer{.view = fail(offline),
+                            .routine = fail(offline),
+                            .trigger = fail(offline),
+                            .event = fail(offline)};
+                const QString k = target.last().kind;
+                if (c && (k == kind::Function || k == kind::Procedure))
+                    answer.routine = c->catalog().routine(target);
+                else if (c && k == kind::Trigger)
+                    answer.trigger = c->catalog().trigger(target);
+                else if (c && k == kind::Event)
+                    answer.event = c->catalog().event(target);
                 else if (c)
-                    view = c->catalog().view(target);
+                    answer.view = c->catalog().view(target);
                 QMetaObject::invokeMethod(
                     worker,
-                    [self, token, view = std::move(view), def = std::move(def)] {
+                    [self, token, answer = std::move(answer)] {
                         if (self)
-                            self->loaded(token, view, def);
+                            self->loaded(token, answer);
                     },
                     Qt::QueuedConnection);
             });
@@ -188,21 +205,30 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     replan();
 }
 
-void ObjectAction::loaded(quint64 token, const Result<ViewDef> &view,
-                          const Result<RoutineDef> &routine)
+void ObjectAction::loaded(quint64 token, const Read &read)
 {
     if (token != m_token)
         return;
     m_loading = false;
     if (isRoutine()) {
-        if (routine)
-            m_routine = *routine;
+        if (read.routine)
+            m_routine = *read.routine;
         else
-            m_loadError = routine.error().toString();
-    } else if (view) {
-        m_view = *view;
+            m_loadError = read.routine.error().toString();
+    } else if (kind() == kind::Trigger) {
+        if (read.trigger)
+            m_trigger = *read.trigger;
+        else
+            m_loadError = read.trigger.error().toString();
+    } else if (kind() == kind::Event) {
+        if (read.event)
+            m_event = *read.event;
+        else
+            m_loadError = read.event.error().toString();
+    } else if (read.view) {
+        m_view = *read.view;
     } else {
-        m_loadError = view.error().toString();
+        m_loadError = read.view.error().toString();
     }
     emit stateChanged();
     replan();
@@ -226,6 +252,20 @@ void ObjectAction::replan()
     } else if (dia && lockReason().isEmpty()) {
         if (m_action == u"drop") {
             m_plan = dia->dropObject(m_path, m_cascade);
+        } else if (m_action == u"rename" && m_trigger && !m_newName.isEmpty()
+                   && m_newName != m_trigger->name) {
+            TriggerChange change;
+            change.before = *m_trigger;
+            change.after = *m_trigger;
+            change.after.name = m_newName;
+            m_plan = dia->triggerChanges(change);
+        } else if (m_action == u"rename" && m_event && !m_newName.isEmpty()
+                   && m_newName != m_event->name) {
+            EventChange change;
+            change.before = *m_event;
+            change.after = *m_event;
+            change.after.name = m_newName;
+            m_plan = dia->eventChanges(change);
         } else if (m_action == u"refresh" && m_view) {
             m_plan = dia->refreshMaterializedView(m_path, m_concurrently && canConcurrently());
         } else if (m_action == u"rename" && m_view && !m_newName.isEmpty()
@@ -280,9 +320,12 @@ void ObjectAction::run()
     ObjectPath newPath = m_path;
     if (m_action == u"rename") {
         newPath.parts.last().name = m_newName;
-        // ALTER … RENAME TO keeps a PostgreSQL function's OID, which names its overload.
+        // ALTER … RENAME TO keeps a PostgreSQL function's or trigger's OID.
         const IDialect *dia = dialect();
-        if (!isRoutine() || !dia || !dia->objectEditFeatures().routineRename)
+        const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+        const bool keeps
+            = (isRoutine() && f.routineRename) || (kind() == kind::Trigger && f.triggerRename);
+        if (!keeps)
             newPath.parts.last().oid.clear();
     }
     const bool started = runDdlPlan(s, m_path.find(kind::Database), **m_plan, this,

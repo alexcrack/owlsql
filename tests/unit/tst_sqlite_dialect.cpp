@@ -7,6 +7,8 @@
 
 #include <QTest>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 using owl::StatementClass;
 
@@ -517,6 +519,100 @@ private slots:
         change.after = view;
         change.after.columnNames = {u"id"_s, u"ID"_s};
         QVERIFY(!m_dialect.viewChanges(change));
+    }
+
+    // Triggers (decision 259): created on the unqualified table with UPDATE OF and WHEN; every
+    // change drops and creates the trigger in one transaction.
+    void triggerChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.triggers && f.triggerWhen && f.triggerColumns);
+        QVERIFY(!f.triggerFunction && !f.triggerEvents && !f.triggerStatements && !f.events);
+        owl::TriggerDef t;
+        t.schema = u"main"_s;
+        t.table = u"item"_s;
+        t.name = u"item_touch"_s;
+        t.timing = u"AFTER"_s;
+        t.events = {u"UPDATE"_s};
+        t.updateColumns = {u"price"_s};
+        t.when = u"new.price <> old.price"_s;
+        t.body = u"UPDATE item SET touched = 1 WHERE id = new.id"_s;
+        owl::TriggerChange change;
+        change.before.schema = u"main"_s;
+        change.after = t;
+        owl::Result<owl::DdlPlan> plan = m_dialect.triggerChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().message));
+        const QString create = u"CREATE TRIGGER \"main\".\"item_touch\" AFTER UPDATE OF "
+                               "\"price\" ON \"item\"\nFOR EACH ROW\n"
+                               "WHEN new.price <> old.price\n"
+                               "BEGIN\nUPDATE item SET touched = 1 WHERE id = new.id;\nEND"_s;
+        QCOMPARE(sql(plan), QStringList{create});
+        // Read back by the parser as it was written.
+        const std::optional<owl::sqlite::CreateTriggerInfo> read
+            = owl::sqlite::parseCreateTrigger(create);
+        QVERIFY(read);
+        const owl::sqlite::CreateTriggerInfo parsed
+            = read.value_or(owl::sqlite::CreateTriggerInfo{});
+        QCOMPARE(parsed.name, t.name);
+        QCOMPARE(parsed.timing, t.timing);
+        QCOMPARE(parsed.event, u"UPDATE"_s);
+        QCOMPARE(parsed.updateColumns, t.updateColumns);
+        QCOMPARE(parsed.table, t.table);
+        QCOMPARE(parsed.when, t.when);
+        QCOMPARE(parsed.body, t.body + u';');
+
+        change.before = t;
+        change.after = t;
+        QVERIFY(sql(m_dialect.triggerChanges(change)).isEmpty());
+        change.after.name = u"touch"_s;
+        plan = m_dialect.triggerChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->transactional);
+        QCOMPARE(sql(plan).first(), u"DROP TRIGGER \"main\".\"item_touch\""_s);
+        QVERIFY(sql(plan).at(1).startsWith(u"CREATE TRIGGER \"main\".\"touch\""_s));
+        QVERIFY(std::ranges::none_of(plan->steps, &owl::DdlStep::destructive));
+        change.after = t;
+        change.after.forEachRow = false;
+        QVERIFY(!m_dialect.triggerChanges(change));
+        change.after = t;
+        change.after.comment = u"x"_s;
+        QVERIFY(!m_dialect.triggerChanges(change));
+
+        const owl::ObjectPath trigger
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"main"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Triggers, .oid = {}})
+                  .child({.kind = owl::kind::Trigger, .name = u"touch"_s, .oid = {}});
+        QCOMPARE(sql(m_dialect.dropObject(trigger, false)),
+                 QStringList{u"DROP TRIGGER \"main\".\"touch\""_s});
+    }
+
+    // CREATE TRIGGER texts as people write them: no timing (BEFORE), TEMP, IF NOT EXISTS, a
+    // qualified name, comments and strings naming BEGIN / END, a CASE … END in the body.
+    void parsesCreateTrigger()
+    {
+        std::optional<owl::sqlite::CreateTriggerInfo> read = owl::sqlite::parseCreateTrigger(
+            u"create temp trigger if not exists main.\"Log\" -- begin\n"
+            "delete on [item] begin insert into log values ('END', old.id); end;"_s);
+        QVERIFY(read);
+        owl::sqlite::CreateTriggerInfo t = read.value_or(owl::sqlite::CreateTriggerInfo{});
+        QCOMPARE(t.name, u"Log"_s);
+        QCOMPARE(t.timing, u"BEFORE"_s);
+        QCOMPARE(t.event, u"DELETE"_s);
+        QCOMPARE(t.table, u"item"_s);
+        QVERIFY(t.when.isEmpty());
+        QCOMPARE(t.body, u"insert into log values ('END', old.id);"_s);
+        read = owl::sqlite::parseCreateTrigger(
+            u"CREATE TRIGGER v_ins INSTEAD OF INSERT ON v FOR EACH ROW WHEN (new.x IN (1, 2)) "
+            "BEGIN SELECT CASE WHEN new.x = 1 THEN 1 ELSE 2 END; /* end */ END"_s);
+        QVERIFY(read);
+        t = read.value_or(owl::sqlite::CreateTriggerInfo{});
+        QCOMPARE(t.timing, u"INSTEAD OF"_s);
+        QCOMPARE(t.when, u"(new.x IN (1, 2))"_s);
+        QCOMPARE(t.body, u"SELECT CASE WHEN new.x = 1 THEN 1 ELSE 2 END; /* end */"_s);
+        QVERIFY(!owl::sqlite::parseCreateTrigger(u"CREATE TRIGGER t ON x BEGIN END"_s));
+        QVERIFY(!owl::sqlite::parseCreateTrigger(u"CREATE VIEW v AS SELECT 1"_s));
+        QVERIFY(!owl::sqlite::parseCreateTrigger(u"CREATE TRIGGER t AFTER INSERT ON x"_s));
     }
 };
 

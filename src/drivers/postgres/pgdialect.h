@@ -28,6 +28,13 @@ public:
     // body, language and options, COMMENT ON, in one transaction. A changed argument list or
     // return type drops and creates the routine (destructive: grants and dependents go).
     Result<DdlPlan> routineChanges(const RoutineChange &change) const override;
+    // Triggers (decision 259): ALTER TRIGGER … RENAME TO, ALTER TABLE … ENABLE / DISABLE
+    // TRIGGER and COMMENT ON TRIGGER in place; any other change drops the trigger and creates it
+    // again, in one transaction (nothing is lost: triggers have no grants or dependents).
+    // Constraint triggers are only renamed, enabled and commented.
+    Result<DdlPlan> triggerChanges(const TriggerChange &change) const override;
+    // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
+    Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override;
     // Unquoted names fold to lower case: upper case letters need quotes too.

@@ -255,6 +255,20 @@ Result<RoutineDef> ICatalog::routine(const ObjectPath &path)
                                "engine."));
 }
 
+Result<TriggerDef> ICatalog::trigger(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Editing triggers is not available for this engine."));
+}
+
+Result<EventDef> ICatalog::event(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Events are not available for this engine."));
+}
+
 Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)
 {
     (void)path;

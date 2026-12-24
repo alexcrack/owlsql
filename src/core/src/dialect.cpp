@@ -919,6 +919,128 @@ QString routineArguments(const IDialect &dialect, const QList<RoutineArgument> &
     return u'(' + parts.join(u", "_s) + u')';
 }
 
+Result<void> checkTriggerChange(const TriggerChange &change, const ObjectEditFeatures &features)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const TriggerDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The trigger needs a name."_s);
+    if (after.table.trimmed().isEmpty())
+        return invalid(u"The trigger needs a table."_s);
+    if (!change.creates() && after.schema != change.before.schema)
+        return invalid(u"Moving a trigger to another schema is not supported."_s);
+    static const QStringList timings{u"BEFORE"_s, u"AFTER"_s, u"INSTEAD OF"_s};
+    if (!timings.contains(after.timing))
+        return invalid(u"Unknown trigger timing \"%1\"."_s.arg(after.timing));
+    if (after.events.isEmpty())
+        return invalid(u"The trigger needs an event: insert, update or delete."_s);
+    if (after.events.size() > 1 && !features.triggerEvents)
+        return invalid(u"A trigger here runs on one event: insert, update or delete."_s);
+    QStringList known{u"INSERT"_s, u"UPDATE"_s, u"DELETE"_s};
+    if (features.triggerTruncate)
+        known << u"TRUNCATE"_s;
+    for (const QString &event : after.events) {
+        if (!known.contains(event))
+            return invalid(u"Unknown trigger event \"%1\"."_s.arg(event));
+        if (after.events.count(event) > 1)
+            return invalid(u"The event %1 is named twice."_s.arg(event));
+    }
+    if (!after.forEachRow && !features.triggerStatements)
+        return invalid(u"Triggers here run for each row."_s);
+    if (after.timing == u"INSTEAD OF" && !after.forEachRow)
+        return invalid(u"INSTEAD OF triggers run for each row."_s);
+    if (!after.updateColumns.isEmpty()) {
+        if (!features.triggerColumns)
+            return invalid(u"Update columns are not available for this engine."_s);
+        if (!after.events.contains(u"UPDATE"_s))
+            return invalid(u"Update columns need the update event."_s);
+    }
+    if (!after.when.trimmed().isEmpty() && !features.triggerWhen)
+        return invalid(u"WHEN conditions are not available for this engine."_s);
+    if (features.triggerFunction) {
+        if (after.function.trimmed().isEmpty())
+            return invalid(u"The trigger needs a function to execute."_s);
+    } else if (after.body.trimmed().isEmpty()) {
+        return invalid(u"The trigger needs a body."_s);
+    }
+    if (!after.oldTable.isEmpty() || !after.newTable.isEmpty()) {
+        if (!features.triggerTransitionTables)
+            return invalid(u"Transition tables are not available for this engine."_s);
+        if (after.timing != u"AFTER")
+            return invalid(u"Transition tables are for AFTER triggers."_s);
+        if (!after.oldTable.isEmpty() && !after.events.contains(u"UPDATE"_s)
+            && !after.events.contains(u"DELETE"_s))
+            return invalid(u"The old table needs the update or delete event."_s);
+        if (!after.newTable.isEmpty() && !after.events.contains(u"UPDATE"_s)
+            && !after.events.contains(u"INSERT"_s))
+            return invalid(u"The new table needs the insert or update event."_s);
+    }
+    static const QStringList enabled{u"ORIGIN"_s, u"ALWAYS"_s, u"REPLICA"_s, u"DISABLED"_s};
+    if (!enabled.contains(after.enabled))
+        return invalid(u"Unknown trigger state \"%1\"."_s.arg(after.enabled));
+    if (!after.order.isEmpty()) {
+        if (!features.triggerOrder)
+            return invalid(u"Trigger order is not available for this engine."_s);
+        if (after.order != u"FOLLOWS" && after.order != u"PRECEDES")
+            return invalid(u"The order is FOLLOWS or PRECEDES another trigger."_s);
+        if (after.orderTrigger.trimmed().isEmpty())
+            return invalid(u"The order needs the other trigger."_s);
+    }
+    return {};
+}
+
+namespace {
+
+bool isIntervalUnit(const QString &unit)
+{
+    static const QStringList units{
+        u"YEAR"_s,       u"QUARTER"_s,    u"MONTH"_s,       u"WEEK"_s,        u"DAY"_s,
+        u"HOUR"_s,       u"MINUTE"_s,     u"SECOND"_s,      u"YEAR_MONTH"_s,  u"DAY_HOUR"_s,
+        u"DAY_MINUTE"_s, u"DAY_SECOND"_s, u"HOUR_MINUTE"_s, u"HOUR_SECOND"_s, u"MINUTE_SECOND"_s};
+    return units.contains(unit);
+}
+
+} // namespace
+
+Result<void> checkEventChange(const EventChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const EventDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The event needs a name."_s);
+    if (after.body.trimmed().isEmpty())
+        return invalid(u"The event needs a body."_s);
+    if (!change.creates() && after.schema != change.before.schema)
+        return invalid(u"Moving an event to another database is not supported."_s);
+    const bool once = !after.at.trimmed().isEmpty();
+    const bool every = !after.interval.trimmed().isEmpty();
+    if (once == every)
+        return invalid(u"The event runs at a time, or every interval."_s);
+    if (every && !isIntervalUnit(after.unit))
+        return invalid(u"Unknown interval unit \"%1\"."_s.arg(after.unit));
+    if (once && (!after.starts.trimmed().isEmpty() || !after.ends.trimmed().isEmpty()))
+        return invalid(u"Starts and ends are for a recurring event."_s);
+    static const QStringList statuses{u"ENABLED"_s, u"DISABLED"_s, u"REPLICA"_s};
+    if (!statuses.contains(after.status))
+        return invalid(u"Unknown event status \"%1\"."_s.arg(after.status));
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::triggerChanges(const TriggerChange &) const
+{
+    return fail(DbError::Category::Unsupported,
+                u"Editing triggers is not available for this engine."_s);
+}
+
+Result<DdlPlan> SqlDialect::eventChanges(const EventChange &) const
+{
+    return fail(DbError::Category::Unsupported, u"Events are not available for this engine."_s);
+}
+
 Result<DdlPlan> SqlDialect::routineChanges(const RoutineChange &) const
 {
     return fail(DbError::Category::Unsupported,
@@ -1008,6 +1130,26 @@ Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) con
     } else if (last.kind == kind::Table) {
         what = u"TABLE"_s;
         noun = u"table"_s;
+    } else if (last.kind == kind::Trigger || last.kind == kind::Event) {
+        // Named in their schema or database, wherever the path reached them from.
+        const bool trigger = last.kind == kind::Trigger;
+        if (cascade)
+            return fail(DbError::Category::Unsupported,
+                        u"A trigger or event has nothing that depends on it."_s);
+        QStringList parts;
+        for (const QLatin1StringView container : {kind::Database, kind::Schema}) {
+            const QString name = path.find(container);
+            if (qualifiesWith(QString(container)) && !name.isEmpty())
+                parts << quoteIdentifier(name);
+        }
+        parts << quoteIdentifier(last.name);
+        DdlStep step;
+        step.sql = (trigger ? u"DROP TRIGGER "_s : u"DROP EVENT "_s) + parts.join(u'.');
+        step.destructive = true;
+        step.note = (trigger ? u"Drops trigger %1"_s : u"Drops event %1"_s).arg(last.name);
+        DdlPlan plan;
+        plan.steps << step;
+        return plan;
     } else {
         return fail(DbError::Category::Unsupported,
                     u"Dropping a %1 is not supported."_s.arg(last.kind));

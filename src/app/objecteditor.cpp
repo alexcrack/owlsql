@@ -79,12 +79,70 @@ QVariantMap routineMap(const RoutineDef &r)
             {u"sqlSecurity"_s, r.sqlSecurity}};
 }
 
+QVariantMap triggerMap(const TriggerDef &t)
+{
+    return {{u"schema"_s, t.schema},
+            {u"name"_s, t.name},
+            {u"table"_s, t.table},
+            {u"timing"_s, t.timing},
+            {u"events"_s, t.events},
+            {u"updateColumns"_s, t.updateColumns},
+            {u"forEachRow"_s, t.forEachRow},
+            {u"when"_s, t.when},
+            {u"body"_s, t.body},
+            {u"function"_s, t.function},
+            {u"functionArguments"_s, t.functionArguments},
+            {u"enabled"_s, t.enabled},
+            {u"oldTable"_s, t.oldTable},
+            {u"newTable"_s, t.newTable},
+            {u"constraint"_s, t.constraint},
+            {u"comment"_s, t.comment},
+            {u"order"_s, t.order},
+            {u"orderTrigger"_s, t.orderTrigger},
+            {u"definer"_s, t.definer}};
+}
+
+QVariantMap eventMap(const EventDef &e)
+{
+    return {{u"schema"_s, e.schema},     {u"name"_s, e.name},         {u"at"_s, e.at},
+            {u"interval"_s, e.interval}, {u"unit"_s, e.unit},         {u"starts"_s, e.starts},
+            {u"ends"_s, e.ends},         {u"preserve"_s, e.preserve}, {u"status"_s, e.status},
+            {u"comment"_s, e.comment},   {u"definer"_s, e.definer},   {u"body"_s, e.body}};
+}
+
 // A list from QML (a JS array arrives as a QJSValue or a QVariantList).
 QVariantList listOf(const QVariant &value)
 {
     if (value.canConvert<QJSValue>() && value.typeId() == qMetaTypeId<QJSValue>())
         return value.value<QJSValue>().toVariant().toList();
     return value.toList();
+}
+
+// Strings from QML, trimmed, empty ones left out; `upper`: in upper case.
+QStringList stringsOf(const QVariant &value, bool upper = false)
+{
+    QStringList out;
+    for (const QVariant &item : listOf(value)) {
+        const QString text = item.toString().trimmed();
+        if (!text.isEmpty())
+            out << (upper ? text.toUpper() : text);
+    }
+    return out;
+}
+
+// INSERT, UPDATE, DELETE, TRUNCATE: the order the dialects write them in.
+QStringList orderedEvents(const QStringList &events)
+{
+    QStringList out;
+    for (const QString &event : {u"INSERT"_s, u"UPDATE"_s, u"DELETE"_s, u"TRUNCATE"_s}) {
+        if (events.contains(event))
+            out << event;
+    }
+    for (const QString &event : events) {
+        if (!out.contains(event))
+            out << event;
+    }
+    return out;
 }
 
 QList<RoutineArgument> argumentsOf(const QVariant &value, bool modes)
@@ -175,6 +233,8 @@ void ObjectEditor::setPath(const QVariantList &path)
     m_path = p;
     m_before.reset();
     m_routineBefore.reset();
+    m_triggerBefore.reset();
+    m_eventBefore.reset();
     emit targetChanged();
     if (m_complete)
         start();
@@ -289,11 +349,19 @@ void ObjectEditor::start()
         setLoading(false);
         return;
     }
-    if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()) {
+    if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
+        && kind() != kind::Trigger && kind() != kind::Event) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
+    if (isCreating() && (kind() == kind::Trigger || kind() == kind::Event)) {
+        setLoading(false);
+        setError({});
+        if (!m_triggerBefore && !m_eventBefore)
+            startCreating();
+        return;
+    }
     if (isCreating() && isRoutine()) {
         // A new function or procedure with a body to start from; the types and languages
         // still come from the catalog.
@@ -367,15 +435,31 @@ void ObjectEditor::start()
         offline.message = u"Not connected"_s;
         Loaded result{.view = fail(offline),
                       .routine = fail(offline),
+                      .trigger = fail(offline),
+                      .event = fail(offline),
                       .ddl = fail(offline),
                       .dependencies = fail(offline),
                       .indexMethods = {},
                       .types = {},
-                      .languages = {}};
+                      .languages = {},
+                      .tables = {},
+                      .triggerFunctions = {}};
         if (c) {
-            const bool routine
-                = path.last().kind == kind::Function || path.last().kind == kind::Procedure;
-            if (routine) {
+            const QString k = path.last().kind;
+            const bool routine = k == kind::Function || k == kind::Procedure;
+            if (k == kind::Trigger) {
+                result.trigger = c->catalog().trigger(path);
+                // By its OID from now on (PostgreSQL): what the catalog's DDL takes.
+                ObjectPath read = path;
+                if (result.trigger && !result.trigger->oid.isEmpty())
+                    read.parts.last().oid = result.trigger->oid;
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
+            } else if (k == kind::Event) {
+                result.event = c->catalog().event(path);
+                result.ddl = c->catalog().ddl(path);
+                result.dependencies = c->catalog().dependencies(path);
+            } else if (routine) {
                 result.routine = c->catalog().routine(path);
                 // By its OID from now on: what the catalog's DDL and dependencies take.
                 ObjectPath read = path;
@@ -388,11 +472,13 @@ void ObjectEditor::start()
                 result.ddl = c->catalog().ddl(path);
                 result.dependencies = c->catalog().dependencies(path);
             }
-            if (routine || path.last().kind == kind::MaterializedView) {
+            if (routine || k == kind::MaterializedView || k == kind::Trigger) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
                     result.languages = choices->languages;
+                    result.tables = choices->tables;
+                    result.triggerFunctions = choices->triggerFunctions;
                 }
             }
         }
@@ -411,7 +497,23 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
     if (token != m_token)
         return;
     setLoading(false);
-    if (isRoutine()) {
+    if (kind() == kind::Trigger) {
+        if (!result.trigger) {
+            setError(result.trigger.error().toString());
+            return;
+        }
+        m_triggerBefore = *result.trigger;
+        m_triggerAfter = *result.trigger;
+        m_tables = result.tables;
+        m_triggerFunctions = result.triggerFunctions;
+    } else if (kind() == kind::Event) {
+        if (!result.event) {
+            setError(result.event.error().toString());
+            return;
+        }
+        m_eventBefore = *result.event;
+        m_eventAfter = *result.event;
+    } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
             return;
@@ -461,10 +563,50 @@ void ObjectEditor::loadChoices()
                     return;
                 self->m_types = choices.types;
                 self->m_languages = choices.languages;
+                self->m_tables = choices.tables;
+                self->m_triggerFunctions = choices.triggerFunctions;
                 emit self->definitionChanged();
             },
             Qt::QueuedConnection);
     });
+}
+
+void ObjectEditor::startCreating()
+{
+    const IDialect *dia = dialect();
+    const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+    const QString schema = m_path.find(kind::Schema).isEmpty() ? m_path.find(kind::Database)
+                                                               : m_path.find(kind::Schema);
+    if (kind() == kind::Trigger) {
+        // On the table it was opened from (or one picked in the form), before insert; PostgreSQL
+        // picks a function, the others start with an empty body.
+        TriggerDef def;
+        def.schema = schema;
+        def.table = m_path.find(kind::Table);
+        def.timing = u"BEFORE"_s;
+        def.events = {u"INSERT"_s};
+        if (!f.triggerFunction)
+            def.body = f.triggerOrder ? u"BEGIN\n\nEND"_s : QString();
+        m_triggerBefore = def;
+        m_triggerAfter = def;
+    } else {
+        // Every day from now, kept enabled.
+        EventDef def;
+        def.schema = schema;
+        def.interval = u"1"_s;
+        def.unit = u"DAY"_s;
+        def.body = u"BEGIN\n\nEND"_s;
+        m_eventBefore = def;
+        m_eventAfter = def;
+    }
+    m_createText.clear();
+    m_ddlError.clear();
+    m_dependencies.clear();
+    m_dependenciesError.clear();
+    emit definitionChanged();
+    editsUpdated();
+    if (kind() == kind::Trigger)
+        loadChoices();
 }
 
 void ObjectEditor::resetIndexes()
@@ -618,6 +760,8 @@ void ObjectEditor::reload()
     if (isCreating()) {
         m_before.reset();
         m_routineBefore.reset();
+        m_triggerBefore.reset();
+        m_eventBefore.reset();
         start();
         return;
     }
@@ -625,6 +769,10 @@ void ObjectEditor::reload()
         m_after = *m_before;
     if (m_routineBefore)
         m_routineAfter = *m_routineBefore;
+    if (m_triggerBefore)
+        m_triggerAfter = *m_triggerBefore;
+    if (m_eventBefore)
+        m_eventAfter = *m_eventBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -649,11 +797,29 @@ QVariantMap ObjectEditor::features() const
             {u"routineCharacteristics"_s, f.routineCharacteristics},
             {u"replaceRoutine"_s, f.replaceRoutine},
             {u"routineRename"_s, f.routineRename},
-            {u"routineOverloads"_s, f.routineOverloads}};
+            {u"routineOverloads"_s, f.routineOverloads},
+            {u"triggers"_s, f.triggers},
+            {u"triggerFunction"_s, f.triggerFunction},
+            {u"triggerEvents"_s, f.triggerEvents},
+            {u"triggerTruncate"_s, f.triggerTruncate},
+            {u"triggerStatements"_s, f.triggerStatements},
+            {u"triggerWhen"_s, f.triggerWhen},
+            {u"triggerColumns"_s, f.triggerColumns},
+            {u"triggerEnable"_s, f.triggerEnable},
+            {u"triggerTransitionTables"_s, f.triggerTransitionTables},
+            {u"triggerComments"_s, f.triggerComments},
+            {u"triggerOrder"_s, f.triggerOrder},
+            {u"triggerDefiner"_s, f.triggerDefiner},
+            {u"triggerRename"_s, f.triggerRename},
+            {u"events"_s, f.events}};
 }
 
 QVariantMap ObjectEditor::original() const
 {
+    if (m_triggerBefore)
+        return triggerMap(*m_triggerBefore);
+    if (m_eventBefore)
+        return eventMap(*m_eventBefore);
     if (m_routineBefore)
         return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
@@ -661,6 +827,10 @@ QVariantMap ObjectEditor::original() const
 
 QVariantMap ObjectEditor::values() const
 {
+    if (m_triggerBefore)
+        return triggerMap(m_triggerAfter);
+    if (m_eventBefore)
+        return eventMap(m_eventAfter);
     if (m_routineBefore)
         return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
@@ -669,9 +839,9 @@ QVariantMap ObjectEditor::values() const
 QStringList ObjectEditor::changed() const
 {
     QStringList out;
-    if (m_routineBefore) {
-        const QVariantMap was = routineMap(*m_routineBefore);
-        const QVariantMap now = routineMap(m_routineAfter);
+    if (m_routineBefore || m_triggerBefore || m_eventBefore) {
+        const QVariantMap was = original();
+        const QVariantMap now = values();
         for (auto it = now.cbegin(); it != now.cend(); ++it) {
             if (it.value() != was.value(it.key()))
                 out << it.key();
@@ -695,7 +865,7 @@ QStringList ObjectEditor::changed() const
 
 void ObjectEditor::setRecreate(bool recreate)
 {
-    if (recreate == m_recreate || isCreating() || isRoutine() || m_handEdited
+    if (recreate == m_recreate || isCreating() || !m_before || m_handEdited
         || !lockReason().isEmpty())
         return;
     m_recreate = recreate;
@@ -722,6 +892,20 @@ QString ObjectEditor::lockReason() const
     if (s->info().options.readOnly)
         return tr("The session is read-only.");
     const IDialect *dia = dialect();
+    if (const std::optional<TriggerDef> &trigger = m_triggerBefore; trigger) {
+        if (!dia || !dia->objectEditFeatures().triggers)
+            return tr("Editing triggers is not available for this engine.");
+        if (isSystemSchema(driverId(), trigger->schema))
+            return tr("System triggers can't be changed.");
+        return {};
+    }
+    if (const std::optional<EventDef> &event = m_eventBefore; event) {
+        if (!dia || !dia->objectEditFeatures().events)
+            return tr("Editing events is not available for this engine.");
+        if (isSystemSchema(driverId(), event->schema))
+            return tr("System events can't be changed.");
+        return {};
+    }
     if (m_routineBefore) {
         if (!dia || !dia->objectEditFeatures().routines)
             return tr("Editing functions and procedures is not available for this engine.");
@@ -747,6 +931,79 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
         return false;
     const IDialect *dia = dialect();
     const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+    if (m_triggerBefore) {
+        TriggerDef &t = m_triggerAfter;
+        if (field == u"name")
+            t.name = value.toString().trimmed();
+        else if (field == u"table")
+            t.table = value.toString().trimmed();
+        else if (field == u"timing")
+            t.timing = value.toString().trimmed().toUpper();
+        else if (field == u"events")
+            t.events = orderedEvents(stringsOf(value, true));
+        else if (field == u"updateColumns" && f.triggerColumns)
+            t.updateColumns = stringsOf(value);
+        else if (field == u"forEachRow" && f.triggerStatements)
+            t.forEachRow = value.toBool();
+        else if (field == u"when" && f.triggerWhen)
+            t.when = value.toString();
+        else if (field == u"body" && !f.triggerFunction)
+            t.body = value.toString();
+        else if (field == u"function" && f.triggerFunction)
+            t.function = value.toString().trimmed();
+        else if (field == u"functionArguments" && f.triggerFunction) {
+            QStringList arguments;
+            for (const QVariant &argument : listOf(value))
+                arguments << argument.toString();
+            t.functionArguments = arguments;
+        } else if (field == u"enabled" && f.triggerEnable)
+            t.enabled = value.toString().trimmed().toUpper();
+        else if (field == u"oldTable" && f.triggerTransitionTables)
+            t.oldTable = value.toString().trimmed();
+        else if (field == u"newTable" && f.triggerTransitionTables)
+            t.newTable = value.toString().trimmed();
+        else if (field == u"comment" && f.triggerComments)
+            t.comment = value.toString();
+        else if (field == u"order" && f.triggerOrder)
+            t.order = value.toString().trimmed().toUpper();
+        else if (field == u"orderTrigger" && f.triggerOrder)
+            t.orderTrigger = value.toString().trimmed();
+        else if (field == u"definer" && f.triggerDefiner)
+            t.definer = value.toString().trimmed();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
+    if (m_eventBefore) {
+        EventDef &e = m_eventAfter;
+        if (field == u"name")
+            e.name = value.toString().trimmed();
+        else if (field == u"at")
+            e.at = value.toString().trimmed();
+        else if (field == u"interval")
+            e.interval = value.toString().trimmed();
+        else if (field == u"unit")
+            e.unit = value.toString().trimmed().toUpper();
+        else if (field == u"starts")
+            e.starts = value.toString().trimmed();
+        else if (field == u"ends")
+            e.ends = value.toString().trimmed();
+        else if (field == u"preserve")
+            e.preserve = value.toBool();
+        else if (field == u"status")
+            e.status = value.toString().trimmed().toUpper();
+        else if (field == u"comment")
+            e.comment = value.toString();
+        else if (field == u"definer")
+            e.definer = value.toString().trimmed();
+        else if (field == u"body")
+            e.body = value.toString();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
     if (m_routineBefore) {
         RoutineDef &r = m_routineAfter;
         const bool function = r.kind == kind::Function;
@@ -850,6 +1107,28 @@ RoutineChange ObjectEditor::routineChange() const
     if (isCreating())
         change.before.name.clear();
     change.after = m_routineAfter;
+    return change;
+}
+
+TriggerChange ObjectEditor::triggerChange() const
+{
+    TriggerChange change;
+    if (m_triggerBefore)
+        change.before = *m_triggerBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_triggerAfter;
+    return change;
+}
+
+EventChange ObjectEditor::eventChange() const
+{
+    EventChange change;
+    if (m_eventBefore)
+        change.before = *m_eventBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_eventAfter;
     return change;
 }
 
@@ -959,6 +1238,10 @@ void ObjectEditor::discard()
         m_after = *m_before;
     if (m_routineBefore)
         m_routineAfter = *m_routineBefore;
+    if (m_triggerBefore)
+        m_triggerAfter = *m_triggerBefore;
+    if (m_eventBefore)
+        m_eventAfter = *m_eventBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -971,7 +1254,11 @@ void ObjectEditor::editsUpdated()
     const IDialect *dia = dialect();
     m_plan.reset();
     if (dia && !changed().isEmpty()) {
-        if (m_routineBefore)
+        if (m_triggerBefore)
+            m_plan = dia->triggerChanges(triggerChange());
+        else if (m_eventBefore)
+            m_plan = dia->eventChanges(eventChange());
+        else if (m_routineBefore)
             m_plan = dia->routineChanges(routineChange());
         else if (m_before)
             m_plan = dia->viewChanges(viewChange());
@@ -997,9 +1284,24 @@ void ObjectEditor::apply()
     // A rename or a create moves the tab to the new name; a hand-typed script keeps the path
     // (its names aren't read back).
     ObjectPath newPath = m_path;
-    bool resolve = false; // a PostgreSQL routine to find again by its argument types
+    bool resolve = false; // a PostgreSQL routine or trigger to find again
     if (!m_handEdited && !newPath.isRoot()) {
-        if (m_routineBefore) {
+        if (m_triggerBefore) {
+            // On another table: the path below a table follows it. A PostgreSQL trigger dropped
+            // and created again has another OID: found again by its name on its table.
+            const TriggerChange change = triggerChange();
+            for (ObjectRef &part : newPath.parts) {
+                if (part.kind == kind::Table && part.name != change.after.table) {
+                    part.name = change.after.table;
+                    part.oid.clear();
+                }
+            }
+            newPath.parts.last().name = change.after.name;
+            newPath.parts.last().oid.clear();
+            resolve = true;
+        } else if (m_eventBefore) {
+            newPath.parts.last().name = m_eventAfter.name;
+        } else if (m_routineBefore) {
             const RoutineChange change = routineChange();
             const bool signature = change.after.arguments != change.before.arguments
                 || change.after.returnType != change.before.returnType
@@ -1032,7 +1334,10 @@ void ObjectEditor::apply()
         }
         worker->runTask([self, worker, newPath](IConnection *c) {
             ObjectPath resolved = newPath;
-            if (c) {
+            if (c && newPath.last().kind == kind::Trigger) {
+                if (Result<TriggerDef> t = c->catalog().trigger(newPath); t && !t->oid.isEmpty())
+                    resolved.parts.last().oid = t->oid;
+            } else if (c) {
                 if (Result<RoutineDef> r = c->catalog().routine(newPath); r && !r->oid.isEmpty())
                     resolved.parts.last().oid = r->oid;
             }
@@ -1073,7 +1378,17 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
         emit targetChanged();
     }
     // What was applied stands until the reload brings the server's own definition.
-    if (m_routineBefore) {
+    if (m_triggerBefore) {
+        if (!m_handEdited)
+            m_triggerBefore = m_triggerAfter;
+        else
+            m_triggerAfter = *m_triggerBefore;
+    } else if (m_eventBefore) {
+        if (!m_handEdited)
+            m_eventBefore = m_eventAfter;
+        else
+            m_eventAfter = *m_eventBefore;
+    } else if (m_routineBefore) {
         if (!m_handEdited)
             m_routineBefore = m_routineAfter;
         else

@@ -34,6 +34,12 @@ public:
     // security; anything else drops and creates the routine (MySQL has no CREATE OR REPLACE
     // for routines, nor a rename): destructive, and not one transaction.
     Result<DdlPlan> routineChanges(const RoutineChange &change) const override;
+    // Triggers (decision 259): no ALTER TRIGGER and no rename, so every change drops the
+    // trigger and creates it again (with FOLLOWS / PRECEDES and DEFINER); destructive, as the
+    // old one is gone if the new one fails. Events: CREATE EVENT, and one ALTER EVENT with the
+    // clauses that changed (the name, RENAME TO, too).
+    Result<DdlPlan> triggerChanges(const TriggerChange &change) const override;
+    Result<DdlPlan> eventChanges(const EventChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)

@@ -99,7 +99,15 @@ private:
     Session *session() const;
     const IDialect *dialect() const;
     void replan();
-    void loaded(quint64 token, const Result<ViewDef> &view, const Result<RoutineDef> &routine);
+    // What a rename or drop read of the object, by its kind.
+    struct Read
+    {
+        Result<ViewDef> view;
+        Result<RoutineDef> routine;
+        Result<TriggerDef> trigger;
+        Result<EventDef> event;
+    };
+    void loaded(quint64 token, const Read &read);
     bool isRoutine() const;
     void finished(const QString &error, const QString &failedSql, const ObjectPath &newPath);
 
@@ -115,6 +123,8 @@ private:
     QString m_loadError;
     std::optional<ViewDef> m_view; // rename, refresh: the view as read
     std::optional<RoutineDef> m_routine; // functions and procedures, as read
+    std::optional<TriggerDef> m_trigger; // rename: triggers and events, as read
+    std::optional<EventDef> m_event;
     std::optional<Result<DdlPlan>> m_plan;
     bool m_running = false;
     QString m_error;

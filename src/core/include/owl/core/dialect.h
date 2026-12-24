@@ -214,6 +214,37 @@ Result<void> checkRoutineChange(const RoutineChange &change);
 QString routineArguments(const IDialect &dialect, const QList<RoutineArgument> &arguments,
                          bool defaults, bool modes = true);
 
+// A trigger edit (decision 259): as loaded and as edited; a `before` without a name is one to
+// create.
+struct TriggerChange
+{
+    TriggerDef before;
+    TriggerDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks what every engine needs of a trigger edit, by what it can express: a name, a table, a
+// known timing (INSTEAD OF only for each row), one or more known events (one where the engine
+// takes one), UPDATE OF columns only with UPDATE, a function (PostgreSQL) or a body, the same
+// schema as before; transition tables only on AFTER row triggers.
+struct ObjectEditFeatures;
+Result<void> checkTriggerChange(const TriggerChange &change, const ObjectEditFeatures &features);
+
+// An event edit (decision 259): as loaded and as edited; a `before` without a name is one to
+// create.
+struct EventChange
+{
+    EventDef before;
+    EventDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks an event edit: a name, a body, a schedule (a time, or an interval with a known unit),
+// a known status, the same database as before.
+Result<void> checkEventChange(const EventChange &change);
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -241,6 +272,26 @@ struct ObjectEditFeatures
     bool replaceRoutine = false;
     bool routineRename = false; // ALTER … RENAME TO
     bool routineOverloads = false; // several of one name, told apart by their argument types
+    // Triggers are created, changed, renamed and dropped (decision 259), with what the engine
+    // has of: a function to execute (PostgreSQL) rather than a body, several events, TRUNCATE,
+    // FOR EACH STATEMENT, WHEN, UPDATE OF columns, enabling (ALTER TABLE … ENABLE / DISABLE
+    // TRIGGER), transition tables, comments, FOLLOWS / PRECEDES and DEFINER (MySQL), ALTER
+    // TRIGGER … RENAME TO.
+    bool triggers = false;
+    bool triggerFunction = false;
+    bool triggerEvents = false; // several events in one trigger
+    bool triggerTruncate = false;
+    bool triggerStatements = false;
+    bool triggerWhen = false;
+    bool triggerColumns = false;
+    bool triggerEnable = false;
+    bool triggerTransitionTables = false;
+    bool triggerComments = false;
+    bool triggerOrder = false;
+    bool triggerDefiner = false;
+    bool triggerRename = false;
+    // MySQL events are created, changed (ALTER EVENT, the name too) and dropped.
+    bool events = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -293,6 +344,10 @@ public:
     // What Run… opens in a query tab: SELECT f(:a, …) / CALL p(:a, …), one named parameter per
     // argument the call passes.
     virtual QString routineCall(const RoutineDef &routine) const = 0;
+    // Triggers and events (decision 259); only where objectEditFeatures().triggers / .events.
+    // Dropped through dropObject().
+    virtual Result<DdlPlan> triggerChanges(const TriggerChange &change) const = 0;
+    virtual Result<DdlPlan> eventChanges(const EventChange &change) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -334,7 +389,8 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     ObjectEditFeatures objectEditFeatures() const override { return {}; }
     Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
-    // DROP VIEW / MATERIALIZED VIEW / TABLE with the qualified name (and CASCADE).
+    // DROP VIEW / MATERIALIZED VIEW / TABLE with the qualified name (and CASCADE); DROP
+    // TRIGGER / EVENT with the name in its schema or database.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override; // unsupported
@@ -345,6 +401,8 @@ public:
     // table), CALL schema.p(:a, …) for a procedure; OUT arguments are left out of a function's
     // call and passed as NULL to a procedure.
     QString routineCall(const RoutineDef &routine) const override;
+    Result<DdlPlan> triggerChanges(const TriggerChange &change) const override; // unsupported
+    Result<DdlPlan> eventChanges(const EventChange &change) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

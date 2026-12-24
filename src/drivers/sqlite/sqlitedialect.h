@@ -23,6 +23,9 @@ public:
     // the view is renamed they name the old one, so they are lost, a destructive step.
     ObjectEditFeatures objectEditFeatures() const override;
     Result<DdlPlan> viewChanges(const ViewChange &change) const override;
+    // Triggers (decision 259): no ALTER TRIGGER, so every change drops the trigger and creates
+    // it again, in one transaction.
+    Result<DdlPlan> triggerChanges(const TriggerChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // LIKE ignores case (ASCII letters only); matching case uses instr() / substr() instead,

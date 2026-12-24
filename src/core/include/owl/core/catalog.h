@@ -166,8 +166,37 @@ struct TriggerDef
 {
     QString name;
     QString timing; // BEFORE, AFTER, INSTEAD OF
-    QStringList events; // INSERT, UPDATE, DELETE, TRUNCATE
+    QStringList events; // INSERT, UPDATE, DELETE, TRUNCATE (in that order)
     QString definition; // full CREATE TRIGGER text when the engine provides it
+    // The rest is the trigger's editor's (ICatalog::trigger(), decision 259); a table's
+    // definition (TableDef::triggers) fills the fields above only.
+    QString schema; // PostgreSQL schema / MySQL database / SQLite database ("main")
+    QString table; // the table (or view) it is on, in that schema
+    QStringList updateColumns; // UPDATE OF … (PostgreSQL, SQLite)
+    bool forEachRow = true; // FOR EACH ROW, else FOR EACH STATEMENT (PostgreSQL)
+    QString when; // the WHEN condition as written, without WHEN (PostgreSQL, SQLite)
+    // MySQL: the trigger's statement (BEGIN … END or one statement); SQLite: the statements
+    // between BEGIN and END.
+    QString body;
+    // PostgreSQL: the function it executes, as regproc prints it (schema-qualified outside the
+    // search path), and its arguments (string constants).
+    QString function;
+    QStringList functionArguments;
+    // PostgreSQL: "ORIGIN" (enabled), "ALWAYS", "REPLICA" or "DISABLED"; transition tables
+    // (REFERENCING OLD / NEW TABLE AS …); a constraint trigger (CREATE CONSTRAINT TRIGGER, only
+    // renamed, enabled and commented here); COMMENT ON TRIGGER.
+    QString enabled = QStringLiteral("ORIGIN");
+    QString oldTable;
+    QString newTable;
+    bool constraint = false;
+    QString comment;
+    // MySQL: FOLLOWS / PRECEDES another trigger of the same table, timing and event (read as
+    // FOLLOWS the one before it when it isn't the first), and DEFINER.
+    QString order;
+    QString orderTrigger;
+    QString definer;
+    // PostgreSQL: the pg_trigger OID it was read by; "" otherwise and for a new one.
+    QString oid;
 
     bool operator==(const TriggerDef &) const = default;
 };
@@ -284,6 +313,28 @@ struct RoutineDef
     bool operator==(const RoutineDef &) const = default;
 };
 
+// A MySQL event (decision 259): a statement the event scheduler runs once (`at`) or every
+// `interval` `unit` between `starts` and `ends`. Times are as the server shows them
+// ("2027-01-01 00:00:00") or an expression (CURRENT_TIMESTAMP + INTERVAL 1 DAY).
+struct EventDef
+{
+    QString schema; // the database
+    QString name;
+    QString at; // one time: when; empty for a recurring event
+    QString interval; // recurring: every `interval` `unit` ("1", "'1:30'" for HOUR_MINUTE)
+    QString unit; // YEAR, MONTH, DAY, HOUR, MINUTE, SECOND, … DAY_HOUR…
+    QString starts;
+    QString ends;
+    bool preserve = false; // ON COMPLETION PRESERVE: kept once it has run for the last time
+    // "ENABLED", "DISABLED" or "REPLICA" (disabled on a replica, as a source's events are there).
+    QString status = QStringLiteral("ENABLED");
+    QString comment;
+    QString definer;
+    QString body; // what DO runs
+
+    bool operator==(const EventDef &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -295,6 +346,11 @@ struct EditChoices
     QStringList indexMethods;
     // Languages a function can be written in (PostgreSQL: pg_language; MySQL: "SQL").
     QStringList languages;
+    // A trigger's table to pick: the tables (and views) of the schema or database.
+    QStringList tables;
+    // PostgreSQL: the functions a trigger can execute (returning trigger), as regproc prints
+    // them.
+    QStringList triggerFunctions;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -404,6 +460,11 @@ public:
     virtual Result<QList<DependencyDef>> dependencies(const ObjectPath &path);
     // A function or procedure for its object editor (decision 257). Unsupported by default.
     virtual Result<RoutineDef> routine(const ObjectPath &path);
+    // A trigger, below its table's Triggers group or the database's (decision 259). Unsupported
+    // by default.
+    virtual Result<TriggerDef> trigger(const ObjectPath &path);
+    // A MySQL event (decision 259). Unsupported by default.
+    virtual Result<EventDef> event(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

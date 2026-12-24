@@ -24,8 +24,8 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // 254): the object as read from the catalog and as edited, the statements the dialect makes of
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
 // statements once something is, or what was typed into it by hand (which then takes over until
-// backToForm()). Views and materialized views, functions and procedures (decision 257); the
-// other kinds join with their slices.
+// backToForm()). Views and materialized views, functions and procedures (decision 257),
+// triggers and MySQL events (decision 259); the other kinds join with their slices.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it.
 class ObjectEditor
@@ -72,6 +72,10 @@ class ObjectEditor
     // Functions and procedures: argument and return types, and languages, to pick from.
     Q_PROPERTY(QStringList types READ types NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList languages READ languages NOTIFY definitionChanged FINAL)
+    // Triggers: the tables of the schema / database to put one on, and (PostgreSQL) the
+    // functions it can execute.
+    Q_PROPERTY(QStringList tables READ tables NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QStringList triggerFunctions READ triggerFunctions NOTIFY definitionChanged FINAL)
     // Run…: the call of the routine as it is on the server (SELECT f(:a) / CALL p(:a)); "" for
     // other kinds and a new one.
     Q_PROPERTY(QString callText READ callText NOTIFY definitionChanged FINAL)
@@ -113,7 +117,11 @@ public:
     bool isLoading() const { return m_loading; }
     QString error() const { return m_error; }
     bool isConnected() const;
-    bool isLoaded() const { return m_before.has_value() || m_routineBefore.has_value(); }
+    bool isLoaded() const
+    {
+        return m_before.has_value() || m_routineBefore.has_value() || m_triggerBefore.has_value()
+            || m_eventBefore.has_value();
+    }
     QVariantMap features() const;
     QVariantMap original() const;
     QVariantMap values() const;
@@ -125,6 +133,8 @@ public:
     QStringList indexMethods() const { return m_indexMethods; }
     QStringList types() const { return m_types; }
     QStringList languages() const { return m_languages; }
+    QStringList tables() const { return m_tables; }
+    QStringList triggerFunctions() const { return m_triggerFunctions; }
     QString callText() const;
     QVariantList dependencies() const;
     QString dependenciesError() const { return m_dependenciesError; }
@@ -144,12 +154,15 @@ public:
     ViewChange viewChange() const;
     // The staged function or procedure edit as the dialect takes it.
     RoutineChange routineChange() const;
+    // The staged trigger or event edit as the dialect takes it.
+    TriggerChange triggerChange() const;
+    EventChange eventChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
     // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
-    // object is locked, or the DDL is edited by hand. Lists (arguments, returnsTable, config)
-    // are set whole.
+    // object is locked, or the DDL is edited by hand. Lists (arguments, returnsTable, config,
+    // events, updateColumns, functionArguments) are set whole.
     Q_INVOKABLE bool set(const QString &field, const QVariant &value);
     // A materialized view's indexes (decision 256): a new one (its row), a field of one (name,
     // columns, unique, method, predicate), removing (a new one goes, an existing one is marked
@@ -191,13 +204,19 @@ private:
     {
         Result<ViewDef> view;
         Result<RoutineDef> routine;
+        Result<TriggerDef> trigger;
+        Result<EventDef> event;
         Result<QString> ddl;
         Result<QList<DependencyDef>> dependencies;
         QStringList indexMethods;
         QStringList types;
         QStringList languages;
+        QStringList tables;
+        QStringList triggerFunctions;
     };
     bool isRoutine() const;
+    // What a new object starts as (nothing is read for it but the edit choices).
+    void startCreating();
     // One of a materialized view's indexes as edited: `origin` as read (none: new).
     struct IndexRow
     {
@@ -206,7 +225,7 @@ private:
         bool removed = false;
     };
     void loaded(quint64 token, const Loaded &result);
-    // A new routine's types and languages (nothing else is read for it).
+    // A new routine's or trigger's choices (nothing else is read for it).
     void loadChoices();
     void resetIndexes();
     bool indexesEditable() const;
@@ -226,8 +245,14 @@ private:
     ViewDef m_after;
     std::optional<RoutineDef> m_routineBefore;
     RoutineDef m_routineAfter;
+    std::optional<TriggerDef> m_triggerBefore;
+    TriggerDef m_triggerAfter;
+    std::optional<EventDef> m_eventBefore;
+    EventDef m_eventAfter;
     QStringList m_types;
     QStringList m_languages;
+    QStringList m_tables;
+    QStringList m_triggerFunctions;
     bool m_recreate = false;
     QString m_createText; // ICatalog::ddl()
     QString m_ddlError;

@@ -667,6 +667,139 @@ private slots:
     // What a view uses and what uses it, from pg_depend (decision 256).
     // Functions and procedures (decision 257): read, created, changed in place and through a
     // new signature, renamed, read back equal, dropped.
+    // Triggers (decision 259): read as written by hand (row and statement level, UPDATE OF,
+    // WHEN, arguments, transition tables, disabled, commented); planned against themselves no
+    // change; copied, read back equal; renamed, enabled and commented in place; redefined; their
+    // dependencies; dropped. The edit choices list the table and the function.
+    void triggers()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        exec(u"CREATE TABLE owl_cat.trg_items (id integer PRIMARY KEY, total numeric, "
+             "status text)"_s);
+        exec(u"CREATE FUNCTION owl_cat.trg_log() RETURNS trigger LANGUAGE plpgsql "
+             "AS $$ BEGIN RETURN NEW; END $$"_s);
+        exec(u"CREATE TRIGGER t_row BEFORE INSERT OR UPDATE OF total, status "
+             "ON owl_cat.trg_items FOR EACH ROW WHEN (new.total > 0) "
+             "EXECUTE FUNCTION owl_cat.trg_log('a', 'b c')"_s);
+        exec(u"CREATE TRIGGER t_stmt AFTER DELETE ON owl_cat.trg_items "
+             "REFERENCING OLD TABLE AS gone FOR EACH STATEMENT "
+             "EXECUTE FUNCTION owl_cat.trg_log()"_s);
+        exec(u"ALTER TABLE owl_cat.trg_items DISABLE TRIGGER t_stmt"_s);
+        exec(u"COMMENT ON TRIGGER t_row ON owl_cat.trg_items IS 'Row'"_s);
+
+        const ObjectPath table = nodePath(group::Tables, u"trg_items"_s);
+        QVERIFY(!table.isRoot());
+        const ObjectPath triggers = table.child(ref(kind::Group, group::Triggers));
+        const auto triggerPath = [&](const QString &name) {
+            const Result<QList<ObjectNode>> nodes = cat().children(triggers);
+            const ObjectNode *n = nodes ? byName(*nodes, name) : nullptr;
+            return n ? triggers.child(n->ref) : triggers.child(ref(kind::Trigger, name));
+        };
+        Result<TriggerDef> row = cat().trigger(triggerPath(u"t_row"_s));
+        QVERIFY2(row, qPrintable(row ? QString() : row.error().toString()));
+        QVERIFY(!row->oid.isEmpty());
+        QCOMPARE(row->schema, u"owl_cat"_s);
+        QCOMPARE(row->table, u"trg_items"_s);
+        QCOMPARE(row->timing, u"BEFORE"_s);
+        QCOMPARE(row->events, (QStringList{u"INSERT"_s, u"UPDATE"_s}));
+        QCOMPARE(row->updateColumns, (QStringList{u"total"_s, u"status"_s}));
+        QVERIFY(row->forEachRow);
+        QCOMPARE(row->when, u"new.total > 0::numeric"_s);
+        QCOMPARE(row->function, u"owl_cat.trg_log"_s);
+        QCOMPARE(row->functionArguments, (QStringList{u"a"_s, u"b c"_s}));
+        QCOMPARE(row->enabled, u"ORIGIN"_s);
+        QCOMPARE(row->comment, u"Row"_s);
+        QVERIFY(!row->constraint);
+        Result<TriggerDef> statement = cat().trigger(triggerPath(u"t_stmt"_s));
+        QVERIFY2(statement, qPrintable(statement ? QString() : statement.error().toString()));
+        QCOMPARE(statement->timing, u"AFTER"_s);
+        QCOMPARE(statement->events, QStringList{u"DELETE"_s});
+        QVERIFY(!statement->forEachRow);
+        QCOMPARE(statement->oldTable, u"gone"_s);
+        QVERIFY(statement->newTable.isEmpty());
+        QVERIFY(statement->functionArguments.isEmpty());
+        QCOMPARE(statement->enabled, u"DISABLED"_s);
+        // By name on its table too (a new one has no OID yet).
+        Result<TriggerDef> byNameOnly
+            = cat().trigger(triggers.child(ref(kind::Trigger, u"t_row"_s)));
+        QVERIFY(byNameOnly);
+        QCOMPARE(byNameOnly->oid, row->oid);
+
+        // Planned against itself, no change; copied, read back the same.
+        for (const TriggerDef *t : {&*row, &*statement}) {
+            const Result<DdlPlan> same = dialect.triggerChanges({.before = *t, .after = *t});
+            QVERIFY(same);
+            QVERIFY(same->steps.isEmpty());
+            TriggerDef copy = *t;
+            copy.name += u"_copy"_s;
+            TriggerChange create;
+            create.before.schema = t->schema;
+            create.after = copy;
+            runPlan(dialect.triggerChanges(create));
+            Result<TriggerDef> back = cat().trigger(triggers.child(ref(kind::Trigger, copy.name)));
+            QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+            back->oid = copy.oid;
+            back->definition = copy.definition;
+            QCOMPARE(*back, copy);
+            runPlan(dialect.dropObject(triggers.child(ref(kind::Trigger, copy.name)), false));
+        }
+
+        // In place: renamed, enabled always, comment dropped.
+        TriggerChange change{.before = *row, .after = *row};
+        change.after.name = u"t_row2"_s;
+        change.after.enabled = u"ALWAYS"_s;
+        change.after.comment.clear();
+        Result<DdlPlan> plan = dialect.triggerChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 3);
+        runPlan(plan);
+        Result<TriggerDef> renamed = cat().trigger(triggers.child(ref(kind::Trigger, u"t_row2"_s)));
+        QVERIFY2(renamed, qPrintable(renamed ? QString() : renamed.error().toString()));
+        QCOMPARE(renamed->oid, row->oid); // the same trigger
+        QCOMPARE(renamed->enabled, u"ALWAYS"_s);
+        QVERIFY(renamed->comment.isEmpty());
+
+        // Redefined: dropped and created again, its state kept.
+        change = TriggerChange{.before = *renamed, .after = *renamed};
+        change.after.timing = u"AFTER"_s;
+        change.after.events = {u"UPDATE"_s, u"DELETE"_s};
+        change.after.updateColumns.clear();
+        change.after.when = u"old.total > 1"_s; // DELETE: no NEW
+        change.after.functionArguments = {u"x"_s};
+        runPlan(dialect.triggerChanges(change));
+        Result<TriggerDef> redefined
+            = cat().trigger(triggers.child(ref(kind::Trigger, u"t_row2"_s)));
+        QVERIFY2(redefined, qPrintable(redefined ? QString() : redefined.error().toString()));
+        QVERIFY(redefined->oid != row->oid);
+        QCOMPARE(redefined->timing, u"AFTER"_s);
+        QCOMPARE(redefined->events, (QStringList{u"UPDATE"_s, u"DELETE"_s}));
+        QCOMPARE(redefined->when, u"old.total > 1::numeric"_s);
+        QCOMPARE(redefined->functionArguments, QStringList{u"x"_s});
+        QCOMPARE(redefined->enabled, u"ALWAYS"_s);
+
+        // It uses its table and its function.
+        const Result<QList<DependencyDef>> uses = cat().dependencies(triggerPath(u"t_row2"_s));
+        QVERIFY2(uses, qPrintable(uses ? QString() : uses.error().toString()));
+        QCOMPARE(uses->size(), 2);
+        QCOMPARE(uses->at(0).object.path.last().name, u"trg_items"_s);
+        QCOMPARE(uses->at(1).object.path.last().kind, QString(kind::Function));
+        QCOMPARE(uses->at(1).object.path.last().name, u"trg_log"_s);
+        QVERIFY(!uses->at(1).usedBy);
+
+        const Result<EditChoices> choices = cat().editChoices(schemaPath());
+        QVERIFY(choices);
+        QVERIFY(choices->tables.contains(u"trg_items"_s));
+        QVERIFY(choices->triggerFunctions.contains(u"owl_cat.trg_log"_s));
+
+        runPlan(dialect.dropObject(triggerPath(u"t_row2"_s), false));
+        runPlan(dialect.dropObject(triggerPath(u"t_stmt"_s), false));
+        const Result<QList<ObjectNode>> left = cat().children(triggers);
+        QVERIFY(left);
+        QVERIFY(left->isEmpty());
+        exec(u"DROP TABLE owl_cat.trg_items"_s);
+        exec(u"DROP FUNCTION owl_cat.trg_log()"_s);
+    }
+
     void routines()
     {
         const IDialect &dialect = m_driver.dialect();

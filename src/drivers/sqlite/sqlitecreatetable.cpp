@@ -291,4 +291,122 @@ std::optional<CreateViewInfo> parseCreateView(const QString &sql)
     return out;
 }
 
+std::optional<CreateTriggerInfo> parseCreateTrigger(const QString &sql)
+{
+    const std::optional<QList<Token>> lexed = tokenize(sql);
+    if (!lexed)
+        return std::nullopt;
+    const QList<Token> &tokens = *lexed;
+    // CREATE [TEMP | TEMPORARY] TRIGGER [IF NOT EXISTS] [schema .] name
+    // [BEFORE | AFTER | INSTEAD OF] DELETE | INSERT | UPDATE [OF columns] ON table
+    // [FOR EACH ROW] [WHEN expression] BEGIN statements END
+    qsizetype i = 0;
+    const auto word = [&](QLatin1StringView w) {
+        if (i < tokens.size() && isWord(tokens.at(i), w)) {
+            ++i;
+            return true;
+        }
+        return false;
+    };
+    const auto isName = [&](qsizetype at) {
+        return at < tokens.size()
+            && (tokens.at(at).kind == Token::Kind::Word || tokens.at(at).kind == Token::Kind::Quoted
+                || tokens.at(at).kind == Token::Kind::String);
+    };
+    // [schema .] name: the name.
+    const auto name = [&]() -> std::optional<QString> {
+        if (!isName(i))
+            return std::nullopt;
+        QString out = tokens.at(i).text;
+        ++i;
+        if (i < tokens.size() && isPunct(tokens.at(i), u'.')) {
+            if (!isName(i + 1))
+                return std::nullopt;
+            out = tokens.at(i + 1).text;
+            i += 2;
+        }
+        return out;
+    };
+    if (!word(QLatin1StringView("CREATE")))
+        return std::nullopt;
+    if (!word(QLatin1StringView("TEMP")))
+        word(QLatin1StringView("TEMPORARY"));
+    if (!word(QLatin1StringView("TRIGGER")))
+        return std::nullopt;
+    if (word(QLatin1StringView("IF"))
+        && !(word(QLatin1StringView("NOT")) && word(QLatin1StringView("EXISTS"))))
+        return std::nullopt;
+    CreateTriggerInfo out;
+    const std::optional<QString> triggerName = name();
+    if (!triggerName)
+        return std::nullopt;
+    out.name = *triggerName;
+    // No timing is BEFORE.
+    out.timing = QStringLiteral("BEFORE");
+    if (word(QLatin1StringView("AFTER")))
+        out.timing = QStringLiteral("AFTER");
+    else if (word(QLatin1StringView("INSTEAD")))
+        out.timing = word(QLatin1StringView("OF")) ? QStringLiteral("INSTEAD OF") : QString();
+    else
+        word(QLatin1StringView("BEFORE"));
+    if (out.timing.isEmpty())
+        return std::nullopt;
+    for (const QLatin1StringView event :
+         {QLatin1StringView("DELETE"), QLatin1StringView("INSERT"), QLatin1StringView("UPDATE")}) {
+        if (word(event)) {
+            out.event = event;
+            break;
+        }
+    }
+    if (out.event.isEmpty())
+        return std::nullopt;
+    if (out.event == u"UPDATE" && word(QLatin1StringView("OF"))) {
+        while (isName(i)) {
+            out.updateColumns << tokens.at(i).text;
+            ++i;
+            if (i >= tokens.size() || !isPunct(tokens.at(i), u','))
+                break;
+            ++i;
+        }
+        if (out.updateColumns.isEmpty())
+            return std::nullopt;
+    }
+    if (!word(QLatin1StringView("ON")))
+        return std::nullopt;
+    const std::optional<QString> table = name();
+    if (!table)
+        return std::nullopt;
+    out.table = *table;
+    if (word(QLatin1StringView("FOR"))
+        && !(word(QLatin1StringView("EACH")) && word(QLatin1StringView("ROW"))))
+        return std::nullopt;
+    // WHEN runs up to the BEGIN outside parentheses; the body from there to the last END.
+    qsizetype begin = -1;
+    const qsizetype whenAt
+        = i < tokens.size() && isWord(tokens.at(i), QLatin1StringView("WHEN")) ? i : -1;
+    int depth = 0;
+    for (qsizetype j = i; j < tokens.size(); ++j) {
+        if (isPunct(tokens.at(j), u'('))
+            ++depth;
+        else if (isPunct(tokens.at(j), u')'))
+            --depth;
+        else if (depth == 0 && isWord(tokens.at(j), QLatin1StringView("BEGIN"))) {
+            begin = j;
+            break;
+        }
+    }
+    if (begin < 0 || (whenAt < 0 && begin != i) || begin == whenAt + 1)
+        return std::nullopt;
+    if (whenAt >= 0)
+        out.when = sql.mid(tokens.at(whenAt).end, tokens.at(begin).start - tokens.at(whenAt).end)
+                       .trimmed();
+    qsizetype end = tokens.size() - 1;
+    while (end > begin && isPunct(tokens.at(end), u';'))
+        --end;
+    if (end <= begin || !isWord(tokens.at(end), QLatin1StringView("END")))
+        return std::nullopt;
+    out.body = sql.mid(tokens.at(begin).end, tokens.at(end).start - tokens.at(begin).end).trimmed();
+    return out;
+}
+
 } // namespace owl::sqlite

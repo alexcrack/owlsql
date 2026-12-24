@@ -1307,6 +1307,213 @@ private slots:
         editsRoutines(m_mysql, std::make_shared<mysql::MySqlDriver>());
     }
 
+    // Triggers through the object editor and Drop… / Rename… (decision 259): created under a
+    // table (a function on PostgreSQL, a body on MySQL), changed, renamed (the same trigger on
+    // PostgreSQL), dropped. On MySQL, an event too: created, rescheduled, renamed, dropped.
+    void editsTriggers(const test::TestServer &server, const std::shared_ptr<IDriver> &driver)
+    {
+        const bool pg = driver->id() == u"postgres";
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(server.params));
+            exec(*admin,
+                 pg ? u"DROP SCHEMA IF EXISTS owl_trg CASCADE"_s
+                    : u"DROP DATABASE IF EXISTS owl_trg"_s);
+            exec(*admin, pg ? u"CREATE SCHEMA owl_trg"_s : u"CREATE DATABASE owl_trg"_s);
+            exec(*admin,
+                 u"CREATE TABLE owl_trg.item (id INTEGER PRIMARY KEY, price NUMERIC(8, 2), "
+                 "touched INTEGER)"_s);
+            if (pg)
+                exec(*admin,
+                     u"CREATE FUNCTION owl_trg.touch() RETURNS trigger LANGUAGE plpgsql "
+                     "AS $$ BEGIN NEW.touched := 1; RETURN NEW; END $$"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"trigger-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(server, {});
+        m_secrets.write(info.id, secret::Password, server.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        ObjectPath container;
+        if (pg)
+            container
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = server.params.database, .oid = {}})
+                      .child({.kind = kind::Schema, .name = u"owl_trg"_s, .oid = {}});
+        else
+            container
+                = ObjectPath{}.child({.kind = kind::Database, .name = u"owl_trg"_s, .oid = {}});
+        const ObjectPath triggers
+            = container.child({.kind = kind::Group, .name = group::Tables, .oid = {}})
+                  .child({.kind = kind::Table, .name = u"item"_s, .oid = {}})
+                  .child({.kind = kind::Group, .name = group::Triggers, .oid = {}});
+
+        // New, under the table: it starts on that table.
+        ObjectEditor created(&manager);
+        created.setSessionId(info.id);
+        created.setPath(triggers.child({.kind = kind::Trigger, .name = {}, .oid = {}}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QCOMPARE(created.values().value(u"table"_s).toString(), u"item"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(created.tables().contains(u"item"_s), 15000);
+        QVERIFY(created.set(u"name"_s, u"item_touch"_s));
+        QVERIFY(created.set(u"events"_s, QStringList{u"UPDATE"_s}));
+        if (pg) {
+            QVERIFY(created.triggerFunctions().contains(u"owl_trg.touch"_s));
+            QVERIFY(created.set(u"function"_s, u"owl_trg.touch"_s));
+            QVERIFY(created.set(u"when"_s, u"new.price > 0"_s));
+            QVERIFY(!created.set(u"order"_s, u"FOLLOWS"_s)); // MySQL's
+        } else {
+            QVERIFY(created.set(u"body"_s, u"SET NEW.touched = 1"_s));
+            QVERIFY(!created.set(u"when"_s, u"NEW.price > 0"_s)); // PostgreSQL's
+        }
+        QVERIFY2(created.previewError().isEmpty(), qPrintable(created.previewError()));
+        QCOMPARE(created.statements().size(), 1);
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(createdSpy.count(), 1, 15000);
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        const ObjectPath touchPath = ObjectPath::fromVariant(createdSpy.first().first().toList());
+        QCOMPARE(touchPath.last().name, u"item_touch"_s);
+        QCOMPARE(touchPath.last().oid.isEmpty(), !pg); // found again: the tree's OID
+
+        // Open it, change its timing: dropped and created (one transaction on PostgreSQL).
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(touchPath.toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isLoaded(), 15000);
+        QCOMPARE(editor.lockReason(), QString());
+        QCOMPARE(editor.original().value(u"timing"_s).toString(), u"BEFORE"_s);
+        QCOMPARE(editor.original().value(u"events"_s).toStringList(), QStringList{u"UPDATE"_s});
+        QVERIFY(!editor.ddl().isEmpty());
+        QVERIFY(editor.set(u"events"_s, QStringList{u"INSERT"_s, u"UPDATE"_s}));
+        QCOMPARE(editor.previewError().isEmpty(), pg); // one event per MySQL trigger
+        if (!pg) {
+            QVERIFY(editor.set(u"events"_s, QStringList{u"INSERT"_s}));
+            QVERIFY2(editor.previewError().isEmpty(), qPrintable(editor.previewError()));
+        }
+        QCOMPARE(editor.destructive().isEmpty(), pg);
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            editor.original().value(u"events"_s).toStringList().contains(u"INSERT"_s)
+                && !editor.isLoading(),
+            15000);
+
+        // Rename…: in place on PostgreSQL (the OID stays), dropped and created on MySQL.
+        const ObjectPath current = ObjectPath::fromVariant(editor.path());
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, current.toVariant(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"item_stamp"_s);
+        QCOMPARE(rename.statements().size(), pg ? 1 : 2);
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        const ObjectPath stampPath = ObjectPath::fromVariant(renamed.first().first().toList());
+        QCOMPARE(stampPath.last().name, u"item_stamp"_s);
+        if (pg)
+            QCOMPARE(stampPath.last().oid, current.last().oid);
+
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, stampPath.toVariant(), u"drop"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!drop.isLoading(), 15000);
+        QCOMPARE(drop.lockReason(), QString());
+        QCOMPARE(drop.statements(),
+                 QStringList{pg ? u"DROP TRIGGER \"item_stamp\" ON \"owl_trg\".\"item\""_s
+                                : u"DROP TRIGGER `owl_trg`.`item_stamp`"_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+
+        if (!pg) {
+            const ObjectPath events
+                = container.child({.kind = kind::Group, .name = group::Events, .oid = {}});
+            ObjectEditor event(&manager);
+            event.setSessionId(info.id);
+            event.setPath(events.child({.kind = kind::Event, .name = {}, .oid = {}}).toVariant());
+            event.componentComplete();
+            QTRY_VERIFY(event.isLoaded());
+            QCOMPARE(event.lockReason(), QString());
+            QCOMPARE(event.values().value(u"unit"_s).toString(), u"DAY"_s);
+            QVERIFY(event.set(u"name"_s, u"nightly"_s));
+            QVERIFY(event.set(u"body"_s, u"UPDATE owl_trg.item SET touched = 0"_s));
+            QVERIFY(event.set(u"status"_s, u"DISABLED"_s));
+            QVERIFY2(event.previewError().isEmpty(), qPrintable(event.previewError()));
+            QSignalSpy eventApplied(&event, &ObjectEditor::applied);
+            event.apply();
+            QTRY_COMPARE_WITH_TIMEOUT(eventApplied.count(), 1, 15000);
+            QVERIFY2(event.applyError().isEmpty(), qPrintable(event.applyError()));
+            QTRY_VERIFY_WITH_TIMEOUT(!event.isCreating() && !event.isLoading()
+                                         && event.original().value(u"name"_s) == u"nightly"_s,
+                                     15000);
+            QCOMPARE(event.original().value(u"status"_s).toString(), u"DISABLED"_s);
+            // Every 2 hours: one ALTER EVENT.
+            QVERIFY(event.set(u"interval"_s, u"2"_s));
+            QVERIFY(event.set(u"unit"_s, u"HOUR"_s));
+            QCOMPARE(event.statements().size(), 1);
+            QVERIFY(event.destructive().isEmpty());
+            event.apply();
+            QTRY_COMPARE_WITH_TIMEOUT(eventApplied.count(), 2, 15000);
+            QVERIFY2(event.applyError().isEmpty(), qPrintable(event.applyError()));
+            QTRY_VERIFY_WITH_TIMEOUT(
+                event.original().value(u"unit"_s) == u"HOUR"_s && !event.isLoading(), 15000);
+
+            const ObjectPath nightly = ObjectPath::fromVariant(event.path());
+            ObjectAction renameEvent(&manager);
+            renameEvent.prepare(info.id, nightly.toVariant(), u"rename"_s);
+            QTRY_VERIFY_WITH_TIMEOUT(!renameEvent.isLoading(), 15000);
+            QCOMPARE(renameEvent.lockReason(), QString());
+            renameEvent.setNewName(u"bihourly"_s);
+            QCOMPARE(renameEvent.statements().size(), 1);
+            QSignalSpy eventRenamed(&renameEvent, &ObjectAction::done);
+            renameEvent.run();
+            QTRY_COMPARE_WITH_TIMEOUT(eventRenamed.count(), 1, 15000);
+            QCOMPARE(renameEvent.error(), QString());
+            const ObjectPath bihourly
+                = ObjectPath::fromVariant(eventRenamed.first().first().toList());
+            QCOMPARE(bihourly.last().name, u"bihourly"_s);
+            ObjectAction dropEvent(&manager);
+            dropEvent.prepare(info.id, bihourly.toVariant(), u"drop"_s);
+            QTRY_VERIFY_WITH_TIMEOUT(!dropEvent.isLoading(), 15000);
+            QCOMPARE(dropEvent.statements(), QStringList{u"DROP EVENT `owl_trg`.`bihourly`"_s});
+            QSignalSpy eventDropped(&dropEvent, &ObjectAction::done);
+            dropEvent.run();
+            QTRY_COMPARE_WITH_TIMEOUT(eventDropped.count(), 1, 15000);
+            QCOMPARE(dropEvent.error(), QString());
+        }
+        manager.close(info.id);
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(server.params));
+        exec(*admin, pg ? u"DROP SCHEMA owl_trg CASCADE"_s : u"DROP DATABASE owl_trg"_s);
+    }
+
+    void editsTriggersPostgres()
+    {
+        need(m_pg);
+        editsTriggers(m_pg, std::make_shared<postgres::PgDriver>());
+    }
+
+    void editsTriggersMySql()
+    {
+        need(m_mysql);
+        editsTriggers(m_mysql, std::make_shared<mysql::MySqlDriver>());
+    }
+
     // A materialized view through the object editor and Drop… / Rename… / Refresh…
     // (database-objects.md §3.1, decision 256): created with an index, its rows and indexes
     // changed in place, its dependencies listed, refreshed concurrently, renamed and dropped.

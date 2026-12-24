@@ -24,6 +24,8 @@ public:
     Result<QString> ddl(const ObjectPath &path) override;
     // The CREATE VIEW text split into column list and query, and the view's triggers.
     Result<ViewDef> view(const ObjectPath &path) override;
+    // A trigger read from its CREATE TRIGGER text (decision 259).
+    Result<TriggerDef> trigger(const ObjectPath &path) override;
     Result<QList<DependencyDef>> dependencies(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;

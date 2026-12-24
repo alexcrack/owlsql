@@ -526,6 +526,136 @@ private slots:
     // What a view uses and what uses it, from VIEW_TABLE_USAGE (MySQL 8.0.13+; decision 256).
     // Functions and procedures (decision 257): read, recreated from what was read, changed in
     // place (ALTER) and by drop and create, dropped.
+    // Triggers (decision 259): read from the database's group and the table's, with the order
+    // as FOLLOWS the one before; planned against themselves no change; copied and read back
+    // equal; renamed (dropped and created); their table as what they use. Events: read, created
+    // once at a time, altered (renamed, recurring, disabled on replicas), dropped.
+    void triggersAndEvents()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        const ObjectPath triggers = groupPath(group::Triggers);
+        const auto trigger = [&](const QString &name) {
+            return triggers.child(ref(kind::Trigger, name));
+        };
+        exec(u"CREATE TRIGGER owl_cat.customer_trim BEFORE UPDATE ON owl_cat.customer "
+             "FOR EACH ROW FOLLOWS customer_touch "
+             "BEGIN SET NEW.email = LOWER(NEW.email); END"_s);
+        Result<TriggerDef> touch = cat().trigger(trigger(u"customer_touch"_s));
+        QVERIFY2(touch, qPrintable(touch ? QString() : touch.error().toString()));
+        QCOMPARE(touch->schema, u"owl_cat"_s);
+        QCOMPARE(touch->table, u"customer"_s);
+        QCOMPARE(touch->timing, u"BEFORE"_s);
+        QCOMPARE(touch->events, QStringList{u"UPDATE"_s});
+        QCOMPARE(touch->body, u"SET NEW.name = TRIM(NEW.name)"_s);
+        QVERIFY(touch->order.isEmpty()); // the first
+        QVERIFY(!touch->definer.isEmpty());
+        Result<TriggerDef> trim = cat().trigger(trigger(u"customer_trim"_s));
+        QVERIFY2(trim, qPrintable(trim ? QString() : trim.error().toString()));
+        QCOMPARE(trim->order, u"FOLLOWS"_s);
+        QCOMPARE(trim->orderTrigger, u"customer_touch"_s);
+        QCOMPARE(trim->body, u"BEGIN SET NEW.email = LOWER(NEW.email); END"_s);
+        // Below its table too, not below another one.
+        const ObjectPath customerTriggers
+            = tablePath(u"customer"_s).child(ref(kind::Group, group::Triggers));
+        QVERIFY(cat().trigger(customerTriggers.child(ref(kind::Trigger, u"customer_trim"_s))));
+        QVERIFY(!cat().trigger(tablePath(u"orders"_s)
+                                   .child(ref(kind::Group, group::Triggers))
+                                   .child(ref(kind::Trigger, u"customer_trim"_s))));
+
+        for (const TriggerDef *t : {&*touch, &*trim}) {
+            const Result<DdlPlan> same = dialect.triggerChanges({.before = *t, .after = *t});
+            QVERIFY(same);
+            QVERIFY(same->steps.isEmpty());
+        }
+        TriggerDef copy = *trim;
+        copy.name = u"customer_trim_copy"_s;
+        TriggerChange create;
+        create.before.schema = copy.schema;
+        create.after = copy;
+        runPlan(dialect.triggerChanges(create));
+        Result<TriggerDef> back = cat().trigger(trigger(copy.name));
+        QVERIFY2(back, qPrintable(back ? QString() : back.error().toString()));
+        QCOMPARE(*back, copy); // placed right after customer_touch, as FOLLOWS says
+        runPlan(dialect.dropObject(trigger(copy.name), false));
+
+        // Renamed: dropped and created again, in the same place.
+        TriggerChange change{.before = *trim, .after = *trim};
+        change.after.name = u"customer_lower"_s;
+        Result<DdlPlan> plan = dialect.triggerChanges(change);
+        QVERIFY(plan);
+        QVERIFY(plan->steps.first().destructive);
+        runPlan(plan);
+        Result<TriggerDef> lower = cat().trigger(trigger(u"customer_lower"_s));
+        QVERIFY2(lower, qPrintable(lower ? QString() : lower.error().toString()));
+        QCOMPARE(lower->orderTrigger, u"customer_touch"_s);
+        QVERIFY(!cat().trigger(trigger(u"customer_trim"_s)));
+
+        const Result<QList<DependencyDef>> uses = cat().dependencies(trigger(u"customer_lower"_s));
+        QVERIFY2(uses, qPrintable(uses ? QString() : uses.error().toString()));
+        QCOMPARE(uses->size(), 1);
+        QCOMPARE(uses->first().object.path.last().name, u"customer"_s);
+        const Result<EditChoices> choices = cat().editChoices(dbPath());
+        QVERIFY(choices);
+        QVERIFY(choices->tables.contains(u"customer"_s));
+        QVERIFY(!choices->tables.contains(u"big_orders"_s)); // no triggers on views
+        runPlan(dialect.dropObject(trigger(u"customer_lower"_s), false));
+
+        // Events.
+        const ObjectPath events = groupPath(group::Events);
+        const auto event = [&](const QString &name) {
+            return events.child(ref(kind::Event, name));
+        };
+        Result<EventDef> cleanup = cat().event(event(u"cleanup"_s));
+        QVERIFY2(cleanup, qPrintable(cleanup ? QString() : cleanup.error().toString()));
+        QCOMPARE(cleanup->schema, u"owl_cat"_s);
+        QVERIFY(cleanup->at.isEmpty());
+        QCOMPARE(cleanup->interval, u"1"_s);
+        QCOMPARE(cleanup->unit, u"DAY"_s);
+        QVERIFY(!cleanup->starts.isEmpty()); // when it was created
+        QVERIFY(cleanup->ends.isEmpty());
+        QCOMPARE(cleanup->status, u"ENABLED"_s);
+        QVERIFY(!cleanup->preserve);
+        QCOMPARE(cleanup->body, u"DELETE FROM owl_cat.orders WHERE amount < 0"_s);
+        QVERIFY(dialect.eventChanges({.before = *cleanup, .after = *cleanup})->steps.isEmpty());
+
+        EventDef once;
+        once.schema = u"owl_cat"_s;
+        once.name = u"once_later"_s;
+        once.at = u"2037-01-01 00:00:00"_s; // TIMESTAMP: before 2038 on 5.7 and MariaDB 10.6
+        once.preserve = true;
+        once.status = u"DISABLED"_s;
+        once.comment = u"Far away"_s;
+        once.definer = cleanup->definer;
+        once.body = u"DELETE FROM owl_cat.orders WHERE amount < -1"_s;
+        EventChange createEvent;
+        createEvent.before.schema = once.schema;
+        createEvent.after = once;
+        runPlan(dialect.eventChanges(createEvent));
+        Result<EventDef> read = cat().event(event(u"once_later"_s));
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QCOMPARE(*read, once);
+
+        // One ALTER EVENT: renamed, every hour from a time, disabled on replicas.
+        EventChange alter{.before = *read, .after = *read};
+        alter.after.name = u"hourly"_s;
+        alter.after.at.clear();
+        alter.after.interval = u"2"_s;
+        alter.after.unit = u"HOUR"_s;
+        alter.after.starts = u"2037-01-01 00:00:00"_s;
+        alter.after.status = u"REPLICA"_s;
+        plan = dialect.eventChanges(alter);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 1);
+        runPlan(plan);
+        Result<EventDef> hourly = cat().event(event(u"hourly"_s));
+        QVERIFY2(hourly, qPrintable(hourly ? QString() : hourly.error().toString()));
+        QCOMPARE(*hourly, alter.after);
+        QVERIFY(!cat().event(event(u"once_later"_s)));
+        QVERIFY(cat().dependencies(event(u"hourly"_s))->isEmpty());
+        runPlan(dialect.dropObject(event(u"hourly"_s), false));
+        QCOMPARE(names(*cat().children(events)), QStringList{u"cleanup"_s});
+    }
+
     void routines()
     {
         const IDialect &dialect = m_driver.dialect();
