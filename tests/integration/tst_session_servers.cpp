@@ -1658,6 +1658,139 @@ private slots:
         manager.close(info.id);
     }
 
+    // A sequence through the object editor and Rename… / Set value… / Drop… (decision 261):
+    // created owned by a column, its options changed in one ALTER SEQUENCE, its dependents
+    // listed, renamed (the OID kept), restarted and dropped.
+    void editsSequencePostgres()
+    {
+        need(m_pg);
+        auto driver = std::make_shared<postgres::PgDriver>();
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(m_pg.params));
+            exec(*admin, u"DROP SCHEMA IF EXISTS owl_seq CASCADE"_s);
+            exec(*admin, u"CREATE SCHEMA owl_seq"_s);
+            exec(*admin, u"CREATE TABLE owl_seq.ticket (no bigint PRIMARY KEY, note text)"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"sequence-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(m_pg, {});
+        m_secrets.write(info.id, secret::Password, m_pg.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath group
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = m_pg.params.database, .oid = {}})
+                  .child({.kind = kind::Schema, .name = u"owl_seq"_s, .oid = {}})
+                  .child({.kind = kind::Group, .name = group::Sequences, .oid = {}});
+        const auto pathOf = [&](const QString &name) {
+            return group.child({.kind = kind::Sequence, .name = name, .oid = {}});
+        };
+
+        // New: a bigint counting from 1000, owned by ticket.no.
+        ObjectEditor created(&manager);
+        created.setSessionId(info.id);
+        created.setPath(pathOf({}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QCOMPARE(created.values().value(u"dataType"_s).toString(), u"bigint"_s);
+        QTRY_VERIFY(created.tables().contains(u"ticket"_s));
+        QVERIFY(created.set(u"name"_s, u"ticket_no"_s));
+        QVERIFY(created.set(u"start"_s, u"1000"_s));
+        QVERIFY(created.set(u"ownedByTable"_s, u"ticket"_s));
+        QVERIFY(created.set(u"ownedByColumn"_s, u"no"_s));
+        QVERIFY(!created.set(u"lastValue"_s, u"5"_s)); // read-only
+        QCOMPARE(created.statements(),
+                 QStringList{u"CREATE SEQUENCE \"owl_seq\".\"ticket_no\"\nAS bigint\n"
+                             "START WITH 1000\nOWNED BY \"owl_seq\".\"ticket\".\"no\""_s});
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(createdSpy.count(), 1, 15000);
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QVERIFY(!created.isCreating());
+
+        // Open it: the table owning it uses it; an integer stepping by 10, with a comment.
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(pathOf(u"ticket_no"_s).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isLoaded(), 15000);
+        QCOMPARE(editor.original().value(u"start"_s).toString(), u"1000"_s);
+        QCOMPARE(editor.original().value(u"ownedByColumn"_s).toString(), u"no"_s);
+        QVERIFY(editor.ddl().startsWith(u"CREATE SEQUENCE owl_seq.ticket_no AS bigint"_s));
+        QCOMPARE(editor.dependencies().size(), 1);
+        QCOMPARE(editor.dependencies().first().toMap().value(u"name"_s).toString(), u"ticket"_s);
+        QVERIFY(editor.dependencies().first().toMap().value(u"usedBy"_s).toBool());
+        QVERIFY(editor.set(u"dataType"_s, u"integer"_s));
+        QVERIFY(editor.set(u"increment"_s, u"10"_s));
+        QVERIFY(editor.set(u"comment"_s, u"Ticket numbers"_s));
+        QCOMPARE(editor.statements().size(), 2);
+        QVERIFY(editor.destructive().isEmpty());
+        editor.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.isApplying(), 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            editor.original().value(u"maximum"_s).toString() == u"2147483647"_s, 15000);
+        QCOMPARE(editor.original().value(u"increment"_s).toString(), u"10"_s);
+        QCOMPARE(editor.changeCount(), 0);
+
+        // Rename… (the OID stays), Set value…, Drop….
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, pathOf(u"ticket_no"_s).toVariant(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"ticket_seq"_s);
+        QCOMPARE(rename.statements(),
+                 QStringList{u"ALTER SEQUENCE \"owl_seq\".\"ticket_no\" RENAME TO "
+                             "\"ticket_seq\""_s});
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        ObjectAction restart(&manager);
+        restart.prepare(info.id, pathOf(u"ticket_seq"_s).toVariant(), u"restart"_s);
+        QCOMPARE(restart.lockReason(), QString());
+        QCOMPARE(restart.statements(),
+                 QStringList{u"ALTER SEQUENCE \"owl_seq\".\"ticket_seq\" RESTART"_s});
+        restart.setValue(u"77"_s);
+        QCOMPARE(restart.destructive().size(), 1);
+        QSignalSpy restarted(&restart, &ObjectAction::done);
+        restart.run();
+        QTRY_COMPARE_WITH_TIMEOUT(restarted.count(), 1, 15000);
+        QCOMPARE(restart.error(), QString());
+        {
+            std::unique_ptr<IConnection> check = driver->createConnection();
+            QVERIFY(check->open(m_pg.params));
+            Statement next;
+            next.sql = u"SELECT nextval('owl_seq.ticket_seq')"_s;
+            Result<std::unique_ptr<IResultCursor>> c = check->execute(next, {});
+            QVERIFY(c);
+            const Result<RowBatch> batch = (*c)->fetch(1);
+            (*c)->close();
+            QVERIFY(batch && batch->rowCount() == 1);
+            QCOMPARE(batch->at(0, 0).toInt(), 77);
+        }
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, pathOf(u"ticket_seq"_s).toVariant(), u"drop"_s);
+        QCOMPARE(drop.statements(), QStringList{u"DROP SEQUENCE \"owl_seq\".\"ticket_seq\""_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(m_pg.params));
+        exec(*admin, u"DROP SCHEMA owl_seq CASCADE"_s);
+    }
+
     void importsPostgres()
     {
         need(m_pg);

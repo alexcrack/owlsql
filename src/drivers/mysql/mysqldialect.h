@@ -40,6 +40,10 @@ public:
     // clauses that changed (the name, RENAME TO, too).
     Result<DdlPlan> triggerChanges(const TriggerChange &change) const override;
     Result<DdlPlan> eventChanges(const EventChange &change) const override;
+    // MariaDB's sequences (decision 261): ALTER SEQUENCE with what changed, RENAME TABLE, ALTER
+    // TABLE … COMMENT, each committing; CREATE SEQUENCE with what isn't the default. No data
+    // type or owner column.
+    Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)

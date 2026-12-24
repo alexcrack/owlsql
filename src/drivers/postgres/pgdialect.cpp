@@ -460,7 +460,10 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .triggerDefiner = false,
             .triggerRename = true,
             .events = false,
-            .triggerInsteadOf = true};
+            .triggerInsteadOf = true,
+            .sequences = true,
+            .sequenceTypes = true,
+            .sequenceOwner = true};
 }
 
 namespace {
@@ -951,6 +954,56 @@ Result<DdlPlan> PgDialect::triggerChanges(const TriggerChange &change) const
 }
 
 // A trigger is named on its table: DROP TRIGGER name ON schema.table.
+Result<DdlPlan> PgDialect::sequenceChanges(const SequenceChange &change) const
+{
+    if (Result<void> ok = checkSequenceChange(change); !ok)
+        return fail(ok.error());
+    const SequenceDef &before = change.before;
+    const SequenceDef &after = change.after;
+    static const QStringList types{u"smallint"_s, u"integer"_s, u"bigint"_s};
+    const QString type = after.dataType.trimmed().toLower();
+    if (!type.isEmpty() && !types.contains(type))
+        return fail(
+            DbError::Category::Other,
+            u"A sequence is a smallint, integer or bigint, not \"%1\"."_s.arg(after.dataType));
+    const QString owner = after.ownedByTable.trimmed().isEmpty()
+        ? u"NONE"_s
+        : quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.ownedByTable.trimmed())
+            + u'.' + quoteIdentifier(after.ownedByColumn.trimmed());
+    const bool ownerChanged = after.ownedByTable.trimmed() != before.ownedByTable.trimmed()
+        || after.ownedByColumn.trimmed() != before.ownedByColumn.trimmed();
+    if (before.identity && ownerChanged)
+        return fail(DbError::Category::Other,
+                    u"The sequence of an identity column stays with its column."_s);
+    QStringList options;
+    // AS first: PostgreSQL then fits a minimum and maximum left at the old type's bounds.
+    if (!type.isEmpty() && (change.creates() || type != before.dataType.trimmed().toLower()))
+        options << u"AS "_s + type;
+    options << sequenceOptions(change);
+    if (change.creates() ? !after.ownedByTable.trimmed().isEmpty() : ownerChanged)
+        options << u"OWNED BY "_s + owner;
+    const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
+    DdlPlan plan;
+    plan.transactional = true;
+    const auto statement = [](const QString &head, const QStringList &clauses) {
+        return clauses.isEmpty() ? head : head + u'\n' + clauses.join(u'\n');
+    };
+    if (change.creates()) {
+        plan.steps << step(statement(u"CREATE SEQUENCE "_s + name, options));
+    } else {
+        const QString old = quoteIdentifier(before.schema) + u'.' + quoteIdentifier(before.name);
+        if (!options.isEmpty())
+            plan.steps << step(statement(u"ALTER SEQUENCE "_s + old, options));
+        if (after.name != before.name)
+            plan.steps << step(
+                u"ALTER SEQUENCE %1 RENAME TO %2"_s.arg(old, quoteIdentifier(after.name)));
+    }
+    if (change.creates() ? !after.comment.isEmpty() : after.comment != before.comment)
+        plan.steps << step(
+            u"COMMENT ON SEQUENCE %1 IS %2"_s.arg(name, commentText(*this, after.comment)));
+    return plan;
+}
+
 Result<DdlPlan> PgDialect::dropObject(const ObjectPath &path, bool cascade) const
 {
     if (path.isRoot() || path.last().kind != kind::Trigger)

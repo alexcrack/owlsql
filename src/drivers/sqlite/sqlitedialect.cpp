@@ -500,7 +500,10 @@ ObjectEditFeatures SqliteDialect::objectEditFeatures() const
             .triggerDefiner = false,
             .triggerRename = false,
             .events = false,
-            .triggerInsteadOf = true};
+            .triggerInsteadOf = true,
+            .sequences = false,
+            .sequenceTypes = false,
+            .sequenceOwner = false};
 }
 
 Result<DdlPlan> SqliteDialect::triggerChanges(const TriggerChange &change) const

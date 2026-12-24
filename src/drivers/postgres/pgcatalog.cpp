@@ -630,7 +630,8 @@ Result<QString> PgCatalog::relationOid(const ObjectPath &path)
 {
     for (qsizetype i = path.parts.size() - 1; i >= 0; --i) {
         const ObjectRef &r = path.parts.at(i);
-        if (r.kind != kind::Table && r.kind != kind::View && r.kind != kind::MaterializedView)
+        if (r.kind != kind::Table && r.kind != kind::View && r.kind != kind::MaterializedView
+            && r.kind != kind::Sequence)
             continue;
         if (!r.oid.isEmpty())
             return r.oid;
@@ -851,6 +852,59 @@ Result<RoutineDef> PgCatalog::routine(const ObjectPath &path)
     return out;
 }
 
+Result<SequenceDef> PgCatalog::sequence(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot() || path.last().kind != kind::Sequence)
+        return fail(badPath(path));
+    Result<QString> oid = relationOid(path);
+    if (!oid)
+        return fail(oid.error());
+    // The owner column: an OWNED BY (auto) or identity dependency on a table's column.
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT c.relname, n.nspname, pg_catalog.format_type(s.seqtypid, NULL), "
+            "s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle, "
+            "pg_catalog.obj_description(c.oid, 'pg_class'), "
+            "CASE WHEN pg_catalog.has_sequence_privilege(c.oid, 'SELECT,USAGE') "
+            "THEN pg_catalog.pg_sequence_last_value(c.oid) END, "
+            "ot.relname, a.attname, d.deptype = 'i' "
+            "FROM pg_catalog.pg_sequence s "
+            "JOIN pg_catalog.pg_class c ON c.oid = s.seqrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_class'::regclass "
+            "AND d.objid = c.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass "
+            "AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i') "
+            "LEFT JOIN pg_catalog.pg_class ot ON ot.oid = d.refobjid "
+            "LEFT JOIN pg_catalog.pg_attribute a "
+            "ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
+            "WHERE s.seqrelid = $1::oid"),
+        {Value::text(*oid)});
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(badPath(path));
+    const Row &r = rows->first();
+    SequenceDef out;
+    out.name = text(r.at(0));
+    out.schema = text(r.at(1));
+    out.dataType = text(r.at(2));
+    out.start = text(r.at(3));
+    out.increment = text(r.at(4));
+    out.minimum = text(r.at(5));
+    out.maximum = text(r.at(6));
+    out.cache = text(r.at(7));
+    out.cycle = boolean(r.at(8));
+    out.comment = text(r.at(9));
+    out.lastValue = text(r.at(10));
+    out.ownedByTable = text(r.at(11));
+    out.ownedByColumn = text(r.at(12));
+    out.identity = boolean(r.at(13));
+    return out;
+}
+
 Result<TriggerDef> PgCatalog::trigger(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)
@@ -1021,18 +1075,37 @@ Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
             return fail(oid.error());
         objectOid = *oid;
         // A view's rewrite rule depends on what its query reads: what it uses are the relations
-        // its rule depends on, what uses it the views whose rules depend on it.
-        related = QStringLiteral(
-            "SELECT false AS used_by, dep.refobjid AS rel "
-            "FROM pg_catalog.pg_rewrite r "
-            "JOIN pg_catalog.pg_depend dep ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
-            "AND dep.objid = r.oid AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
-            "WHERE r.ev_class = $1::oid "
-            "UNION SELECT true, r.ev_class "
-            "FROM pg_catalog.pg_depend dep "
-            "JOIN pg_catalog.pg_rewrite r ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
-            "AND r.oid = dep.objid "
-            "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.refobjid = $1::oid");
+        // its rule depends on, what uses it the views whose rules depend on it. A sequence is
+        // used by the tables whose column defaults call it, and by the table owning it.
+        const bool sequence = !path.isRoot() && path.last().kind == kind::Sequence;
+        const QString sequenceUsers = sequence
+            ? QStringLiteral(
+                  " UNION SELECT true, ad.adrelid FROM pg_catalog.pg_depend dep "
+                  "JOIN pg_catalog.pg_attrdef ad ON dep.classid = "
+                  "'pg_catalog.pg_attrdef'::regclass "
+                  "AND ad.oid = dep.objid "
+                  "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass "
+                  "AND dep.refobjid = $1::oid "
+                  "UNION SELECT true, dep.refobjid FROM pg_catalog.pg_depend dep "
+                  "WHERE dep.classid = 'pg_catalog.pg_class'::regclass AND dep.objid = $1::oid "
+                  "AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
+                  "AND dep.deptype IN ('a', 'i')")
+            : QString();
+        related
+            = QStringLiteral(
+                  "SELECT false AS used_by, dep.refobjid AS rel "
+                  "FROM pg_catalog.pg_rewrite r "
+                  "JOIN pg_catalog.pg_depend dep ON dep.classid = "
+                  "'pg_catalog.pg_rewrite'::regclass "
+                  "AND dep.objid = r.oid AND dep.refclassid = 'pg_catalog.pg_class'::regclass "
+                  "WHERE r.ev_class = $1::oid "
+                  "UNION SELECT true, r.ev_class "
+                  "FROM pg_catalog.pg_depend dep "
+                  "JOIN pg_catalog.pg_rewrite r ON dep.classid = 'pg_catalog.pg_rewrite'::regclass "
+                  "AND r.oid = dep.objid "
+                  "WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass AND dep.refobjid = "
+                  "$1::oid")
+            + sequenceUsers;
     }
     auto rows = query(m_conn,
                       QStringLiteral("SELECT u.used_by, c.relname, c.oid, c.relkind, n.nspname, "
@@ -1463,14 +1536,23 @@ Result<QString> PgCatalog::ddl(const ObjectPath &path)
             last.oid);
     }
     if (last.kind == kind::Sequence) {
-        return single(
-            QStringLiteral("SELECT format('CREATE SEQUENCE %s AS %s INCREMENT BY %s "
-                           "MINVALUE %s MAXVALUE %s START WITH %s CACHE %s%s;', "
-                           "seqrelid::regclass, format_type(seqtypid, NULL), seqincrement, "
-                           "seqmin, seqmax, seqstart, seqcache, "
-                           "CASE WHEN seqcycle THEN ' CYCLE' ELSE '' END) "
-                           "FROM pg_catalog.pg_sequence WHERE seqrelid = $1::oid"),
-            last.oid);
+        Result<SequenceDef> sq = sequence(path);
+        if (!sq)
+            return fail(sq.error());
+        const QString name = ident(sq->schema) + u'.' + ident(sq->name);
+        QString out
+            = QStringLiteral("CREATE SEQUENCE %1 AS %2 INCREMENT BY %3 MINVALUE %4 "
+                             "MAXVALUE %5 START WITH %6 CACHE %7%8;\n")
+                  .arg(name, sq->dataType, sq->increment, sq->minimum, sq->maximum, sq->start,
+                       sq->cache, sq->cycle ? QStringLiteral(" CYCLE") : QString());
+        if (!sq->ownedByTable.isEmpty() && !sq->identity)
+            out += QStringLiteral("ALTER SEQUENCE %1 OWNED BY %2.%3.%4;\n")
+                       .arg(name, ident(sq->schema), ident(sq->ownedByTable),
+                            ident(sq->ownedByColumn));
+        if (!sq->comment.isEmpty())
+            out += QStringLiteral("COMMENT ON SEQUENCE %1 IS %2;\n")
+                       .arg(name, literal(sq->comment));
+        return out;
     }
     if (last.kind == kind::Type)
         return typeDdl(last, schema);

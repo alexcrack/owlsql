@@ -269,6 +269,13 @@ Result<EventDef> ICatalog::event(const ObjectPath &path)
                 QStringLiteral("Events are not available for this engine."));
 }
 
+Result<SequenceDef> ICatalog::sequence(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Sequences are not available for this engine."));
+}
+
 Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)
 {
     (void)path;

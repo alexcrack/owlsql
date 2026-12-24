@@ -793,6 +793,63 @@ private slots:
             d.at = u"2027-01-01"_s; // with STARTS
         }));
     }
+
+    // MariaDB's sequences (decision 261): CREATE SEQUENCE with a comment, ALTER SEQUENCE with
+    // what changed, RENAME TABLE and ALTER TABLE … COMMENT, each committing; no data type or
+    // owner; restarted and dropped.
+    void sequenceChanges()
+    {
+        const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
+        QVERIFY(f.sequences && !f.sequenceTypes && !f.sequenceOwner);
+        owl::SequenceDef q;
+        q.schema = u"shop"_s;
+        q.name = u"order_no"_s;
+        q.start = u"5"_s;
+        q.increment = u"2"_s;
+        q.maximum = u"1000"_s;
+        q.cache = u"10"_s;
+        q.cycle = true;
+        q.comment = u"it's"_s;
+        owl::SequenceChange change{.before = {}, .after = q};
+        change.before.schema = u"shop"_s;
+        owl::Result<owl::DdlPlan> plan = m_dialect.sequenceChanges(change);
+        QVERIFY(plan && !plan->transactional);
+        QCOMPARE(sql(plan),
+                 QStringList{u"CREATE SEQUENCE `shop`.`order_no`\nINCREMENT BY 2\nMAXVALUE 1000\n"
+                             "START WITH 5\nCACHE 10\nCYCLE\nCOMMENT = 'it''s'"_s});
+
+        change.before = q;
+        change.after = q;
+        change.after.minimum = u"1"_s;
+        change.after.maximum.clear();
+        change.after.cycle = false;
+        change.after.name = u"order_number"_s;
+        change.after.comment.clear();
+        QCOMPARE(
+            sql(m_dialect.sequenceChanges(change)),
+            (QStringList{u"ALTER SEQUENCE `shop`.`order_no`\nMINVALUE 1\nNO MAXVALUE\nNOCYCLE"_s,
+                         u"RENAME TABLE `shop`.`order_no` TO `shop`.`order_number`"_s,
+                         u"ALTER TABLE `shop`.`order_number` COMMENT = ''"_s}));
+        QVERIFY(sql(m_dialect.sequenceChanges({.before = q, .after = q})).isEmpty());
+        change.after = q;
+        change.after.dataType = u"int"_s;
+        QVERIFY(!m_dialect.sequenceChanges(change));
+        change.after = q;
+        change.after.ownedByTable = u"orders"_s;
+        change.after.ownedByColumn = u"no"_s;
+        QVERIFY(!m_dialect.sequenceChanges(change));
+
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"shop"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Sequences, .oid = {}})
+                  .child({.kind = owl::kind::Sequence, .name = u"order_no"_s, .oid = {}});
+        QCOMPARE(sql(m_dialect.restartSequence(path, u"50"_s)),
+                 QStringList{u"ALTER SEQUENCE `shop`.`order_no` RESTART WITH 50"_s});
+        QCOMPARE(sql(m_dialect.dropObject(path, false)),
+                 QStringList{u"DROP SEQUENCE `shop`.`order_no`"_s});
+        QVERIFY(!m_dialect.dropObject(path, true));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestMySqlDialect)

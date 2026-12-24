@@ -25,7 +25,8 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
 // statements once something is, or what was typed into it by hand (which then takes over until
 // backToForm()). Views and materialized views, functions and procedures (decision 257),
-// triggers and MySQL events (decision 259); the other kinds join with their slices.
+// triggers and MySQL events (decision 259), sequences (decision 261); the other kinds join with
+// their slices.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it.
 class ObjectEditor
@@ -47,7 +48,8 @@ class ObjectEditor
     // What the engine edits (ObjectEditFeatures by field name: views, viewComments,
     // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
     // dropCascade, materializedViews, routines, routineOptions, routineCharacteristics,
-    // replaceRoutine, routineRename, routineOverloads).
+    // replaceRoutine, routineRename, routineOverloads, the trigger flags, events, sequences,
+    // sequenceTypes, sequenceOwner).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
     // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
@@ -55,7 +57,9 @@ class ObjectEditor
     // and procedures: { schema, name, kind, arguments: [{ mode, name, type, defaultValue }],
     // returnType, returnsTable: [{ name, type }], language, body, standardBody, comment,
     // volatility, strict, securityDefiner, leakproof, parallel, cost, rows, config,
-    // deterministic, dataAccess, definer, sqlSecurity }.
+    // deterministic, dataAccess, definer, sqlSecurity }. Sequences: { schema, name, dataType,
+    // start, increment, minimum, maximum, cache, cycle, ownedByTable, ownedByColumn, comment,
+    // and read-only lastValue, identity, nextNotCached }.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -73,7 +77,7 @@ class ObjectEditor
     Q_PROPERTY(QStringList types READ types NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList languages READ languages NOTIFY definitionChanged FINAL)
     // Triggers: the tables of the schema / database to put one on, and (PostgreSQL) the
-    // functions it can execute.
+    // functions it can execute. Sequences (PostgreSQL): the tables an owner column is in.
     Q_PROPERTY(QStringList tables READ tables NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList triggerFunctions READ triggerFunctions NOTIFY definitionChanged FINAL)
     // Run…: the call of the routine as it is on the server (SELECT f(:a) / CALL p(:a)); "" for
@@ -120,7 +124,7 @@ public:
     bool isLoaded() const
     {
         return m_before.has_value() || m_routineBefore.has_value() || m_triggerBefore.has_value()
-            || m_eventBefore.has_value();
+            || m_eventBefore.has_value() || m_sequenceBefore.has_value();
     }
     QVariantMap features() const;
     QVariantMap original() const;
@@ -157,6 +161,8 @@ public:
     // The staged trigger or event edit as the dialect takes it.
     TriggerChange triggerChange() const;
     EventChange eventChange() const;
+    // The staged sequence edit as the dialect takes it.
+    SequenceChange sequenceChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
@@ -206,6 +212,7 @@ private:
         Result<RoutineDef> routine;
         Result<TriggerDef> trigger;
         Result<EventDef> event;
+        Result<SequenceDef> sequence;
         Result<QString> ddl;
         Result<QList<DependencyDef>> dependencies;
         QStringList indexMethods;
@@ -249,6 +256,8 @@ private:
     TriggerDef m_triggerAfter;
     std::optional<EventDef> m_eventBefore;
     EventDef m_eventAfter;
+    std::optional<SequenceDef> m_sequenceBefore;
+    SequenceDef m_sequenceAfter;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

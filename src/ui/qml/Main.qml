@@ -456,6 +456,11 @@ ApplicationWindow {
                                             title: qsTr("%1 · Event"),
                                             newTitle: qsTr("New Event"),
                                             icon: "calendar-event"
+                                        },
+                                        sequence: {
+                                            title: qsTr("%1 · Sequence"),
+                                            newTitle: qsTr("New Sequence"),
+                                            icon: "list-numbers"
                                         }
 })
 
@@ -1361,6 +1366,8 @@ ApplicationWindow {
                                                                              "drop")
                                     onRefreshRequested: objectActionDialog.show(sessionId, path,
                                                                                 "refresh")
+                                    onSetValueRequested: objectActionDialog.show(sessionId, path,
+                                                                                 "restart")
                                     onOpenDependency: target => window.openDependency(sessionId,
                                                                                       target)
                                     onRetitled: title => tabsModel.setProperty(tabLoader.index,

@@ -15,21 +15,24 @@ namespace owl::app {
 class Session;
 class SessionManager;
 
-// Drop…, Rename… and Refresh… (materialized views) of one object from the tree or an editor's
-// toolbar (specs/database-objects.md §1): the statement the dialect makes, shown before it
-// runs, then run on the database's connection the way the editors apply (runDdlPlan()).
+// Drop…, Rename…, Refresh… (materialized views) and Set value… (sequences) of one object from the
+// tree or an editor's toolbar (specs/database-objects.md §1): the statement the dialect makes,
+// shown before it runs, then run on the database's connection the way the editors apply
+// (runDdlPlan()).
 //   ObjectAction { id: action }
 //   action.prepare(sessionId, path, "drop"); action.cascade = true; action.run()
 // A rename reads the object first (a view is renamed through viewChanges(): SQLite drops and
 // creates it under the new name); so does a refresh, to know whether CONCURRENTLY can be used,
 // and any action on a function or procedure (decision 257): its arguments name the overload.
+// "restart" sets a sequence's next value (`value`; empty: its start) with ALTER SEQUENCE …
+// RESTART (decision 261).
 class ObjectAction : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY targetChanged FINAL)
     Q_PROPERTY(QVariantList path READ path NOTIFY targetChanged FINAL)
-    // "drop", "rename", "refresh"
+    // "drop", "rename", "refresh", "restart"
     Q_PROPERTY(QString action READ action NOTIFY targetChanged FINAL)
     Q_PROPERTY(QString kind READ kind NOTIFY targetChanged FINAL)
     Q_PROPERTY(QString name READ name NOTIFY targetChanged FINAL)
@@ -37,6 +40,8 @@ class ObjectAction : public QObject
     Q_PROPERTY(bool canCascade READ canCascade NOTIFY targetChanged FINAL)
     Q_PROPERTY(bool cascade READ cascade WRITE setCascade NOTIFY planChanged FINAL)
     Q_PROPERTY(QString newName READ newName WRITE setNewName NOTIFY planChanged FINAL)
+    // Restart: the sequence's next value.
+    Q_PROPERTY(QString value READ value WRITE setValue NOTIFY planChanged FINAL)
     // REFRESH … CONCURRENTLY is offered: the materialized view has rows and a unique index on
     // columns only.
     Q_PROPERTY(bool canConcurrently READ canConcurrently NOTIFY stateChanged FINAL)
@@ -68,6 +73,8 @@ public:
     void setCascade(bool cascade);
     QString newName() const { return m_newName; }
     void setNewName(const QString &name);
+    QString value() const { return m_value; }
+    void setValue(const QString &value);
     bool canConcurrently() const;
     bool concurrently() const { return m_concurrently; }
     void setConcurrently(bool concurrently);
@@ -82,7 +89,7 @@ public:
     QString failedStatement() const { return m_failedStatement; }
 
     // Starts over on `path` of session `sessionId`: "drop", "rename" (which reads the object,
-    // then plans once newName is set) or "refresh".
+    // then plans once newName is set), "refresh" or "restart".
     Q_INVOKABLE void prepare(const QString &sessionId, const QVariantList &path,
                              const QString &action);
     // Runs the statements; done() or error after.
@@ -106,6 +113,7 @@ private:
         Result<RoutineDef> routine;
         Result<TriggerDef> trigger;
         Result<EventDef> event;
+        Result<SequenceDef> sequence;
     };
     void loaded(quint64 token, const Read &read);
     bool isRoutine() const;
@@ -125,6 +133,8 @@ private:
     std::optional<RoutineDef> m_routine; // functions and procedures, as read
     std::optional<TriggerDef> m_trigger; // rename: triggers and events, as read
     std::optional<EventDef> m_event;
+    std::optional<SequenceDef> m_sequence;
+    QString m_value;
     std::optional<Result<DdlPlan>> m_plan;
     bool m_running = false;
     QString m_error;

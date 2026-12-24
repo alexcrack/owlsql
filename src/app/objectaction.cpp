@@ -83,6 +83,15 @@ void ObjectAction::setConcurrently(bool concurrently)
     replan();
 }
 
+void ObjectAction::setValue(const QString &value)
+{
+    const QString trimmed = value.trimmed();
+    if (trimmed == m_value)
+        return;
+    m_value = trimmed;
+    replan();
+}
+
 void ObjectAction::setNewName(const QString &name)
 {
     const QString trimmed = name.trimmed();
@@ -116,6 +125,14 @@ QString ObjectAction::lockReason() const
             return m_loadError;
         return {};
     }
+    if (m_action == u"restart") {
+        const IDialect *dia = dialect();
+        if (kind() != kind::Sequence)
+            return tr("Only sequences are restarted.");
+        if (!dia || !dia->objectEditFeatures().sequences)
+            return tr("Sequences can't be changed on this engine.");
+        return {};
+    }
     if (m_action == u"rename" || m_action == u"refresh") {
         const IDialect *dia = dialect();
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
@@ -126,6 +143,13 @@ QString ObjectAction::lockReason() const
                                : tr("Renaming events is not available for this engine.");
             if (m_loading)
                 return trigger ? tr("Reading the trigger…") : tr("Reading the event…");
+            return m_loadError;
+        }
+        if (m_action == u"rename" && kind() == kind::Sequence) {
+            if (!f.sequences)
+                return tr("Renaming sequences is not available for this engine.");
+            if (m_loading)
+                return tr("Reading the sequence…");
             return m_loadError;
         }
         if (m_action == u"refresh" && (kind() != kind::MaterializedView || !f.materializedViews))
@@ -157,6 +181,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_routine.reset();
     m_trigger.reset();
     m_event.reset();
+    m_sequence.reset();
+    m_value.clear();
     m_loadError.clear();
     m_error.clear();
     m_failedStatement.clear();
@@ -181,7 +207,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                 Read answer{.view = fail(offline),
                             .routine = fail(offline),
                             .trigger = fail(offline),
-                            .event = fail(offline)};
+                            .event = fail(offline),
+                            .sequence = fail(offline)};
                 const QString k = target.last().kind;
                 if (c && (k == kind::Function || k == kind::Procedure))
                     answer.routine = c->catalog().routine(target);
@@ -189,6 +216,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                     answer.trigger = c->catalog().trigger(target);
                 else if (c && k == kind::Event)
                     answer.event = c->catalog().event(target);
+                else if (c && k == kind::Sequence)
+                    answer.sequence = c->catalog().sequence(target);
                 else if (c)
                     answer.view = c->catalog().view(target);
                 QMetaObject::invokeMethod(
@@ -225,6 +254,11 @@ void ObjectAction::loaded(quint64 token, const Read &read)
             m_event = *read.event;
         else
             m_loadError = read.event.error().toString();
+    } else if (kind() == kind::Sequence) {
+        if (read.sequence)
+            m_sequence = *read.sequence;
+        else
+            m_loadError = read.sequence.error().toString();
     } else if (read.view) {
         m_view = *read.view;
     } else {
@@ -266,6 +300,15 @@ void ObjectAction::replan()
             change.after = *m_event;
             change.after.name = m_newName;
             m_plan = dia->eventChanges(change);
+        } else if (m_action == u"rename" && m_sequence && !m_newName.isEmpty()
+                   && m_newName != m_sequence->name) {
+            SequenceChange change;
+            change.before = *m_sequence;
+            change.after = *m_sequence;
+            change.after.name = m_newName;
+            m_plan = dia->sequenceChanges(change);
+        } else if (m_action == u"restart") {
+            m_plan = dia->restartSequence(m_path, m_value);
         } else if (m_action == u"refresh" && m_view) {
             m_plan = dia->refreshMaterializedView(m_path, m_concurrently && canConcurrently());
         } else if (m_action == u"rename" && m_view && !m_newName.isEmpty()
@@ -320,11 +363,11 @@ void ObjectAction::run()
     ObjectPath newPath = m_path;
     if (m_action == u"rename") {
         newPath.parts.last().name = m_newName;
-        // ALTER … RENAME TO keeps a PostgreSQL function's or trigger's OID.
+        // ALTER … RENAME TO keeps a PostgreSQL function's, trigger's or sequence's OID.
         const IDialect *dia = dialect();
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
-        const bool keeps
-            = (isRoutine() && f.routineRename) || (kind() == kind::Trigger && f.triggerRename);
+        const bool keeps = (isRoutine() && f.routineRename)
+            || (kind() == kind::Trigger && f.triggerRename) || kind() == kind::Sequence;
         if (!keeps)
             newPath.parts.last().oid.clear();
     }
