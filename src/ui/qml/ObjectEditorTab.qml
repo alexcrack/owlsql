@@ -24,6 +24,8 @@ Rectangle {
     readonly property string objectLabel: path.length > 0 ? path[path.length - 1].name : ""
     readonly property bool isMatview: objectEditor.kind === "matview"
     readonly property bool isRoutine: ["function", "procedure"].includes(objectEditor.kind)
+    // Views and materialized views have columns and data; other kinds don't.
+    readonly property bool isView: ["view", "matview"].includes(objectEditor.kind)
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
     readonly property int ddlSection: 5
     // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument
@@ -87,18 +89,40 @@ Rectangle {
 
     }
 
+    // Each kind's title and icon (the tree's).
+    readonly property var kinds: ({
+                                      view: {
+                                          title: qsTr("View"),
+                                          icon: "eye"
+                                      },
+                                      matview: {
+                                          title: qsTr("Materialized View"),
+                                          icon: "table-shortcut"
+                                      },
+                                      function: {
+                                      title: qsTr("Function"),
+                                      icon: "math-function"
+                                  },
+                                  procedure: {
+                                      title: qsTr("Procedure"),
+                                      icon: "terminal-2"
+                                  },
+                                  trigger: {
+                                      title: qsTr("Trigger"),
+                                      icon: "bolt"
+                                  },
+                                  event: {
+                                      title: qsTr("Event"),
+                                      icon: "calendar-event"
+                                  }
+})
+
     function kindTitle(kind: string): string {
-        return kind === "matview" ? qsTr("Materialized View") : kind === "function" ? qsTr(
-                                                                                          "Function") :
-                                                                                      kind === "procedure"
-                                                                                      ? qsTr("Procedure") :
-                                                                                        qsTr("View");
+        return (root.kinds[kind] ?? root.kinds.view).title;
     }
 
     function kindIcon(kind: string): string {
-        return kind === "matview" ? "table-shortcut" : kind === "function" ? "math-function" : kind
-                                                                             === "procedure"
-                                                                             ? "terminal-2" : "eye";
+        return (root.kinds[kind] ?? root.kinds.view).icon;
     }
 
     onTabTitleChanged: if (objectEditor.loaded)
@@ -117,6 +141,8 @@ Rectangle {
                 return;
             (formLoader.item as ViewForm)?.focusName();
             (formLoader.item as RoutineForm)?.focusName();
+            (formLoader.item as TriggerForm)?.focusName();
+            (formLoader.item as EventForm)?.focusName();
         }
     }
 
@@ -204,7 +230,7 @@ Rectangle {
 
                 ToolButton {
                     objectName: "objectEditorOpenData"
-                    visible: !objectEditor.creating && !root.isRoutine
+                    visible: !objectEditor.creating && root.isView
                     icon.name: "table"
                     ToolTip.text: qsTr("Open data")
                     onClicked: root.openData()
@@ -249,7 +275,7 @@ Rectangle {
             }
             TabButton {
                 width: visible ? implicitWidth : 0
-                visible: !objectEditor.creating && !root.isRoutine
+                visible: !objectEditor.creating && root.isView
                 text: objectEditor.columns.length > 0 ? qsTr("Columns %1").arg(
                                                             objectEditor.columns.length) : qsTr(
                                                             "Columns")
@@ -265,7 +291,8 @@ Rectangle {
             TabButton {
                 objectName: "objectEditorDependenciesSection"
                 width: visible ? implicitWidth : 0
-                visible: !objectEditor.creating
+                // An event has none.
+                visible: !objectEditor.creating && objectEditor.kind !== "event"
                 text: qsTr("Dependencies")
             }
             TabButton {
@@ -346,7 +373,11 @@ Rectangle {
             Loader {
                 id: formLoader
 
-                sourceComponent: root.isRoutine ? routineFormComponent : viewFormComponent
+                sourceComponent: root.isRoutine ? routineFormComponent : objectEditor.kind
+                                                  === "trigger" ? triggerFormComponent :
+                                                                  objectEditor.kind === "event"
+                                                                  ? eventFormComponent :
+                                                                    viewFormComponent
             }
 
             RoutineArguments {
@@ -864,6 +895,25 @@ Rectangle {
 
         RoutineForm {
             objectName: "routineForm"
+            editor: objectEditor
+        }
+    }
+
+    Component {
+        id: triggerFormComponent
+
+        TriggerForm {
+            objectName: "triggerForm"
+            editor: objectEditor
+            onOpenFunction: path => root.openDependency(path)
+        }
+    }
+
+    Component {
+        id: eventFormComponent
+
+        EventForm {
+            objectName: "eventForm"
             editor: objectEditor
         }
     }

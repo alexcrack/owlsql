@@ -36,7 +36,9 @@ Dialog {
                     matview: qsTr("materialized view"),
                     table: qsTr("table"),
                     function: qsTr("function"),
-                    procedure: qsTr("procedure")
+                    procedure: qsTr("procedure"),
+                    trigger: qsTr("trigger"),
+                    event: qsTr("event")
                 })[kind] ?? qsTr("view");
     }
 

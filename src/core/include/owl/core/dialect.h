@@ -292,6 +292,8 @@ struct ObjectEditFeatures
     bool triggerRename = false;
     // MySQL events are created, changed (ALTER EVENT, the name too) and dropped.
     bool events = false;
+    // INSTEAD OF triggers (on views): not on MySQL.
+    bool triggerInsteadOf = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread

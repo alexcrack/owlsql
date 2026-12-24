@@ -811,7 +811,8 @@ QVariantMap ObjectEditor::features() const
             {u"triggerOrder"_s, f.triggerOrder},
             {u"triggerDefiner"_s, f.triggerDefiner},
             {u"triggerRename"_s, f.triggerRename},
-            {u"events"_s, f.events}};
+            {u"events"_s, f.events},
+            {u"triggerInsteadOf"_s, f.triggerInsteadOf}};
 }
 
 QVariantMap ObjectEditor::original() const

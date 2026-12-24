@@ -366,8 +366,8 @@ ApplicationWindow {
     }
 
     // A table's structure in its own tab (decision 212); an open one is brought to the front.
-    // Views, materialized views, functions and procedures open in their object editor instead
-    // (database-objects.md §1).
+    // Views, materialized views, functions, procedures, triggers and events open in their object
+    // editor instead (database-objects.md §1).
     function openStructure(sessionId: string, path: var, name: string) {
         if (isEditorKind(path[path.length - 1]?.kind ?? "")) {
             openObjectEditor(sessionId, path, name);
@@ -424,26 +424,53 @@ ApplicationWindow {
         return path.length > 0 && path[path.length - 1].name === "";
     }
 
-    // Kinds that open in an object editor tab.
+    // Kinds that open in an object editor tab: what their tabs are called, their icon (the
+    // tree's).
+    readonly property var editorKinds: ({
+                                            view: {
+                                                title: qsTr("%1 · View"),
+                                                newTitle: qsTr("New View"),
+                                                icon: "eye"
+                                            },
+                                            matview: {
+                                                title: qsTr("%1 · Materialized View"),
+                                                newTitle: qsTr("New Materialized View"),
+                                                icon: "table-shortcut"
+                                            },
+                                            function: {
+                                            title: qsTr("%1 · Function"),
+                                            newTitle: qsTr("New Function"),
+                                            icon: "math-function"
+                                        },
+                                        procedure: {
+                                            title: qsTr("%1 · Procedure"),
+                                            newTitle: qsTr("New Procedure"),
+                                            icon: "terminal-2"
+                                        },
+                                        trigger: {
+                                            title: qsTr("%1 · Trigger"),
+                                            newTitle: qsTr("New Trigger"),
+                                            icon: "bolt"
+                                        },
+                                        event: {
+                                            title: qsTr("%1 · Event"),
+                                            newTitle: qsTr("New Event"),
+                                            icon: "calendar-event"
+                                        }
+})
+
     function isEditorKind(kind: string): bool {
-        return ["view", "matview", "function", "procedure"].includes(kind);
+        return editorKinds.hasOwnProperty(kind);
     }
 
     // An object editor tab's title: "name · View" (a function's argument types are added once
     // its editor has read it).
     function objectEditorTitle(kind: string, name: string): string {
-        return kind === "matview" ? qsTr("%1 · Materialized View").arg(name) : kind === "function"
-                                    ? qsTr("%1 · Function").arg(name) : kind === "procedure" ? qsTr(
-                                                                                                   "%1 · Procedure").arg(
-                                                                                                   name) : qsTr(
-                                                                                                   "%1 · View").arg(
-                                                                                                   name);
+        return (editorKinds[kind] ?? editorKinds.view).title.arg(name);
     }
 
     function objectEditorIcon(kind: string): string {
-        return kind === "matview" ? "table-shortcut" : kind === "function" ? "math-function" : kind
-                                                                             === "procedure"
-                                                                             ? "terminal-2" : "eye";
+        return (editorKinds[kind] ?? editorKinds.view).icon;
     }
 
     // A view's (later: any object's) editor tab (specs/database-objects.md §2); an open one is
@@ -485,11 +512,7 @@ ApplicationWindow {
                                   ]);
         tabsModel.append({
                              kind: "object-editor",
-                             title: kind === "matview" ? qsTr("New Materialized View") : kind
-                                                         === "function" ? qsTr("New Function") :
-                                                                          kind === "procedure"
-                                                                          ? qsTr("New Procedure") :
-                                                                            qsTr("New View"),
+                             title: (editorKinds[kind] ?? editorKinds.view).newTitle,
                              icon: objectEditorIcon(kind),
                              sessionId: sessionId,
                              path: JSON.stringify(path),
@@ -526,8 +549,8 @@ ApplicationWindow {
         saveTabs();
     }
 
-    // A row of an editor's Dependencies tab: views and routines open their editor, tables their
-    // data.
+    // A row of an editor's Dependencies tab: views, routines and triggers open their editor,
+    // tables their data.
     function openDependency(sessionId: string, path: var) {
         const last = path[path.length - 1] ?? {};
         if (isEditorKind(last.kind ?? ""))

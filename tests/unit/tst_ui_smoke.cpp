@@ -17,6 +17,8 @@
 #include "objecteditor.h"
 #include "objecttree.h"
 #include "objecttreemodel.h"
+#include "owl/core/driver.h"
+#include "owl/core/driverregistry.h"
 #include "resultmodel.h"
 #include "session.h"
 #include "sessionlistmodel.h"
@@ -99,6 +101,46 @@ class TestUiSmoke : public QObject
 
     QTemporaryDir m_dataDir;
     std::unique_ptr<owl::app::AppContext> m_context;
+
+    // A session on a test server; its password is given in memory when asked, never the
+    // keychain (disconnect passwordRequested once it is connected).
+    QString saveServerSession(const owl::test::TestServer &server, const QString &name)
+    {
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        QVariantMap d = sessions->draftFromUrl(
+            qEnvironmentVariable(server.urlVariable.toLocal8Bit().constData()));
+        d.insert(u"name"_s, name);
+        d.insert(u"savePassword"_s, false);
+        const QString id = sessions->save(d).value(u"id"_s).toString();
+        const QString password = server.params.password;
+        connect(sessions, &owl::app::SessionManager::passwordRequested, this,
+                [sessions, password](const QString &sessionId) {
+                    sessions->providePassword(sessionId, password, false);
+                });
+        return id;
+    }
+
+    // Runs `sql` on a test server through its own connection (fixtures, cleanup).
+    QString execOn(const owl::test::TestServer &server, const QString &driverId,
+                   const QStringList &sql)
+    {
+        owl::IDriver *driver = m_context->drivers()->driver(driverId);
+        if (!driver)
+            return u"no driver "_s + driverId;
+        std::unique_ptr<owl::IConnection> connection = driver->createConnection();
+        if (owl::Result<void> opened = connection->open(server.params); !opened)
+            return opened.error().toString();
+        for (const QString &statement : sql) {
+            owl::Statement st;
+            st.sql = statement;
+            owl::Result<std::unique_ptr<owl::IResultCursor>> c = connection->execute(st, {});
+            if (!c)
+                return statement + u": "_s + c.error().toString();
+            (*c)->close();
+        }
+        connection->close();
+        return {};
+    }
 
 private slots:
     void initTestCase()
@@ -478,6 +520,36 @@ private slots:
         expand(find(main, u"Views"_s));
         QTest::qWait(250);
         saveShot(window, u"object-tree-"_s + theme);
+
+        // The tree's menu: where New Trigger… puts a trigger (a table's Triggers group, or
+        // SQLite's database-level one); no events on SQLite.
+        auto *treeMenu = window->findChild<QObject *>(u"objectTreeMenu"_s);
+        QVERIFY(treeMenu);
+        const auto menuPaths = [&](const QModelIndex &index) {
+            QQuickItem *rowItem = nullptr;
+            if (!QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, rowItem),
+                                           Q_ARG(QModelIndex, index))
+                || !rowItem)
+                return QStringList{u"no row"_s};
+            treeMenu->setProperty("row", QVariant::fromValue(rowItem));
+            treeMenu->setProperty("index", QVariant::fromValue(index));
+            QStringList out;
+            for (const char *property : {"triggersPath", "eventsPath"}) {
+                QStringList names;
+                for (const QVariant &part : treeMenu->property(property).toList())
+                    names << part.toMap().value(u"name"_s).toString();
+                out << names.join(u'/');
+            }
+            return out;
+        };
+        const QModelIndex tablesGroup = find(main, u"Tables"_s);
+        QCOMPARE(menuPaths(find(tablesGroup, u"product"_s)),
+                 (QStringList{u"main/tables/product/triggers"_s, QString()}));
+        QCOMPARE(menuPaths(find(main, u"Triggers"_s)),
+                 (QStringList{u"main/triggers"_s, QString()}));
+        QCOMPARE(menuPaths(find(main, u"Views"_s)), (QStringList{QString(), QString()}));
+        treeMenu->setProperty("row", QVariant());
+        treeMenu->setProperty("index", QVariant());
 
         // Open a table in a tab: its first page in the grid.
         auto *sidebar = window->findChild<QObject *>(u"sidebar"_s);
@@ -1079,6 +1151,70 @@ private slots:
             QCOMPARE(action->statements(), QStringList{u"DROP VIEW \"main\".\"cheap_products\""_s});
             QTest::qWait(150);
             saveShot(window, u"object-drop-dialog-"_s + theme);
+            action->run();
+            QTRY_COMPARE(window->property("tabCount").toInt(), 2);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+            // New Trigger… on a table (decision 260): the table filled in, only SQLite's fields
+            // shown, the body typed; Apply, the tab titled; Drop… closes it.
+            const QVariantList productTriggers{
+                mainDb, QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"tables"_s}},
+                QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, u"product"_s}},
+                QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"triggers"_s}}};
+            QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, shopId),
+                                              Q_ARG(QVariant, QVariant(productTriggers)),
+                                              Q_ARG(QString, u"trigger"_s)));
+            QTRY_COMPARE(window->property("tabCount").toInt(), 3);
+            QTRY_COMPARE(window->property("title").toString(), u"New Trigger — OwlSql"_s);
+            QTRY_VERIFY(findItem(window->contentItem(), u"objectEditorTab"_s));
+            QQuickItem *triggerTab = findItem(window->contentItem(), u"objectEditorTab"_s);
+            auto *trigger = triggerTab->findChild<owl::app::ObjectEditor *>();
+            QVERIFY(trigger);
+            QTRY_VERIFY(trigger->isCreating() && trigger->isLoaded());
+            QTRY_VERIFY(findItem(triggerTab, u"triggerNameField"_s)->hasActiveFocus());
+            QCOMPARE(findItem(triggerTab, u"triggerTableField"_s)->property("text").toString(),
+                     u"product"_s);
+            QVERIFY(findItem(triggerTab, u"triggerWhen"_s)->isVisible());
+            QVERIFY(findItem(triggerTab, u"triggerEvent"_s)->isVisible()); // one event
+            QVERIFY(!findItem(triggerTab, u"triggerFunction"_s)->isVisible()); // PostgreSQL's
+            QVERIFY(!findItem(triggerTab, u"triggerLevel"_s)->isVisible());
+            QVERIFY(!findItem(triggerTab, u"triggerOrder"_s)->isVisible()); // MySQL's
+            QVERIFY(!findItem(triggerTab, u"triggerCommentField"_s)->isVisible());
+            QVERIFY(!findItem(triggerTab, u"objectEditorOpenData"_s)->isVisible());
+            QVERIFY(trigger->set(u"name"_s, u"product_repriced"_s));
+            QVERIFY(trigger->set(u"timing"_s, u"AFTER"_s));
+            QVERIFY(trigger->set(u"events"_s, QStringList{u"UPDATE"_s}));
+            QTRY_VERIFY(findItem(triggerTab, u"triggerUpdateColumns"_s)->isVisible());
+            QVERIFY(trigger->set(u"updateColumns"_s, QStringList{u"price"_s}));
+            QVERIFY(trigger->set(u"when"_s, u"new.price <> old.price"_s));
+            QQuickItem *triggerBody
+                = findItem(findItem(triggerTab, u"triggerBodyEditor"_s), u"sqlEditorArea"_s);
+            QVERIFY(triggerBody);
+            triggerBody->setProperty("text",
+                                     u"UPDATE product SET note = 'repriced' WHERE id = new.id"_s);
+            QTRY_COMPARE(trigger->values().value(u"body"_s).toString(),
+                         u"UPDATE product SET note = 'repriced' WHERE id = new.id"_s);
+            QCOMPARE(trigger->previewError(), QString());
+            QTRY_VERIFY(findItem(triggerTab, u"objectEditorStaged"_s)->isVisible());
+            QTest::qWait(150);
+            saveShot(window, u"object-editor-new-trigger-"_s + theme);
+            QVERIFY(QMetaObject::invokeMethod(triggerTab, "confirmApply"));
+            QTRY_VERIFY(!trigger->isCreating());
+            QCOMPARE(trigger->applyError(), QString());
+            QTRY_COMPARE(window->property("title").toString(),
+                         u"product_repriced · Trigger — OwlSql"_s);
+            QTRY_VERIFY(trigger->isLoaded() && !trigger->isLoading());
+            QCOMPARE(trigger->original().value(u"updateColumns"_s).toStringList(),
+                     QStringList{u"price"_s});
+            QCOMPARE(triggerBody->property("text").toString(),
+                     u"UPDATE product SET note = 'repriced' WHERE id = new.id;"_s);
+
+            QVERIFY(QMetaObject::invokeMethod(triggerTab, "dropRequested"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QCOMPARE(dialog->property("title").toString(), u"Drop trigger “product_repriced”?"_s);
+            QTRY_COMPARE(action->statements(),
+                         QStringList{u"DROP TRIGGER \"main\".\"product_repriced\""_s});
             action->run();
             QTRY_COMPARE(window->property("tabCount").toInt(), 2);
             QTRY_VERIFY(!dialog->property("visible").toBool());
@@ -3173,6 +3309,283 @@ private slots:
         QTest::qWait(150);
         QCOMPARE(dialog->property("title").toString(), u"Drop function “%1”?"_s.arg(name));
         saveShot(window, u"routine-drop-dialog-"_s + theme);
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+    }
+
+    void triggerEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL trigger in its object editor (database-objects.md §3.3, decision 260): New
+    // Trigger… under a table, PostgreSQL's fields (events, level, function and arguments, state),
+    // Apply, Edit Function opening the function's editor, Drop…. Needs OWL_TEST_PG_URL; skips
+    // without it. Fails on any QML warning.
+    void triggerEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        const QString suffix
+            = u"%1_%2"_s.arg(theme).arg(QDateTime::currentMSecsSinceEpoch() % 1000000);
+        const QString table = u"owl_ui_item_"_s + suffix;
+        const QString function = u"owl_ui_touch_"_s + suffix;
+        const QString name = u"owl_ui_audit_"_s + suffix;
+        QCOMPARE(execOn(server, u"postgres"_s,
+                        {u"CREATE TABLE public.%1 (id integer PRIMARY KEY, price numeric, "
+                         "note text)"_s.arg(table),
+                         u"CREATE FUNCTION public.%1() RETURNS trigger LANGUAGE plpgsql "
+                         "AS $$ BEGIN RETURN NEW; END $$"_s.arg(function)}),
+                 QString());
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"pg-triggers"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Trigger… under the table: it starts there; PostgreSQL's fields, no body.
+        const QVariantList triggers{
+            QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, server.params.database}},
+            QVariantMap{{u"kind"_s, u"schema"_s}, {u"name"_s, u"public"_s}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"tables"_s}},
+            QVariantMap{{u"kind"_s, u"table"_s}, {u"name"_s, table}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"triggers"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(triggers)),
+                                          Q_ARG(QString, u"trigger"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QTRY_VERIFY(findItem(editorTab, u"triggerNameField"_s)->hasActiveFocus());
+        QCOMPARE(editor->values().value(u"table"_s).toString(), table);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->triggerFunctions().contains(function), 15000);
+        QVERIFY(findItem(editorTab, u"triggerFunction"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"triggerEventTRUNCATE"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"triggerLevel"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"triggerEnabled"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"triggerCommentField"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"triggerEvent"_s)->isVisible()); // one event: MySQL's
+        QVERIFY(!findItem(editorTab, u"triggerBodyEditor"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"triggerOrder"_s)->isVisible());
+
+        QVERIFY(editor->set(u"name"_s, name));
+        QVERIFY(editor->set(u"events"_s, QStringList{u"INSERT"_s, u"UPDATE"_s}));
+        QVERIFY(editor->set(u"when"_s, u"new.price > 0"_s));
+        QVERIFY(editor->set(u"function"_s, function));
+        QVERIFY(editor->set(u"functionArguments"_s, QStringList{u"audit"_s, u"it's"_s}));
+        QVERIFY(editor->set(u"comment"_s, u"Keeps a log"_s));
+        QTRY_COMPARE(findItem(editorTab, u"triggerArguments"_s)->property("text").toString(),
+                     u"'audit', 'it''s'"_s);
+        QVERIFY(findItem(editorTab, u"triggerEventUPDATE"_s)->property("checked").toBool());
+        QCOMPARE(editor->previewError(), QString());
+        QTRY_VERIFY(findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"trigger-new-"_s + theme);
+
+        // The arguments typed: quoted literals and bare words, back to a list.
+        auto *form = findItem(editorTab, u"triggerForm"_s);
+        QVERIFY(form);
+        QVariant parsed;
+        QVERIFY(QMetaObject::invokeMethod(form, "parseArguments", Q_RETURN_ARG(QVariant, parsed),
+                                          Q_ARG(QString, u" 'a, b', plain , 'it''s',''"_s)));
+        QCOMPARE(parsed.toStringList(), (QStringList{u"a, b"_s, u"plain"_s, u"it's"_s, QString()}));
+
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"%1 · Trigger — OwlSql"_s.arg(name));
+        QTRY_VERIFY(editor->isLoaded() && !editor->isLoading());
+        QCOMPARE(editor->original().value(u"functionArguments"_s).toStringList(),
+                 (QStringList{u"audit"_s, u"it's"_s}));
+        QCOMPARE(editor->original().value(u"comment"_s).toString(), u"Keeps a log"_s);
+        QQuickItem *editFunction = findItem(editorTab, u"triggerEditFunction"_s);
+        QTRY_VERIFY(editFunction->isEnabled()); // its function, from the dependencies
+        QTest::qWait(150);
+        saveShot(window, u"trigger-postgres-"_s + theme);
+
+        // Edit Function: the function's editor in a new tab.
+        QVERIFY(QMetaObject::invokeMethod(editFunction, "clicked"));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 2);
+        QTRY_COMPARE(window->property("title").toString(),
+                     u"%1() · Function — OwlSql"_s.arg(function));
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, tabs + 1),
+                                          Q_ARG(QVariant, true)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        window->setProperty("currentTab", tabs);
+
+        // Drop…: on its table; the tab closes.
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QTRY_COMPARE(action->statements(),
+                     QStringList{u"DROP TRIGGER \"%1\" ON \"public\".\"%2\""_s.arg(name, table)});
+        QCOMPARE(dialog->property("title").toString(), u"Drop trigger “%1”?"_s.arg(name));
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+        QCOMPARE(execOn(server, u"postgres"_s,
+                        {u"DROP TABLE public.%1"_s.arg(table),
+                         u"DROP FUNCTION public.%1()"_s.arg(function)}),
+                 QString());
+    }
+
+    void eventEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A MySQL event in its object editor (database-objects.md §3.3, decision 260): New Event…
+    // every day, Apply, once at a time instead (one ALTER EVENT), Drop…. Needs OWL_TEST_MYSQL_URL;
+    // skips without it. Fails on any QML warning.
+    void eventEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_MYSQL_URL", u"mysql"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        const QString name = u"owl_ui_nightly_%1_%2"_s.arg(theme).arg(
+            QDateTime::currentMSecsSinceEpoch() % 1000000);
+        const QString database = server.params.database;
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"mysql-events"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Event…: every day to start with, the name focused.
+        const QVariantList events{QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, database}},
+                                  QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"events"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(events)),
+                                          Q_ARG(QString, u"event"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QTRY_VERIFY(findItem(editorTab, u"eventNameField"_s)->hasActiveFocus());
+        QCOMPARE(editor->values().value(u"unit"_s).toString(), u"DAY"_s);
+        QVERIFY(findItem(editorTab, u"eventInterval"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"eventStarts"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"eventAt"_s)->isVisible());
+
+        QVERIFY(editor->set(u"name"_s, name));
+        QVERIFY(editor->set(u"status"_s, u"DISABLED"_s));
+        QVERIFY(editor->set(u"comment"_s, u"Resets a counter"_s));
+        QQuickItem *bodyArea
+            = findItem(findItem(editorTab, u"eventBodyEditor"_s), u"sqlEditorArea"_s);
+        QVERIFY(bodyArea);
+        bodyArea->setProperty("text", u"SET @owl_ui_counter = 0"_s);
+        QTRY_COMPARE(editor->values().value(u"body"_s).toString(), u"SET @owl_ui_counter = 0"_s);
+        QCOMPARE(editor->previewError(), QString());
+        QTRY_VERIFY(findItem(editorTab, u"objectEditorStaged"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"event-new-"_s + theme);
+
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"%1 · Event — OwlSql"_s.arg(name));
+        QTRY_VERIFY(editor->isLoaded() && !editor->isLoading());
+        QCOMPARE(editor->original().value(u"status"_s).toString(), u"DISABLED"_s);
+        QVERIFY(!editor->original().value(u"starts"_s).toString().isEmpty()); // when created
+
+        // Once at a time instead: one ALTER EVENT.
+        auto *form = findItem(editorTab, u"eventForm"_s);
+        QVERIFY(form);
+        QVERIFY(QMetaObject::invokeMethod(form, "setRecurring", Q_ARG(bool, false)));
+        QTRY_VERIFY(findItem(editorTab, u"eventAt"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"eventInterval"_s)->isVisible());
+        QCOMPARE(editor->previewError(), QString());
+        QCOMPARE(editor->statements().size(), 1);
+        QVERIFY2(editor->statements().first().contains(
+                     u"ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR"_s),
+                 qPrintable(editor->statements().first()));
+        QTest::qWait(150);
+        saveShot(window, u"event-once-"_s + theme);
+        editor->discard();
+        QTRY_VERIFY(findItem(editorTab, u"eventInterval"_s)->isVisible());
+
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QCOMPARE(action->statements(), QStringList{u"DROP EVENT `%1`.`%2`"_s.arg(database, name)});
+        QCOMPARE(dialog->property("title").toString(), u"Drop event “%1”?"_s.arg(name));
         action->run();
         QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
         QTRY_VERIFY(!dialog->property("visible").toBool());

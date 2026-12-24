@@ -526,7 +526,7 @@ private slots:
     void triggerChanges()
     {
         const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
-        QVERIFY(f.triggers && f.triggerWhen && f.triggerColumns);
+        QVERIFY(f.triggers && f.triggerWhen && f.triggerColumns && f.triggerInsteadOf);
         QVERIFY(!f.triggerFunction && !f.triggerEvents && !f.triggerStatements && !f.events);
         owl::TriggerDef t;
         t.schema = u"main"_s;
