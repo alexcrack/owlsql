@@ -1791,6 +1791,165 @@ private slots:
         exec(*admin, u"DROP SCHEMA owl_seq CASCADE"_s);
     }
 
+    // Types through the editor (decision 262): a new enum, its values renamed and added,
+    // Rename… and Drop…; a domain's checks; a composite type's attributes; what uses them.
+    void editsTypePostgres()
+    {
+        need(m_pg);
+        auto driver = std::make_shared<postgres::PgDriver>();
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(m_pg.params));
+            exec(*admin, u"DROP SCHEMA IF EXISTS owl_typ CASCADE"_s);
+            exec(*admin, u"CREATE SCHEMA owl_typ"_s);
+            exec(*admin,
+                 u"CREATE DOMAIN owl_typ.qty AS int CONSTRAINT qty_positive "
+                 "CHECK (VALUE > 0)"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"type-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(m_pg, {});
+        m_secrets.write(info.id, secret::Password, m_pg.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath group
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = m_pg.params.database, .oid = {}})
+                  .child({.kind = kind::Schema, .name = u"owl_typ"_s, .oid = {}})
+                  .child({.kind = kind::Group, .name = group::Types, .oid = {}});
+        const auto pathOf = [&](const QString &name) {
+            return group.child({.kind = kind::Type, .name = name, .oid = {}});
+        };
+        const auto value = [](const QString &name, const QString &origin = {}) {
+            return QVariantMap{{u"name"_s, name}, {u"origin"_s, origin}};
+        };
+
+        // New: an enum (the kind is picked while creating) with two values.
+        ObjectEditor created(&manager);
+        created.setSessionId(info.id);
+        created.setPath(pathOf({}).toVariant());
+        created.componentComplete();
+        QTRY_VERIFY(created.isLoaded());
+        QCOMPARE(created.lockReason(), QString());
+        QCOMPARE(created.values().value(u"variety"_s).toString(), u"enum"_s);
+        QTRY_VERIFY(created.types().contains(u"integer"_s));
+        QVERIFY(created.set(u"name"_s, u"status"_s));
+        QVERIFY(created.set(u"values"_s, QVariantList{value(u"open"_s), value(u"closed"_s)}));
+        QVERIFY(created.set(u"comment"_s, u"Ticket states"_s));
+        QCOMPARE(created.statements(),
+                 (QStringList{u"CREATE TYPE \"owl_typ\".\"status\" AS ENUM ('open', 'closed')"_s,
+                              u"COMMENT ON TYPE \"owl_typ\".\"status\" IS 'Ticket states'"_s}));
+        QSignalSpy createdSpy(&created, &ObjectEditor::applied);
+        created.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(createdSpy.count(), 1, 15000);
+        QVERIFY2(created.applyError().isEmpty(), qPrintable(created.applyError()));
+        QVERIFY(!created.isCreating());
+        QVERIFY(!created.set(u"variety"_s, u"domain"_s)); // only while creating
+
+        // Open it: one value renamed, one added between; a table uses it.
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(m_pg.params));
+            exec(*admin,
+                 u"CREATE TABLE owl_typ.ticket (id int, s owl_typ.status, "
+                 "q owl_typ.qty)"_s);
+        }
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(pathOf(u"status"_s).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isLoaded(), 15000);
+        QCOMPARE(editor.original().value(u"values"_s).toList().size(), 2);
+        QVERIFY(editor.ddl().startsWith(u"CREATE TYPE owl_typ.status AS ENUM ('open', "
+                                        "'closed');"_s));
+        QCOMPARE(editor.dependencies().size(), 1);
+        QCOMPARE(editor.dependencies().first().toMap().value(u"name"_s).toString(), u"ticket"_s);
+        QVERIFY(editor.set(u"values"_s,
+                           QVariantList{value(u"new"_s, u"open"_s), value(u"in progress"_s),
+                                        value(u"closed"_s, u"closed"_s)}));
+        QCOMPARE(editor.statements(),
+                 (QStringList{u"ALTER TYPE \"owl_typ\".\"status\" RENAME VALUE 'open' TO 'new'"_s,
+                              u"ALTER TYPE \"owl_typ\".\"status\" ADD VALUE 'in progress' AFTER "
+                              "'new'"_s}));
+        // Removing one isn't possible: said so.
+        QVERIFY(editor.set(u"values"_s, QVariantList{value(u"open"_s, u"open"_s)}));
+        QVERIFY(editor.previewError().contains(u"remove"_s));
+        QVERIFY(editor.set(u"values"_s,
+                           QVariantList{value(u"new"_s, u"open"_s), value(u"in progress"_s),
+                                        value(u"closed"_s, u"closed"_s)}));
+        editor.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.isApplying(), 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(editor.original().value(u"values"_s).toList().size() == 3, 15000);
+        QCOMPARE(editor.original()
+                     .value(u"values"_s)
+                     .toList()
+                     .at(1)
+                     .toMap()
+                     .value(u"origin"_s)
+                     .toString(),
+                 u"in progress"_s);
+        QCOMPARE(editor.changeCount(), 0);
+
+        // A domain: its check changed and another added.
+        ObjectEditor domain(&manager);
+        domain.setSessionId(info.id);
+        domain.setPath(pathOf(u"qty"_s).toVariant());
+        domain.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(domain.isLoaded(), 15000);
+        QCOMPARE(domain.original().value(u"variety"_s).toString(), u"domain"_s);
+        QVariantList checks = domain.original().value(u"checks"_s).toList();
+        QCOMPARE(checks.size(), 1);
+        QVariantMap check = checks.first().toMap();
+        QCOMPARE(check.value(u"expression"_s).toString(), u"VALUE > 0"_s);
+        check.insert(u"expression"_s, u"VALUE >= 0"_s);
+        checks = {check,
+                  QVariantMap{{u"name"_s, u"qty_small"_s},
+                              {u"expression"_s, u"VALUE < 1000"_s},
+                              {u"origin"_s, QString()}}};
+        QVERIFY(domain.set(u"checks"_s, checks));
+        QVERIFY(domain.set(u"defaultValue"_s, u"1"_s));
+        QCOMPARE(domain.statements().size(), 4);
+        domain.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!domain.isApplying(), 15000);
+        QVERIFY2(domain.applyError().isEmpty(), qPrintable(domain.applyError()));
+        QTRY_VERIFY_WITH_TIMEOUT(domain.original().value(u"checks"_s).toList().size() == 2, 15000);
+        QCOMPARE(domain.original().value(u"defaultValue"_s).toString(), u"1"_s);
+
+        // Rename… (the OID stays) and Drop… (CASCADE: the table's column goes with it).
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, pathOf(u"status"_s).toVariant(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"ticket_status"_s);
+        QCOMPARE(rename.statements(),
+                 QStringList{u"ALTER TYPE \"owl_typ\".\"status\" RENAME TO \"ticket_status\""_s});
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, pathOf(u"ticket_status"_s).toVariant(), u"drop"_s);
+        drop.setCascade(true);
+        QCOMPARE(drop.statements(),
+                 QStringList{u"DROP TYPE \"owl_typ\".\"ticket_status\" CASCADE"_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(m_pg.params));
+        exec(*admin, u"DROP SCHEMA owl_typ CASCADE"_s);
+    }
+
     void importsPostgres()
     {
         need(m_pg);

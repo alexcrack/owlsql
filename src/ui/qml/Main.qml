@@ -461,6 +461,11 @@ ApplicationWindow {
                                             title: qsTr("%1 · Sequence"),
                                             newTitle: qsTr("New Sequence"),
                                             icon: "list-numbers"
+                                        },
+                                        type: {
+                                            title: qsTr("%1 · Type"),
+                                            newTitle: qsTr("New Type"),
+                                            icon: "box"
                                         }
 })
 

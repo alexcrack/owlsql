@@ -3617,6 +3617,159 @@ private slots:
         QCOMPARE(execOn(server, u"postgres"_s, {u"DROP TABLE public.%1"_s.arg(table)}), QString());
     }
 
+    void typeEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL type (decision 262): New Type… with its name focused and the kind to pick
+    // (a domain's and a range's fields), an enum with values in the Values tab, applied and read
+    // back; an existing value can't be removed, a new one is added after it; Drop… closing the
+    // tab.
+    void typeEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        const QString name = u"owl_ui_status_%1_%2"_s.arg(theme).arg(
+            QDateTime::currentMSecsSinceEpoch() % 1000000);
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"pg-types"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Type… in public's Types group: an enum to start with, the kind to pick.
+        const QVariantList types{
+            QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, server.params.database}},
+            QVariantMap{{u"kind"_s, u"schema"_s}, {u"name"_s, u"public"_s}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"types"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(types)),
+                                          Q_ARG(QString, u"type"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QTRY_VERIFY(findItem(editorTab, u"typeNameField"_s)->hasActiveFocus());
+        QCOMPARE(window->property("title").toString(), u"New Type — OwlSql"_s);
+        QQuickItem *variety = findItem(editorTab, u"typeVariety"_s);
+        QVERIFY(variety->isEnabled());
+        QQuickItem *membersSection = findItem(editorTab, u"objectEditorArgumentsSection"_s);
+        QTRY_VERIFY(membersSection->isVisible());
+        QCOMPARE(membersSection->property("text").toString(), u"Values"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(editor->types().contains(u"integer"_s), 15000);
+        QVERIFY(editor->set(u"name"_s, name));
+
+        // A domain's fields, then a range's (not applied).
+        QVERIFY(editor->set(u"variety"_s, u"domain"_s));
+        QTRY_VERIFY(findItem(editorTab, u"typeBaseType"_s)->isVisible());
+        QCOMPARE(membersSection->property("text").toString(), u"Checks"_s);
+        QVERIFY(!findItem(editorTab, u"typeSubtype"_s)->isVisible());
+        QVERIFY(editor->set(u"baseType"_s, u"integer"_s));
+        QVERIFY(editor->set(u"defaultValue"_s, u"1"_s));
+        QVERIFY(editor->set(u"notNull"_s, true));
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"CREATE DOMAIN \"public\".\"%1\" AS integer DEFAULT 1 NOT "
+                                 "NULL"_s.arg(name)});
+        QTest::qWait(150);
+        saveShot(window, u"type-new-domain-"_s + theme);
+        QVERIFY(editor->set(u"variety"_s, u"range"_s));
+        QTRY_VERIFY(findItem(editorTab, u"typeSubtype"_s)->isVisible());
+        QTRY_VERIFY(!membersSection->isVisible());
+        QVERIFY(editor->set(u"subtype"_s, u"numeric"_s));
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"CREATE TYPE \"public\".\"%1\" AS RANGE (SUBTYPE = "
+                                 "numeric)"_s.arg(name)});
+        QTest::qWait(150);
+        saveShot(window, u"type-new-range-"_s + theme);
+
+        // An enum with two values, in the Values tab.
+        QVERIFY(editor->set(u"variety"_s, u"enum"_s));
+        QVERIFY(editor->set(u"values"_s,
+                            QVariantList{QVariantMap{{u"name"_s, u"open"_s}},
+                                         QVariantMap{{u"name"_s, u"closed"_s}}}));
+        QTRY_COMPARE(membersSection->property("text").toString(), u"Values 2"_s);
+        QVERIFY(editor->set(u"comment"_s, u"Ticket states"_s));
+        QCOMPARE(editor->previewError(), QString());
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"%1 · Type — OwlSql"_s.arg(name));
+        QTRY_VERIFY(editor->isLoaded() && !editor->isLoading());
+        QTRY_VERIFY(!variety->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->ddl().contains(u"COMMENT ON TYPE"_s), 10000);
+
+        // The Values tab: an existing value can't be removed; one added after it.
+        QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
+        sections->setProperty("currentIndex", 1);
+        QQuickItem *pane = findItem(editorTab, u"typeMembersPane"_s);
+        QTRY_VERIFY(pane->isVisible());
+        pane->setProperty("currentRow", 0);
+        QTRY_VERIFY(!findItem(editorTab, u"typeRemoveMember"_s)->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(findItem(editorTab, u"typeAddMember"_s), "clicked"));
+        QTRY_COMPARE(pane->property("currentRow").toInt(), 1);
+        QTRY_VERIFY(findItem(editorTab, u"typeRemoveMember"_s)->isEnabled());
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"ALTER TYPE \"public\".\"%1\" ADD VALUE 'value3' AFTER "
+                                 "'open'"_s.arg(name)});
+        QTRY_VERIFY(findItem(editorTab, u"typeMemberPanel"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"type-enum-values-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(editor->changeCount() == 0 && !editor->isApplying(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(editor->original().value(u"values"_s).toList().size(), 3, 10000);
+        QTRY_COMPARE(membersSection->property("text").toString(), u"Values 3"_s);
+
+        // Drop…: the tab closes.
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QTRY_COMPARE(action->statements(), QStringList{u"DROP TYPE \"public\".\"%1\""_s.arg(name)});
+        QCOMPARE(dialog->property("title").toString(), u"Drop type “%1”?"_s.arg(name));
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+    }
+
     void eventEditor_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");

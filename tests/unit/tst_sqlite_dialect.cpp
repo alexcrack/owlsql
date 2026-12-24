@@ -529,6 +529,8 @@ private slots:
         QVERIFY(f.triggers && f.triggerWhen && f.triggerColumns && f.triggerInsteadOf);
         QVERIFY(!f.sequences);
         QVERIFY(!m_dialect.sequenceChanges({.before = {}, .after = {}}));
+        QVERIFY(!f.types);
+        QVERIFY(!m_dialect.typeChanges({.before = {}, .after = {}}));
         QVERIFY(!f.triggerFunction && !f.triggerEvents && !f.triggerStatements && !f.events);
         owl::TriggerDef t;
         t.schema = u"main"_s;

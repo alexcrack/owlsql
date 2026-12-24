@@ -463,7 +463,8 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .triggerInsteadOf = true,
             .sequences = true,
             .sequenceTypes = true,
-            .sequenceOwner = true};
+            .sequenceOwner = true,
+            .types = true};
 }
 
 namespace {
@@ -1001,6 +1002,225 @@ Result<DdlPlan> PgDialect::sequenceChanges(const SequenceChange &change) const
     if (change.creates() ? !after.comment.isEmpty() : after.comment != before.comment)
         plan.steps << step(
             u"COMMENT ON SEQUENCE %1 IS %2"_s.arg(name, commentText(*this, after.comment)));
+    return plan;
+}
+
+namespace {
+
+// A collation as COLLATE takes it: quoted ("en_US.utf8"), unless typed with quotes (a qualified
+// one: "public"."mine").
+QString collationName(const PgDialect &dialect, const QString &collation)
+{
+    const QString c = collation.trimmed();
+    return c.contains(u'"') ? c : dialect.quoteIdentifier(c);
+}
+
+// "type [COLLATE c]": a composite type's attribute's type.
+QString attributeType(const PgDialect &dialect, const TypeMember &m)
+{
+    QString out = m.type.trimmed();
+    if (!m.collation.trimmed().isEmpty())
+        out += u" COLLATE "_s + collationName(dialect, m.collation);
+    return out;
+}
+
+// "name type [COLLATE c]": an attribute as CREATE TYPE and ADD ATTRIBUTE take it.
+QString attributeText(const PgDialect &dialect, const TypeMember &m)
+{
+    return dialect.quoteIdentifier(m.name) + u' ' + attributeType(dialect, m);
+}
+
+// "[CONSTRAINT name] CHECK (expression)": a domain's check.
+QString checkText(const PgDialect &dialect, const TypeMember &m)
+{
+    QString out;
+    if (!m.name.isEmpty())
+        out = u"CONSTRAINT "_s + dialect.quoteIdentifier(m.name) + u' ';
+    return out + u"CHECK ("_s + m.expression.trimmed() + u')';
+}
+
+// CREATE TYPE / CREATE DOMAIN for a type as `t` has it, named `name`.
+QString createType(const PgDialect &dialect, const TypeDef &t, const QString &name)
+{
+    if (t.variety == u"enum") {
+        QStringList labels;
+        for (const TypeMember &m : t.values)
+            labels << dialect.quoteLiteral(Value::text(m.name));
+        return u"CREATE TYPE %1 AS ENUM (%2)"_s.arg(name, labels.join(u", "_s));
+    }
+    if (t.variety == u"domain") {
+        QString sql = u"CREATE DOMAIN %1 AS %2"_s.arg(name, t.baseType.trimmed());
+        if (!t.collation.trimmed().isEmpty())
+            sql += u" COLLATE "_s + collationName(dialect, t.collation);
+        if (!t.defaultValue.trimmed().isEmpty())
+            sql += u" DEFAULT "_s + t.defaultValue.trimmed();
+        if (t.notNull)
+            sql += u" NOT NULL"_s;
+        for (const TypeMember &m : t.checks)
+            sql += u"\n    "_s + checkText(dialect, m);
+        return sql;
+    }
+    if (t.variety == u"composite") {
+        QStringList attributes;
+        for (const TypeMember &m : t.attributes)
+            attributes << u"    "_s + attributeText(dialect, m);
+        return attributes.isEmpty()
+            ? u"CREATE TYPE %1 AS ()"_s.arg(name)
+            : u"CREATE TYPE %1 AS (\n%2\n)"_s.arg(name, attributes.join(u",\n"_s));
+    }
+    QStringList options{u"SUBTYPE = "_s + t.subtype.trimmed()};
+    if (!t.subtypeOpClass.trimmed().isEmpty())
+        options << u"SUBTYPE_OPCLASS = "_s + t.subtypeOpClass.trimmed();
+    if (!t.collation.trimmed().isEmpty())
+        options << u"COLLATION = "_s + collationName(dialect, t.collation);
+    if (!t.canonical.trimmed().isEmpty())
+        options << u"CANONICAL = "_s + t.canonical.trimmed();
+    if (!t.subtypeDiff.trimmed().isEmpty())
+        options << u"SUBTYPE_DIFF = "_s + t.subtypeDiff.trimmed();
+    return u"CREATE TYPE %1 AS RANGE (%2)"_s.arg(name, options.join(u", "_s));
+}
+
+const TypeMember *memberNamed(const QList<TypeMember> &members, const QString &name)
+{
+    const auto it = std::ranges::find(members, name, &TypeMember::name);
+    return it == members.end() ? nullptr : &*it;
+}
+
+bool sameType(const QString &a, const QString &b)
+{
+    return a.trimmed().compare(b.trimmed(), Qt::CaseInsensitive) == 0;
+}
+
+} // namespace
+
+Result<DdlPlan> PgDialect::typeChanges(const TypeChange &change) const
+{
+    if (Result<void> ok = checkTypeChange(change); !ok)
+        return fail(ok.error());
+    const TypeDef &before = change.before;
+    const TypeDef &after = change.after;
+    const bool domain = after.variety == u"domain";
+    const QString word = domain ? u"DOMAIN"_s : u"TYPE"_s;
+    const QString name = quoteIdentifier(after.schema) + u'.' + quoteIdentifier(after.name);
+    const auto label = [this](const QString &text) {
+        return quoteLiteral(Value::text(text));
+    };
+    DdlPlan plan;
+    plan.transactional = true;
+    bool commented = false; // a created type's comment
+    if (change.creates()) {
+        plan.steps << step(createType(*this, after, name));
+        commented = !after.comment.isEmpty();
+    } else {
+        const QString old = quoteIdentifier(before.schema) + u'.' + quoteIdentifier(before.name);
+        const auto alter = [&](const QString &rest) {
+            plan.steps << step(u"ALTER %1 %2 %3"_s.arg(word, old, rest));
+        };
+        bool renamed = false; // by a drop and create under the new name
+        if (after.variety == u"enum") {
+            // Renamed values first: the new ones are placed by their neighbors' new labels.
+            for (const TypeMember &m : after.values) {
+                if (!m.origin.isEmpty() && m.origin != m.name)
+                    alter(u"RENAME VALUE %1 TO %2"_s.arg(label(m.origin), label(m.name)));
+            }
+            for (qsizetype i = 0; i < after.values.size(); ++i) {
+                const TypeMember &m = after.values.at(i);
+                if (!m.origin.isEmpty())
+                    continue;
+                QString sql = u"ADD VALUE "_s + label(m.name);
+                if (i > 0)
+                    sql += u" AFTER "_s + label(after.values.at(i - 1).name);
+                else if (after.values.size() > 1)
+                    sql += u" BEFORE "_s + label(after.values.at(1).name);
+                alter(sql);
+            }
+        } else if (domain) {
+            if (!sameType(after.baseType, before.baseType))
+                return fail(DbError::Category::Other,
+                            u"A domain's base type can't change: create another domain."_s);
+            if (after.collation.trimmed() != before.collation.trimmed())
+                return fail(DbError::Category::Other,
+                            u"A domain's collation can't change: create another domain."_s);
+            if (after.defaultValue.trimmed() != before.defaultValue.trimmed())
+                alter(after.defaultValue.trimmed().isEmpty()
+                          ? u"DROP DEFAULT"_s
+                          : u"SET DEFAULT "_s + after.defaultValue.trimmed());
+            if (after.notNull != before.notNull)
+                alter(after.notNull ? u"SET NOT NULL"_s : u"DROP NOT NULL"_s);
+            // Checks gone or with another expression are dropped (and added again); one only
+            // renamed is renamed.
+            QStringList kept;
+            for (const TypeMember &m : after.checks) {
+                const TypeMember *was
+                    = m.origin.isEmpty() ? nullptr : memberNamed(before.checks, m.origin);
+                if (was && was->expression.trimmed() == m.expression.trimmed())
+                    kept << m.origin;
+            }
+            for (const TypeMember &m : before.checks) {
+                if (!kept.contains(m.name))
+                    alter(u"DROP CONSTRAINT "_s + quoteIdentifier(m.name));
+            }
+            for (const TypeMember &m : after.checks) {
+                if (kept.contains(m.origin) && m.origin != m.name && !m.name.isEmpty())
+                    alter(u"RENAME CONSTRAINT %1 TO %2"_s.arg(quoteIdentifier(m.origin),
+                                                              quoteIdentifier(m.name)));
+            }
+            for (const TypeMember &m : after.checks) {
+                if (!kept.contains(m.origin) || m.origin.isEmpty())
+                    alter(u"ADD "_s + checkText(*this, m));
+            }
+        } else if (after.variety == u"composite") {
+            QStringList kept;
+            for (const TypeMember &m : after.attributes) {
+                if (!m.origin.isEmpty())
+                    kept << m.origin;
+            }
+            for (const TypeMember &m : before.attributes) {
+                if (kept.contains(m.name))
+                    continue;
+                DdlStep drop
+                    = step(u"ALTER TYPE %1 DROP ATTRIBUTE %2"_s.arg(old, quoteIdentifier(m.name)));
+                drop.destructive = true;
+                drop.note = u"Drops attribute %1 of type %2: its values in columns of the type "
+                            "are lost"_s.arg(m.name, before.name);
+                plan.steps << drop;
+            }
+            for (const TypeMember &m : after.attributes) {
+                if (!m.origin.isEmpty() && m.origin != m.name)
+                    alter(u"RENAME ATTRIBUTE %1 TO %2"_s.arg(quoteIdentifier(m.origin),
+                                                             quoteIdentifier(m.name)));
+            }
+            for (const TypeMember &m : after.attributes) {
+                const TypeMember *was
+                    = m.origin.isEmpty() ? nullptr : memberNamed(before.attributes, m.origin);
+                if (!was)
+                    alter(u"ADD ATTRIBUTE "_s + attributeText(*this, m));
+                else if (!sameType(m.type, was->type)
+                         || m.collation.trimmed() != was->collation.trimmed())
+                    alter(u"ALTER ATTRIBUTE %1 SET DATA TYPE %2"_s.arg(quoteIdentifier(m.name),
+                                                                       attributeType(*this, m)));
+            }
+        } else if (!sameType(after.subtype, before.subtype)
+                   || after.subtypeOpClass.trimmed() != before.subtypeOpClass.trimmed()
+                   || after.collation.trimmed() != before.collation.trimmed()
+                   || after.canonical.trimmed() != before.canonical.trimmed()
+                   || after.subtypeDiff.trimmed() != before.subtypeDiff.trimmed()) {
+            // A range can't be altered: dropped and created again, under its new name.
+            DdlStep drop = step(u"DROP TYPE "_s + old);
+            drop.destructive = true;
+            drop.note = u"Drops range type %1 and creates it again: what was granted on it is "
+                        "lost"_s.arg(before.name);
+            plan.steps << drop << step(createType(*this, after, name));
+            renamed = true;
+            commented = !after.comment.isEmpty();
+        }
+        if (after.name != before.name && !renamed)
+            alter(u"RENAME TO "_s + quoteIdentifier(after.name));
+        commented = commented || after.comment != before.comment;
+    }
+    if (commented)
+        plan.steps << step(
+            u"COMMENT ON %1 %2 IS %3"_s.arg(word, name, commentText(*this, after.comment)));
     return plan;
 }
 

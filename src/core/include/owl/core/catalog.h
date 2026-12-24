@@ -365,6 +365,50 @@ struct SequenceDef
     bool operator==(const SequenceDef &) const = default;
 };
 
+// One entry of a type's list (decision 262): an enum's value (`name`), a domain's check
+// (`name`, `expression` as CHECK takes it, without the parentheses; an empty name lets the server
+// name it) or a composite type's attribute (`name`, `type`, `collation`). `origin`: its name as
+// read, so a renamed one is told from a new one; empty for a new one.
+struct TypeMember
+{
+    QString name;
+    QString type;
+    QString collation;
+    QString expression;
+    QString origin;
+
+    bool operator==(const TypeMember &) const = default;
+};
+
+// A PostgreSQL type of the Types group for its object editor (decision 262): an enum, a domain,
+// a composite or a range type. Fields another variety doesn't have stay empty.
+struct TypeDef
+{
+    QString schema;
+    QString name;
+    QString variety = QStringLiteral("enum"); // "enum", "domain", "composite", "range"
+    QString comment;
+    QList<TypeMember> values; // enum: in their sort order
+    // Domain: the base type as written ("integer", "varchar(20)"), DEFAULT and NOT NULL, its
+    // checks. Domain and range: the collation, when not the base type's own ("" for that).
+    QString baseType;
+    QString defaultValue;
+    bool notNull = false;
+    QString collation;
+    QList<TypeMember> checks;
+    QList<TypeMember> attributes; // composite: in order
+    // Range: the subtype, and what isn't its default: the operator class, the canonical and the
+    // difference functions (as regproc writes them).
+    QString subtype;
+    QString subtypeOpClass;
+    QString canonical;
+    QString subtypeDiff;
+    // The pg_type OID it was read by; "" for a new one. Not part of the definition.
+    QString oid;
+
+    bool operator==(const TypeDef &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -497,6 +541,8 @@ public:
     virtual Result<EventDef> event(const ObjectPath &path);
     // A sequence (decision 261). Unsupported by default.
     virtual Result<SequenceDef> sequence(const ObjectPath &path);
+    // A type of the Types group (decision 262). Unsupported by default.
+    virtual Result<TypeDef> type(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

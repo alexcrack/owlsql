@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): slices a, b and c, and d1, built.
+Status: in progress (§10): slices a, b and c, and d1 and d2, built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -19,16 +19,18 @@ objects at once and comparing schemas are left out (§9).
   Materialized View…** for views, and F4, the data tab's Structure button and Shift+Enter in the
   palette do the same (decision 255). Functions and procedures have no data: double-click and Enter
   open their editor, as **Edit Function…** / **Edit Procedure…** and F4 do (decision 258); so do
-  triggers and events, with **Edit Trigger…** / **Edit Event…** (decision 260), and sequences, with
-  **Edit Sequence…** (decision 261). An editor already open for the object is brought to the front.
+  triggers and events, with **Edit Trigger…** / **Edit Event…** (decision 260), sequences, with
+  **Edit Sequence…** (decision 261), and types, with **Edit Type…** (decision 262). An editor
+  already open for the object is brought to the front.
 - **New.** The context menu of a group (Views, Functions, Procedures, Triggers, Sequences, Types,
   Extensions, Events, Roles / Users), and of an object in one, has **New View…**, **New Function…**
   and so on: an editor on an object that doesn't exist yet, in that schema or database (a trigger:
   on the table it was opened from, or picked in the form). **New Trigger…** is on a table, a table's
   Triggers group (and MySQL's and SQLite's database-level one) and a trigger; **New Event…** on
   MySQL's Events group and an event; **New Sequence…** on a Sequences group (PostgreSQL's schemas,
-  MariaDB's databases) and a sequence. `table.new`'s pattern (decision 216): the tab's path ends in
-  the new object's kind with an empty name.
+  MariaDB's databases) and a sequence; **New Type…** on PostgreSQL's Types group and a type (the
+  form picks the kind). `table.new`'s pattern (decision 216): the tab's path ends in the new
+  object's kind with an empty name.
 - **Drop… and Rename…** in the context menu of every object of these kinds (and in the editor's
   toolbar's ⋯): one dialog (`ObjectActionDialog`) with the statement (`DROP FUNCTION f(integer)`,
   with **Cascade** where the engine has it), run from the dialog, which stays open with the error
@@ -37,10 +39,11 @@ objects at once and comparing schemas are left out (§9).
   (`ALTER [MATERIALIZED] VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create); offered
   for views, materialized views, functions and procedures (`ALTER FUNCTION f(integer) RENAME TO`;
   MySQL drops and creates), triggers (`ALTER TRIGGER … RENAME TO` on PostgreSQL, drop and create
-  elsewhere), events (`ALTER EVENT … RENAME TO`) and sequences (`ALTER SEQUENCE … RENAME TO`,
-  MariaDB `RENAME TABLE`). After a drop the object's tabs close; after a rename they follow the new
-  name. Materialized views also have **Refresh…** (§3.1) and **New Materialized View…** on their
-  group; sequences **Set Value…** (§3.4), which the dialog asks the next value for.
+  elsewhere), events (`ALTER EVENT … RENAME TO`), sequences (`ALTER SEQUENCE … RENAME TO`, MariaDB
+  `RENAME TABLE`) and types (`ALTER TYPE … RENAME TO`; dropped with `DROP TYPE`, domains too). After
+  a drop the object's tabs close; after a rename they follow the new name. Materialized views also
+  have **Refresh…** (§3.1) and **New Materialized View…** on their group; sequences **Set Value…**
+  (§3.4), which the dialog asks the next value for.
 - **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
   (and **Roles** on MySQL 8 / MariaDB) under a MySQL one; SQLite has none. They are read on demand
   like the other groups; without the privilege to read them the group shows the error as its one
@@ -72,19 +75,21 @@ workspace like structure tabs (reloaded, staged edits dropped).
 ```
 
 - **Definition**: the kind's form (§3; `ViewForm`, `RoutineForm`, `TriggerForm`, `EventForm`,
-  `SequenceForm`) — typed fields, checkboxes and choices from the engine (`EditChoices`), lists
-  edited like the structure editor's (`StructureList` / `StructurePanel`, decision 217) — and, for
-  kinds with a body, the **body editor**: the SQL editor (highlighting, completion against the
-  session's catalog, formatting) filling the rest of the tab. A body in a language other than SQL or
-  PL/pgSQL (plpython, plv8…) is edited as plain text.
-- Kind-specific tabs where they help: **Arguments** (functions and procedures, §3.2), **Columns**
-  (views, read-only: name, type, nullable, as the structure editor lists them), **Indexes**
-  (materialized views, §3.1), **Privileges** (roles,
-  §3.6), **Dependencies** (what uses the object and what it uses: "Uses" / "Used by" rows of tables,
-  views and materialized views; read-only, a double-click opens a view's editor or a table's data;
-  decision 256) for views, routines, triggers and sequences (not events: they have none), types
-  with their slice. PostgreSQL reads them from `pg_depend` (the views' rewrite rules; a sequence
-  is used by the tables whose defaults call it and by its owner table), MySQL 8.0.13+ from
+  `SequenceForm`, `TypeForm`) — typed fields, checkboxes and choices from the engine
+  (`EditChoices`), lists edited like the structure editor's (`StructureList` / `StructurePanel`,
+  decision 217) — and, for kinds with a body, the **body editor**: the SQL editor (highlighting,
+  completion against the session's catalog, formatting) filling the rest of the tab. A body in a
+  language other than SQL or PL/pgSQL (plpython, plv8…) is edited as plain text.
+- Kind-specific tabs where they help: **Arguments** (functions and procedures, §3.2), **Values**,
+  **Checks** or **Attributes** in its place for an enum, a domain or a composite type (§3.5),
+  **Columns** (views, read-only: name, type, nullable, as the structure editor lists them),
+  **Indexes** (materialized views, §3.1), **Privileges** (roles, §3.6), **Dependencies** (what uses
+  the object and what it uses: "Uses" / "Used by" rows of tables, views and materialized views;
+  read-only, a double-click opens a view's editor or a table's data; decision 256) for views,
+  routines, triggers, sequences and types (not events: they have none). PostgreSQL reads them from
+  `pg_depend` (the views' rewrite rules; a sequence is used by the tables whose defaults call it and
+  by its owner table; a type by the tables, views, composite types, domains, ranges and functions
+  using it, and uses the database's own types and functions it is built on), MySQL 8.0.13+ from
   `information_schema.VIEW_TABLE_USAGE` (older MySQL and MariaDB: the tab says it can't list them);
   SQLite keeps none, so the tab lists the tables and views a view's SQL names and the views whose
   SQL names the object, and says so.
@@ -271,14 +276,28 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
 
 ### 3.5 Types and extensions (PostgreSQL)
 
-- **Enum**: the values list in order; new values added anywhere (`ADD VALUE … BEFORE / AFTER`),
-  renamed (`RENAME VALUE`); removing one isn't possible in PostgreSQL, and the list says so.
-- **Domain**: base type, **Default**, **Not null**, **Collation**, the **Checks** list (`ALTER
-  DOMAIN … ADD / DROP CONSTRAINT`).
-- **Composite**: the attributes list (name, type, collation) — `ALTER TYPE … ADD / DROP / ALTER /
-  RENAME ATTRIBUTE`.
-- **Range**: subtype, operator class, collation, canonical and difference functions; created only
-  (`CREATE TYPE … AS RANGE`), changed by drop and create.
+- Types of the **Types** group: name, **Kind** (picked while creating: Enum, Domain, Composite,
+  Range; fixed after), **Comment**, and the kind's fields; an enum's values, a domain's checks and
+  a composite type's attributes are a list in the Arguments tab's place (`TypeMembers`: rows and a
+  side panel, as the routine arguments'). Each entry keeps the name it was read with, so a renamed
+  one is told from a new one. All of a type's statements run in one transaction, then `RENAME TO`
+  and `COMMENT ON TYPE` (`DOMAIN`) (decision 262).
+- **Enum**: the values list in order; new values added anywhere (`ADD VALUE … BEFORE / AFTER`,
+  placed by their neighbors), renamed (`RENAME VALUE`); removing or reordering one isn't possible
+  in PostgreSQL: Remove is off for a value read from the server, and the preview says why.
+- **Domain**: **Base type** and **Collation** (set when creating; PostgreSQL can't change them),
+  **Default**, **Not null**, the **Checks** list (name, empty for the server's; the expression on
+  `VALUE`): `ALTER DOMAIN … SET / DROP DEFAULT`, `SET / DROP NOT NULL`, `RENAME CONSTRAINT`; a
+  check with another expression is dropped and added again (`DROP` / `ADD CONSTRAINT`), so the
+  values in use are checked again.
+- **Composite**: the attributes list (name, type, collation): `ALTER TYPE … DROP ATTRIBUTE`
+  (destructive: the values of the columns of this type lose it), `RENAME ATTRIBUTE`, `ALTER
+  ATTRIBUTE … SET DATA TYPE` and `ADD ATTRIBUTE`; new attributes go after the existing ones, which
+  keep their order. PostgreSQL refuses a new type for an attribute while a column uses the type,
+  and Apply shows its error.
+- **Range**: **Subtype**, **Operator class**, **Collation**, **Canonical** and **Difference**
+  functions (each empty for the default); a change to any of them drops the type and creates it
+  again (destructive: what was granted on it goes; a column of the type makes the drop fail).
 - **Extensions**: **New Extension…** picks from `pg_available_extensions` (name, default version,
   comment, installed); fields **Schema**, **Version** (`ALTER EXTENSION … UPDATE TO`), **Cascade**
   on create. The editor lists the extension's member objects read-only.
@@ -351,7 +370,7 @@ the earlier steps done, and the error names the step that failed.
 ## 6. API
 
 - **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1, 24 for
-  c2, 25 for d1):
+  c2, 25 for d1, 26 for d2):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
@@ -368,39 +387,43 @@ the earlier steps done, and the error names the step that failed.
     `triggerFunctions`. `ICatalog::sequence(path)` → `SequenceDef{schema, name, dataType, start,
     increment, minimum, maximum, cache, cycle, ownedByTable, ownedByColumn, comment}` and,
     read-only, `lastValue`, `identity`, `nextNotCached`; `children()` lists MariaDB's Sequences.
-    Later slices: `type()`, `extension()`, `role()` → `TypeDef`, `ExtensionDef`, `RoleDef` with
+    `ICatalog::type(path)` → `TypeDef{schema, name, variety, comment, values, baseType,
+    defaultValue, notNull, collation, checks, attributes, subtype, subtypeOpClass, canonical,
+    subtypeDiff, oid}` with `TypeMember{name, type, collation, expression, origin}` entries.
+    Later slices: `extension()`, `role()` → `ExtensionDef`, `RoleDef` with
     `PrivilegeDef` rows; `dependencies()` covering them; `children()` lists Roles / Users;
     `editChoices()` gains privileges per object kind, authentication plugins.
   - `IDialect::viewChanges(ViewChange)`, `routineChanges(RoutineChange)`,
-    `triggerChanges(TriggerChange)`, `eventChanges(EventChange)` and
-    `sequenceChanges(SequenceChange)` → `Result<DdlPlan>` (and per kind later); `checkViewChange()`,
-    `checkRoutineChange()`, `checkTriggerChange(change, features)`, `checkEventChange()` and
-    `checkSequenceChange()` hold the checks every engine shares, `sequenceOptions()` the options
-    PostgreSQL and MariaDB write alike, `restartSequence(path, value)` is Set Value…'s statement,
-    `routineArguments()` writes an argument list. `dropRoutine(def, cascade)` drops a function or
-    procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text.
-    `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says which kinds and fields the engine
-    edits (views, comments, check option, security barrier / invoker, algorithm, definer, whether
-    views are replaced in place, `DROP … CASCADE`, materialized views; routines, PostgreSQL's
-    options or MySQL's characteristics, replace in place, rename, overloads; triggers, a function or
-    a body, several events, TRUNCATE, statement level, WHEN, `UPDATE OF`, enabling, transition
-    tables, comments, order, definer, rename, INSTEAD OF; events; sequences, their data type and
-    owner). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP` (views,
-    materialized views, tables, sequences, triggers — `ON` the table on PostgreSQL — and events;
-    more kinds with their slices); `refreshMaterializedView(path, concurrently)` → one `REFRESH
-    MATERIALIZED VIEW`. A rename is an edit of the name through the kind's `*Changes()`.
+    `triggerChanges(TriggerChange)`, `eventChanges(EventChange)`, `sequenceChanges(SequenceChange)`
+    and `typeChanges(TypeChange)` → `Result<DdlPlan>` (and per kind later); `checkViewChange()`,
+    `checkRoutineChange()`, `checkTriggerChange(change, features)`, `checkEventChange()`,
+    `checkSequenceChange()` and `checkTypeChange()` hold the checks every engine shares,
+    `sequenceOptions()` the options PostgreSQL and MariaDB write alike, `restartSequence(path,
+    value)` is Set Value…'s statement, `routineArguments()` writes an argument list.
+    `dropRoutine(def, cascade)` drops a function or procedure (PostgreSQL by its arguments);
+    `routineCall(def)` is Run…'s text. `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says
+    which kinds and fields the engine edits (views, comments, check option, security barrier /
+    invoker, algorithm, definer, whether views are replaced in place, `DROP … CASCADE`, materialized
+    views; routines, PostgreSQL's options or MySQL's characteristics, replace in place, rename,
+    overloads; triggers, a function or a body, several events, TRUNCATE, statement level, WHEN,
+    `UPDATE OF`, enabling, transition tables, comments, order, definer, rename, INSTEAD OF; events;
+    sequences, their data type and owner; types). `IDialect::dropObject(path, cascade)` → a plan of
+    one destructive `DROP` (views, materialized views, tables, sequences, types, triggers — `ON` the
+    table on PostgreSQL — and events; more kinds with their slices); `refreshMaterializedView(path,
+    concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an edit of the name through the
+    kind's `*Changes()`.
 - **App**: `ObjectAction` (Drop… / Rename… / Refresh… / Set Value…: `prepare(sessionId, path,
   "drop" | "rename" | "refresh" | "restart")` — it reads a function or procedure first, for its
-  arguments, and a trigger, event or sequence to rename it — `newName`, `value` (restart),
-  `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`,
-  `statements`, `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement`
-  and `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
-  `creating`, `original` / `values` as maps (a view's, a routine's, a trigger's, an event's or a
-  sequence's fields; a routine's `arguments`, `returnsTable` and `config`, a trigger's `events`,
-  `updateColumns` and `functionArguments` set whole), `changed`, `recreate`, `columns`, `indexes`
-  with `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `types`
-  and `languages` (routines), `tables` (triggers, a sequence's owner) and `triggerFunctions`
-  (triggers), `callText` (Run…),
+  arguments, and a trigger, event, sequence or type to rename it — `newName`, `value` (restart),
+  `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`, `statements`,
+  `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement` and
+  `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`, `creating`,
+  `original` / `values` as maps (a view's, a routine's, a trigger's, an event's, a sequence's or a
+  type's fields; a routine's `arguments`, `returnsTable` and `config`, a trigger's `events`,
+  `updateColumns` and `functionArguments`, a type's `values`, `checks` and `attributes` set whole),
+  `changed`, `recreate`, `columns`, `indexes` with `addIndex()`, `setIndexValue()`, `removeIndex()`,
+  `revertIndex()` and `indexMethods`, `types` (routines and types) and `languages` (routines),
+  `tables` (triggers, a sequence's owner) and `triggerFunctions` (triggers), `callText` (Run…),
   `dependencies` / `dependenciesError`, `features`, `lockReason`, `set(field, value)`, `statements`,
   `previewError`, `destructive`, `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`,
   `discard()`, `reload()`, `apply()` with `applying`, `applyError`, `failedStatement` and
@@ -410,10 +433,10 @@ the earlier steps done, and the error names the step that failed.
   its table. `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for both and the structure
   editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
-  `TriggerForm.qml`, `EventForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`,
-  `RoleForm.qml`, `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors
-  (`openObjectEditor()`, `newObject()`; `openStructure()` sends views there) and moves or closes
-  tabs after Apply, a rename or a drop (`objectMoved()`, `objectDropped()`).
+  `TriggerForm.qml`, `EventForm.qml`, `SequenceForm.qml`, `TypeForm.qml` with `TypeMembers.qml`,
+  `ExtensionForm.qml`, `RoleForm.qml`, `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml`
+  opens editors (`openObjectEditor()`, `newObject()`; `openStructure()` sends views there) and moves
+  or closes tabs after Apply, a rename or a drop (`objectMoved()`, `objectDropped()`).
 
 ## 7. Safety
 
@@ -471,7 +494,15 @@ the earlier steps done, and the error names the step that failed.
   type and owner, renamed keeping the OID, restarted) and `tst_mysql_catalog::sequences` (MariaDB
   11.8 and 10.6: the Sequences group, read, copied, changed, renamed, commented, restarted);
   `tst_session_servers::editsSequencePostgres` drives `ObjectEditor` and `ObjectAction`: created
-  owned by a column, its type and increment changed, Rename…, Set Value…, Drop…. Later: a role
+  owned by a column, its type and increment changed, Rename…, Set Value…, Drop…. Types (decision
+  262): the dialect tests plan each kind created, an enum's values renamed and added before and
+  after, a domain's default, NOT NULL and checks (renamed, changed, dropped, added), a composite's
+  attributes (a drop marked destructive), a range renamed in place and otherwise dropped and
+  created, the checks; `tst_pg_catalog::types` (PostgreSQL 13 and 18: each kind read with
+  collations and functions, its DDL, copied and read back equal, changed on the server, an
+  attribute's retype refused while a column uses the type, dependencies);
+  `tst_session_servers::editsTypePostgres`: an enum created, values renamed and added, a removal
+  refused, a domain's checks, Rename… keeping the OID, Drop… with Cascade. Later: a role
   created with a password logs in, grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
@@ -491,8 +522,9 @@ the earlier steps done, and the error names the step that failed.
   (MySQL, skipped without `OWL_TEST_MYSQL_URL`): New Event… every day, applied, switched to once
   at a time (one ALTER EVENT), discarded, Drop…; `sequenceEditor` (PostgreSQL): New Sequence…
   with PostgreSQL's fields, owned by a column, applied and read back, Set Value… from the toolbar,
-  Drop…; light and dark screenshots. Later kinds add
-  theirs.
+  Drop…; `typeEditor` (PostgreSQL): New Type… with its name focused, a domain's and a range's
+  fields, an enum applied with its Values tab, an existing value's Remove off, a value added after
+  it, Drop…; light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
 
@@ -530,7 +562,9 @@ directly; ownership changes beyond `OWNER TO` in the form.
   - **d1.** Sequences: `SequenceDef`, `ICatalog::sequence()`, `sequenceChanges()` and
     `restartSequence()`, MariaDB's Sequences group, `ObjectEditor` and `ObjectAction` for them,
     the sequence form, New Sequence… / Edit… / Set Value… (decision 261). Built.
-  - **d2.** Types: enums, domains, composite and range types.
+  - **d2.** Types: `TypeDef`, `ICatalog::type()`, `typeChanges()`, `DROP TYPE`, `ObjectEditor`
+    and `ObjectAction` for them, the type form and its list tab, New Type… / Edit… (decision 262).
+    Built.
   - **d3.** Extensions.
 - **e.** Users and roles:
   - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords.

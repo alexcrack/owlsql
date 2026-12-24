@@ -1164,6 +1164,101 @@ Result<DdlPlan> SqlDialect::restartSequence(const ObjectPath &path, const QStrin
     return plan;
 }
 
+Result<void> checkTypeChange(const TypeChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const TypeDef &before = change.before;
+    const TypeDef &after = change.after;
+    static const QStringList varieties{u"enum"_s, u"domain"_s, u"composite"_s, u"range"_s};
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The type needs a name."_s);
+    if (!varieties.contains(after.variety))
+        return invalid(u"Unknown kind of type \"%1\"."_s.arg(after.variety));
+    if (!change.creates() && after.variety != before.variety)
+        return invalid(u"A type stays the kind it was created as."_s);
+    if (!change.creates() && after.schema != before.schema)
+        return invalid(u"Moving a type to another schema is not supported."_s);
+    // Names once each (case kept: PostgreSQL's names and labels are case-sensitive once quoted).
+    const auto duplicate = [](const QList<TypeMember> &members) -> QString {
+        QSet<QString> seen;
+        for (const TypeMember &m : members) {
+            if (!m.name.isEmpty() && seen.contains(m.name))
+                return m.name;
+            seen.insert(m.name);
+        }
+        return {};
+    };
+    if (after.variety == u"enum") {
+        if (std::ranges::any_of(after.values, [](const TypeMember &m) { return m.name.isEmpty(); }))
+            return invalid(u"Every value of the enum needs a label."_s);
+        if (const QString name = duplicate(after.values); !name.isEmpty())
+            return invalid(u"The value \"%1\" is in the enum twice."_s.arg(name));
+        // The values that were there stay, in their order: PostgreSQL can't remove or move one.
+        QStringList kept;
+        for (const TypeMember &m : after.values) {
+            if (!m.origin.isEmpty())
+                kept << m.origin;
+        }
+        QStringList read;
+        for (const TypeMember &m : before.values)
+            read << m.name;
+        for (const QString &name : std::as_const(read)) {
+            if (!change.creates() && !kept.contains(name))
+                return invalid(
+                    u"PostgreSQL can't remove a value from an enum (\"%1\")."_s.arg(name));
+        }
+        if (!change.creates() && kept != read)
+            return invalid(u"PostgreSQL can't reorder the values an enum has."_s);
+    } else if (after.variety == u"domain") {
+        if (after.baseType.trimmed().isEmpty())
+            return invalid(u"The domain needs a base type."_s);
+        if (std::ranges::any_of(
+                after.checks, [](const TypeMember &m) { return m.expression.trimmed().isEmpty(); }))
+            return invalid(u"Every check needs an expression."_s);
+        if (const QString name = duplicate(after.checks); !name.isEmpty())
+            return invalid(u"Two checks are named \"%1\"."_s.arg(name));
+    } else if (after.variety == u"composite") {
+        if (std::ranges::any_of(after.attributes, [](const TypeMember &m) {
+                return m.name.isEmpty() || m.type.trimmed().isEmpty();
+            }))
+            return invalid(u"Every attribute needs a name and a type."_s);
+        if (const QString name = duplicate(after.attributes); !name.isEmpty())
+            return invalid(u"Two attributes are named \"%1\"."_s.arg(name));
+        // ADD ATTRIBUTE appends: new attributes come after the ones there are.
+        bool added = false;
+        for (const TypeMember &m : after.attributes) {
+            if (m.origin.isEmpty() || change.creates())
+                added = true;
+            else if (added)
+                return invalid(u"New attributes go after the existing ones."_s);
+        }
+        if (!change.creates()) {
+            QStringList kept;
+            for (const TypeMember &m : after.attributes) {
+                if (!m.origin.isEmpty())
+                    kept << m.origin;
+            }
+            QStringList read;
+            for (const TypeMember &m : before.attributes) {
+                if (kept.contains(m.name))
+                    read << m.name;
+            }
+            if (kept != read)
+                return invalid(u"PostgreSQL can't reorder a type's attributes."_s);
+        }
+    } else if (after.subtype.trimmed().isEmpty()) {
+        return invalid(u"The range needs a subtype."_s);
+    }
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::typeChanges(const TypeChange &) const
+{
+    return fail(DbError::Category::Unsupported, u"Types are not available for this engine."_s);
+}
+
 Result<DdlPlan> SqlDialect::triggerChanges(const TriggerChange &) const
 {
     return fail(DbError::Category::Unsupported,
@@ -1267,6 +1362,10 @@ Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) con
     } else if (last.kind == kind::Sequence) {
         what = u"SEQUENCE"_s;
         noun = u"sequence"_s;
+    } else if (last.kind == kind::Type) {
+        // DROP TYPE takes a domain too.
+        what = u"TYPE"_s;
+        noun = u"type"_s;
     } else if (last.kind == kind::Trigger || last.kind == kind::Event) {
         // Named in their schema or database, wherever the path reached them from.
         const bool trigger = last.kind == kind::Trigger;

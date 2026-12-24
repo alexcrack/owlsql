@@ -25,8 +25,8 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
 // statements once something is, or what was typed into it by hand (which then takes over until
 // backToForm()). Views and materialized views, functions and procedures (decision 257),
-// triggers and MySQL events (decision 259), sequences (decision 261); the other kinds join with
-// their slices.
+// triggers and MySQL events (decision 259), sequences (decision 261), types (decision 262); the
+// other kinds join with their slices.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it.
 class ObjectEditor
@@ -49,7 +49,7 @@ class ObjectEditor
     // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
     // dropCascade, materializedViews, routines, routineOptions, routineCharacteristics,
     // replaceRoutine, routineRename, routineOverloads, the trigger flags, events, sequences,
-    // sequenceTypes, sequenceOwner).
+    // sequenceTypes, sequenceOwner, types).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
     // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
@@ -59,7 +59,11 @@ class ObjectEditor
     // volatility, strict, securityDefiner, leakproof, parallel, cost, rows, config,
     // deterministic, dataAccess, definer, sqlSecurity }. Sequences: { schema, name, dataType,
     // start, increment, minimum, maximum, cache, cycle, ownedByTable, ownedByColumn, comment,
-    // and read-only lastValue, identity, nextNotCached }.
+    // and read-only lastValue, identity, nextNotCached }. Types: { schema, name, variety
+    // ("enum", "domain", "composite", "range"; set only while creating), comment, values,
+    // checks, attributes (lists of { name, type, collation, expression, origin }: `origin` the
+    // name as read, "" for a new one), baseType, defaultValue, notNull, collation, subtype,
+    // subtypeOpClass, canonical, subtypeDiff }.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -73,7 +77,8 @@ class ObjectEditor
     Q_PROPERTY(QVariantList indexes READ indexes NOTIFY editsChanged FINAL)
     // Index methods to pick from (btree, hash, gin…), from the catalog's edit choices.
     Q_PROPERTY(QStringList indexMethods READ indexMethods NOTIFY definitionChanged FINAL)
-    // Functions and procedures: argument and return types, and languages, to pick from.
+    // Functions and procedures: argument and return types, and languages, to pick from (types:
+    // base types, attribute types and subtypes too).
     Q_PROPERTY(QStringList types READ types NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList languages READ languages NOTIFY definitionChanged FINAL)
     // Triggers: the tables of the schema / database to put one on, and (PostgreSQL) the
@@ -124,7 +129,8 @@ public:
     bool isLoaded() const
     {
         return m_before.has_value() || m_routineBefore.has_value() || m_triggerBefore.has_value()
-            || m_eventBefore.has_value() || m_sequenceBefore.has_value();
+            || m_eventBefore.has_value() || m_sequenceBefore.has_value()
+            || m_typeBefore.has_value();
     }
     QVariantMap features() const;
     QVariantMap original() const;
@@ -163,12 +169,15 @@ public:
     EventChange eventChange() const;
     // The staged sequence edit as the dialect takes it.
     SequenceChange sequenceChange() const;
+    // The staged type edit as the dialect takes it.
+    TypeChange typeChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
     // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
     // object is locked, or the DDL is edited by hand. Lists (arguments, returnsTable, config,
-    // events, updateColumns, functionArguments) are set whole.
+    // events, updateColumns, functionArguments, a type's values, checks and attributes) are set
+    // whole.
     Q_INVOKABLE bool set(const QString &field, const QVariant &value);
     // A materialized view's indexes (decision 256): a new one (its row), a field of one (name,
     // columns, unique, method, predicate), removing (a new one goes, an existing one is marked
@@ -213,6 +222,7 @@ private:
         Result<TriggerDef> trigger;
         Result<EventDef> event;
         Result<SequenceDef> sequence;
+        Result<TypeDef> type;
         Result<QString> ddl;
         Result<QList<DependencyDef>> dependencies;
         QStringList indexMethods;
@@ -258,6 +268,8 @@ private:
     EventDef m_eventAfter;
     std::optional<SequenceDef> m_sequenceBefore;
     SequenceDef m_sequenceAfter;
+    std::optional<TypeDef> m_typeBefore;
+    TypeDef m_typeAfter;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

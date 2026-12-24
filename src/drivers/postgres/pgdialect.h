@@ -37,6 +37,12 @@ public:
     // RENAME TO and COMMENT ON SEQUENCE, in one transaction; CREATE SEQUENCE with what isn't
     // the default. An identity column's sequence keeps its owner.
     Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override;
+    // Types (decision 262), in one transaction: an enum's values renamed (RENAME VALUE) and
+    // added in place (ADD VALUE … BEFORE / AFTER); a domain's default, NOT NULL and checks
+    // (ALTER DOMAIN; a check with another expression is dropped and added again); a composite
+    // type's attributes dropped, renamed, retyped and added (ALTER TYPE … ATTRIBUTE); a range
+    // dropped and created again. Then RENAME TO and COMMENT ON TYPE / DOMAIN.
+    Result<DdlPlan> typeChanges(const TypeChange &change) const override;
     // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,

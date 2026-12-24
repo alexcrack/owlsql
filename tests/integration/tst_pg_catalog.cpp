@@ -913,6 +913,212 @@ private slots:
         QVERIFY(!names(*cat().children(groupPath(group::Sequences))).contains(u"seq_b"_s));
     }
 
+    // Types (decision 262): each variety read (by OID and by name), created from what was
+    // read and read back the same, changed on the server (enum values renamed and added in one
+    // transaction, a domain's default and checks, a composite's attributes, a range dropped and
+    // created again), renamed keeping the OID; what uses them.
+    void types()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        exec(u"CREATE TYPE owl_cat.addr AS (street text, city text COLLATE \"C\", zip int)"_s);
+        exec(u"COMMENT ON TYPE owl_cat.addr IS 'Where'"_s);
+        exec(u"CREATE TYPE owl_cat.span AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi)"_s);
+        exec(u"CREATE DOMAIN owl_cat.code AS varchar(8) COLLATE \"C\" DEFAULT 'AA' NOT NULL "
+             "CONSTRAINT code_upper CHECK (VALUE = upper(VALUE))"_s);
+        exec(u"CREATE TYPE owl_cat.feel AS ENUM ('sad', 'happy')"_s);
+        exec(u"CREATE TABLE owl_cat.places (id int, at owl_cat.addr, c owl_cat.code, "
+             "f owl_cat.feel)"_s);
+        exec(u"CREATE FUNCTION owl_cat.city_of(a owl_cat.addr) RETURNS text LANGUAGE sql "
+             "AS 'SELECT a.city'"_s);
+        const auto read = [this](const QString &name) {
+            const ObjectPath path = nodePath(group::Types, name);
+            Result<TypeDef> t = cat().type(path);
+            if (!t)
+                qWarning() << name << t.error().toString();
+            return t;
+        };
+        const auto member = [](const QString &name) {
+            return TypeMember{
+                .name = name, .type = {}, .collation = {}, .expression = {}, .origin = name};
+        };
+
+        Result<TypeDef> mood = read(u"feel"_s);
+        QVERIFY(mood);
+        QCOMPARE(mood->variety, u"enum"_s);
+        QCOMPARE(mood->values, (QList<TypeMember>{member(u"sad"_s), member(u"happy"_s)}));
+        QVERIFY(cat().type(groupPath(group::Types).child(ref(kind::Type, u"feel"_s))));
+
+        Result<TypeDef> posint = read(u"posint"_s);
+        QVERIFY(posint);
+        QCOMPARE(posint->variety, u"domain"_s);
+        QCOMPARE(posint->baseType, u"integer"_s);
+        QVERIFY(posint->collation.isEmpty() && !posint->notNull);
+        QCOMPARE(posint->checks.size(), 1);
+        QCOMPARE(posint->checks.first().name, u"posint_check"_s);
+        QCOMPARE(posint->checks.first().expression, u"VALUE > 0"_s);
+
+        Result<TypeDef> code = read(u"code"_s);
+        QVERIFY(code);
+        QCOMPARE(code->baseType, u"character varying(8)"_s);
+        QCOMPARE(code->collation, u"C"_s);
+        QCOMPARE(code->defaultValue, u"'AA'::character varying"_s);
+        QVERIFY(code->notNull);
+
+        Result<TypeDef> addr = read(u"addr"_s);
+        QVERIFY(addr);
+        QCOMPARE(addr->variety, u"composite"_s);
+        QCOMPARE(addr->comment, u"Where"_s);
+        QCOMPARE(addr->attributes.size(), 3);
+        QCOMPARE(addr->attributes.at(1).name, u"city"_s);
+        QCOMPARE(addr->attributes.at(1).type, u"text"_s);
+        QCOMPARE(addr->attributes.at(1).collation, u"C"_s);
+        QVERIFY(addr->attributes.at(0).collation.isEmpty());
+
+        Result<TypeDef> span = read(u"span"_s);
+        QVERIFY(span);
+        QCOMPARE(span->variety, u"range"_s);
+        QCOMPARE(span->subtype, u"double precision"_s);
+        QCOMPARE(span->subtypeDiff, u"float8mi"_s);
+        QVERIFY(span->subtypeOpClass.isEmpty() && span->canonical.isEmpty());
+
+        // The DDL: what creates it again.
+        QCOMPARE(*cat().ddl(nodePath(group::Types, u"addr"_s)),
+                 u"CREATE TYPE owl_cat.addr AS (\n    street text,\n    city text COLLATE \"C\",\n"
+                 "    zip integer\n);\nCOMMENT ON TYPE owl_cat.addr IS 'Where';\n"_s);
+        QCOMPARE(*cat().ddl(nodePath(group::Types, u"code"_s)),
+                 u"CREATE DOMAIN owl_cat.code AS character varying(8) COLLATE \"C\" "
+                 "DEFAULT 'AA'::character varying NOT NULL\n"
+                 "    CONSTRAINT code_upper CHECK (VALUE::text = upper(VALUE::text));\n"_s);
+        QCOMPARE(*cat().ddl(nodePath(group::Types, u"span"_s)),
+                 u"CREATE TYPE owl_cat.span AS RANGE (SUBTYPE = double precision, "
+                 "SUBTYPE_DIFF = float8mi);\n"_s);
+
+        // Each copied under another name: read back the same.
+        for (const Result<TypeDef> &original : {mood, code, addr, span}) {
+            TypeDef copy = *original;
+            copy.name += u"_copy"_s;
+            TypeChange create;
+            create.before.schema = copy.schema;
+            create.after = copy;
+            runPlan(dialect.typeChanges(create));
+            Result<TypeDef> back = read(copy.name);
+            QVERIFY(back);
+            back->oid.clear();
+            copy.oid.clear();
+            for (TypeMember &m : copy.checks) // named as the server named them
+                m.origin = m.name;
+            QCOMPARE(*back, copy);
+            QVERIFY(dialect.typeChanges({.before = *back, .after = *back})->steps.isEmpty());
+            runPlan(dialect.dropObject(nodePath(group::Types, copy.name), false));
+        }
+
+        // An enum: one value renamed, two added around it, in one transaction; renamed, the
+        // same OID.
+        const QString moodOid = nodePath(group::Types, u"feel"_s).last().oid;
+        TypeChange change{.before = *mood, .after = *mood};
+        change.after.values
+            = {TypeMember{
+                   .name = u"awful"_s, .type = {}, .collation = {}, .expression = {}, .origin = {}},
+               member(u"sad"_s), member(u"happy"_s)};
+        change.after.values[1].name = u"unhappy"_s;
+        change.after.values << TypeMember{
+            .name = u"elated"_s, .type = {}, .collation = {}, .expression = {}, .origin = {}};
+        change.after.name = u"feeling"_s;
+        runPlan(dialect.typeChanges(change));
+        Result<TypeDef> feeling = read(u"feeling"_s);
+        QVERIFY(feeling);
+        QCOMPARE(nodePath(group::Types, u"feeling"_s).last().oid, moodOid);
+        QCOMPARE(feeling->values,
+                 (QList<TypeMember>{member(u"awful"_s), member(u"unhappy"_s), member(u"happy"_s),
+                                    member(u"elated"_s)}));
+
+        // A domain: no default, a check changed, one added, the comment.
+        change = {.before = *code, .after = *code};
+        change.after.defaultValue.clear();
+        change.after.notNull = false;
+        change.after.checks.first().expression = u"VALUE = lower(VALUE)"_s;
+        change.after.checks << TypeMember{.name = u"code_long"_s,
+                                          .type = {},
+                                          .collation = {},
+                                          .expression = u"length(VALUE) > 1"_s,
+                                          .origin = {}};
+        change.after.comment = u"Codes"_s;
+        runPlan(dialect.typeChanges(change));
+        Result<TypeDef> lower = read(u"code"_s);
+        QVERIFY(lower);
+        QVERIFY(lower->defaultValue.isEmpty() && !lower->notNull);
+        QCOMPARE(lower->checks.size(), 2);
+        QCOMPARE(lower->checks.at(0).name, u"code_long"_s);
+        QCOMPARE(lower->checks.at(1).expression, u"VALUE::text = lower(VALUE::text)"_s);
+        QCOMPARE(lower->comment, u"Codes"_s);
+
+        // A composite a column uses: an attribute dropped, one renamed, one added.
+        change = {.before = *addr, .after = *addr};
+        change.after.attributes.removeAt(2);
+        change.after.attributes[0].name = u"line1"_s;
+        change.after.attributes << TypeMember{.name = u"country"_s,
+                                              .type = u"char(2)"_s,
+                                              .collation = {},
+                                              .expression = {},
+                                              .origin = {}};
+        runPlan(dialect.typeChanges(change));
+        Result<TypeDef> where = read(u"addr"_s);
+        QVERIFY(where);
+        QStringList attributes;
+        for (const TypeMember &m : where->attributes)
+            attributes << m.name + u' ' + m.type + u' ' + m.collation;
+        QCOMPARE(attributes,
+                 (QStringList{u"line1 text "_s, u"city text C"_s, u"country character(2) "_s}));
+
+        // A range: dropped and created again with a new subtype.
+        change = {.before = *span, .after = *span};
+        change.after.subtype = u"numeric"_s;
+        change.after.subtypeDiff.clear();
+        runPlan(dialect.typeChanges(change));
+        Result<TypeDef> numeric = read(u"span"_s);
+        QVERIFY(numeric);
+        QCOMPARE(numeric->subtype, u"numeric"_s);
+
+        // What uses the composite: the table with a column of it and the function taking it.
+        const Result<QList<DependencyDef>> users
+            = cat().dependencies(nodePath(group::Types, u"addr"_s));
+        QVERIFY2(users, qPrintable(users ? QString() : users.error().toString()));
+        QStringList usedBy;
+        for (const DependencyDef &d : *users)
+            usedBy << (d.usedBy ? u"by "_s : u"uses "_s) + d.object.path.last().kind + u' '
+                    + d.object.path.last().name;
+        QCOMPARE(usedBy, (QStringList{u"by function city_of"_s, u"by table places"_s}));
+        // The domain and the renamed enum are used by the table, below its group; the domain
+        // uses nothing of the database's own.
+        for (const QString &name : {u"code"_s, u"feeling"_s}) {
+            const Result<QList<DependencyDef>> found
+                = cat().dependencies(nodePath(group::Types, name));
+            QVERIFY(found);
+            QCOMPARE(found->size(), 1);
+            QVERIFY(found->first().usedBy);
+            QCOMPARE(found->first().object.path.last().name, u"places"_s);
+            QCOMPARE(found->first().object.path.parts.at(2).name, QString(group::Tables));
+        }
+
+        // Retyped: refused by the server while a column uses the type; once none does,
+        // done.
+        change = {.before = *where, .after = *where};
+        change.after.attributes[1].type = u"varchar(80)"_s;
+        change.after.attributes[1].collation.clear();
+        Result<DdlPlan> retype = dialect.typeChanges(change);
+        QVERIFY(retype);
+        Statement refusedRetype;
+        refusedRetype.sql = retype->steps.first().sql;
+        QVERIFY(!m_conn->execute(refusedRetype, {}));
+        exec(u"DROP TABLE owl_cat.places"_s);
+        runPlan(retype);
+        QCOMPARE(read(u"addr"_s)->attributes.at(1).type, u"character varying(80)"_s);
+
+        exec(u"DROP FUNCTION owl_cat.city_of(owl_cat.addr)"_s);
+        exec(u"DROP TYPE owl_cat.addr, owl_cat.span, owl_cat.feeling"_s);
+        exec(u"DROP DOMAIN owl_cat.code"_s);
+    }
+
     void routines()
     {
         const IDialect &dialect = m_driver.dialect();

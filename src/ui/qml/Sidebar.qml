@@ -23,7 +23,8 @@ Rectangle {
     signal newObjectRequested(string sessionId, var group, string kind)
 
     // Objects without rows: activating them opens their editor.
-    readonly property var rowlessKinds: ["function", "procedure", "trigger", "event", "sequence"]
+    readonly property var rowlessKinds: ["function", "procedure", "trigger", "event", "sequence",
+        "type"]
     // Objects with an editor (F4, Edit…): a table's structure, the object editor for the rest.
     readonly property var editableKinds: ["table", "view", "matview"].concat(rowlessKinds)
     // Drop… / Rename… of the object at `path`: `action` is "drop" or "rename".
@@ -62,8 +63,8 @@ Rectangle {
             root.objectOpened(node.sessionId, node.path, node.name, node.icon);
             return;
         }
-        // Functions, procedures, triggers, events and sequences have no rows to browse: they open
-        // in their editor.
+        // Functions, procedures, triggers, events, sequences and types have no rows to browse:
+        // they open in their editor.
         if (node.nodeType === "object" && root.rowlessKinds.includes(node.kind)) {
             root.structureRequested(node.sessionId, node.path, node.name);
             return;
@@ -394,8 +395,8 @@ Rectangle {
         }
         // Kinds Rename… and Drop… are offered for (tables have their structure tab).
         readonly property bool onRenamable: onObject && ["view", "matview", "function", "procedure",
-                                                         "trigger", "event", "sequence"].includes(
-                                                row?.kind ?? "")
+                                                         "trigger", "event", "sequence",
+                                                         "type"].includes(row?.kind ?? "")
         // Where New Function… / New Procedure… put it: the group itself, or the one holding a
         // function / procedure (only engines that list them have the groups).
         function routinesPath(group: string, kind: string): var {
@@ -413,6 +414,7 @@ Rectangle {
         readonly property var proceduresPath: routinesPath("procedures", "procedure")
         readonly property var eventsPath: routinesPath("events", "event")
         readonly property var sequencesPath: routinesPath("sequences", "sequence")
+        readonly property var typesPath: routinesPath("types", "type")
         // Where New Trigger… puts it: a Triggers group (a table's, or on MySQL and SQLite the
         // database's), the one holding a trigger, or a table's.
         readonly property var triggersPath: {
@@ -471,7 +473,8 @@ Rectangle {
                        procedure: qsTr("Edit Procedure…"),
                        trigger: qsTr("Edit Trigger…"),
                        event: qsTr("Edit Event…"),
-                       sequence: qsTr("Edit Sequence…")
+                       sequence: qsTr("Edit Sequence…"),
+                       type: qsTr("Edit Type…")
                    })[contextMenu.row?.kind ?? ""] ?? qsTr("Edit View…")
             onTriggered: {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
@@ -548,6 +551,15 @@ Rectangle {
             text: qsTr("New Sequence…")
             onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.sequencesPath,
                                                  "sequence")
+        }
+        MenuItem {
+            objectName: "newTypeMenuItem"
+            visible: contextMenu.typesPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Type…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.typesPath,
+                                                 "type")
         }
         MenuItem {
             objectName: "setSequenceValueMenuItem"

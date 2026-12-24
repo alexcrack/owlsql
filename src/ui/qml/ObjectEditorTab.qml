@@ -24,6 +24,14 @@ Rectangle {
     readonly property string objectLabel: path.length > 0 ? path[path.length - 1].name : ""
     readonly property bool isMatview: objectEditor.kind === "matview"
     readonly property bool isRoutine: ["function", "procedure"].includes(objectEditor.kind)
+    // A type's list in the Arguments tab's place: an enum's values, a domain's checks, a
+    // composite type's attributes ("" for a range).
+    readonly property bool isType: objectEditor.kind === "type"
+    readonly property string memberList: !isType ? "" : ({
+                                                             enum: "values",
+                                                             domain: "checks",
+                                                             composite: "attributes"
+                                                         })[objectEditor.values.variety ?? ""] ?? ""
     // Views and materialized views have columns and data; other kinds don't.
     readonly property bool isView: ["view", "matview"].includes(objectEditor.kind)
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
@@ -120,6 +128,10 @@ Rectangle {
                                   sequence: {
                                       title: qsTr("Sequence"),
                                       icon: "list-numbers"
+                                  },
+                                  type: {
+                                      title: qsTr("Type"),
+                                      icon: "box"
                                   }
 })
 
@@ -129,7 +141,8 @@ Rectangle {
                                                procedure: routineFormComponent,
                                                trigger: triggerFormComponent,
                                                event: eventFormComponent,
-                                               sequence: sequenceFormComponent
+                                               sequence: sequenceFormComponent,
+                                               type: typeFormComponent
                                            })
 
                                                function kindTitle(kind: string): string {
@@ -164,6 +177,7 @@ Rectangle {
                                                        (formLoader.item as EventForm)?.focusName();
                                                        (formLoader.item as SequenceForm)?.focusName(
                                                            );
+                                                       (formLoader.item as TypeForm)?.focusName();
                                                    }
                                                }
 
@@ -325,13 +339,26 @@ Rectangle {
                                                        TabButton {
                                                            objectName:
                                                            "objectEditorArgumentsSection"
+                                                           readonly property var list: root.isType
+                                                                                       ? objectEditor.values[root.memberList]
+                                                                                         ?? [] : objectEditor.values.arguments
+                                                                                         ?? []
+                                                           readonly property string title: ({
+                                                                                                values: qsTr(
+                                                                                                            "Values"),
+                                                                                                checks: qsTr(
+                                                                                                            "Checks"),
+                                                                                                attributes:
+                                                                                                qsTr("Attributes")
+                                                                                            })[root.memberList]
+                                                           ?? qsTr("Arguments")
                                                            width: visible ? implicitWidth : 0
                                                            visible: root.isRoutine
-                                                           text: (objectEditor.values.arguments
-                                                                  ?? []).length > 0 ? qsTr(
-                                                                                          "Arguments %1").arg(
-                                                                                          objectEditor.values.arguments.length) :
-                                                                                      qsTr("Arguments")
+                                                                    || root.memberList !== ""
+                                                           text: list.length > 0 ? "%1 %2".arg(
+                                                                                       title).arg(
+                                                                                       list.length) :
+                                                                                   title
                                                        }
                                                        TabButton {
                                                            width: visible ? implicitWidth : 0
@@ -453,9 +480,21 @@ Rectangle {
                                                            ?? viewFormComponent
                                                        }
 
-                                                       RoutineArguments {
-                                                           objectName: "routineArgumentsPane"
-                                                           editor: objectEditor
+                                                       Item {
+                                                           RoutineArguments {
+                                                               objectName: "routineArgumentsPane"
+                                                               anchors.fill: parent
+                                                               visible: root.isRoutine
+                                                               editor: objectEditor
+                                                           }
+
+                                                           TypeMembers {
+                                                               objectName: "typeMembersPane"
+                                                               anchors.fill: parent
+                                                               visible: root.isType
+                                                               editor: objectEditor
+                                                               list: root.memberList
+                                                           }
                                                        }
 
                                                        StructureList {
@@ -1091,6 +1130,15 @@ Rectangle {
                                                        editor: objectEditor
                                                        onOpenFunction: path => root.openDependency(
                                                                                    path)
+                                                   }
+                                               }
+
+                                               Component {
+                                                   id: typeFormComponent
+
+                                                   TypeForm {
+                                                       objectName: "typeForm"
+                                                       editor: objectEditor
                                                    }
                                                }
 
