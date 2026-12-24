@@ -47,6 +47,8 @@ qt_add_qml_module(owlsql_ui
         qml/TriggerForm.qml
         qml/EventForm.qml
         qml/SequenceForm.qml
+        qml/TypeForm.qml
+        qml/TypeMembers.qml
         qml/ParamsDialog.qml
         qml/QueryTab.qml
         qml/RunGuardDialog.qml

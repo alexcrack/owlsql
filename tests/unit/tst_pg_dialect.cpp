@@ -1127,6 +1127,212 @@ private slots:
         QVERIFY(refused([](owl::SequenceDef &d) { d.ownedByColumn.clear(); }));
         QVERIFY(!refused([](owl::SequenceDef &d) { d.start = u"-1000"_s; }));
     }
+
+    // Types (decision 262): each variety created; enum values renamed and added in place; a
+    // domain's default, NOT NULL and checks; a composite's attributes; a range dropped and
+    // created again; renamed and commented; the checks.
+    void typeChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().types);
+        const auto member = [](const QString &name, const QString &origin = {}) {
+            return owl::TypeMember{
+                .name = name, .type = {}, .collation = {}, .expression = {}, .origin = origin};
+        };
+        owl::TypeDef e;
+        e.schema = u"shop"_s;
+        e.name = u"Mood"_s;
+        e.values = {member(u"sad"_s), member(u"it's ok"_s)};
+        e.comment = u"How it feels"_s;
+        owl::TypeChange change{.before = {}, .after = e};
+        owl::Result<owl::DdlPlan> plan = m_dialect.typeChanges(change);
+        QVERIFY(plan && plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE TYPE \"shop\".\"Mood\" AS ENUM ('sad', 'it''s ok')"_s,
+                              u"COMMENT ON TYPE \"shop\".\"Mood\" IS 'How it feels'"_s}));
+
+        // Read back, values carry their origin: one renamed, two added (first, and after it).
+        e.values = {member(u"sad"_s, u"sad"_s), member(u"it's ok"_s, u"it's ok"_s)};
+        change.before = e;
+        change.after = e;
+        QVERIFY(sql(m_dialect.typeChanges(change)).isEmpty());
+        change.after.values = {member(u"awful"_s), member(u"unhappy"_s, u"sad"_s),
+                               member(u"it's ok"_s, u"it's ok"_s), member(u"happy"_s)};
+        change.after.name = u"mood"_s;
+        QCOMPARE(sql(m_dialect.typeChanges(change)),
+                 (QStringList{u"ALTER TYPE \"shop\".\"Mood\" RENAME VALUE 'sad' TO 'unhappy'"_s,
+                              u"ALTER TYPE \"shop\".\"Mood\" ADD VALUE 'awful' BEFORE 'unhappy'"_s,
+                              u"ALTER TYPE \"shop\".\"Mood\" ADD VALUE 'happy' AFTER 'it''s ok'"_s,
+                              u"ALTER TYPE \"shop\".\"Mood\" RENAME TO \"mood\""_s}));
+        // A value can't be removed or moved.
+        change.after.values = {member(u"sad"_s, u"sad"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+        change.after.values = {member(u"it's ok"_s, u"it's ok"_s), member(u"sad"_s, u"sad"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+        change.after.values
+            = {member(u"sad"_s, u"sad"_s), member(u"sad"_s), member(u"it's ok"_s, u"it's ok"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+
+        // A domain: created with its collation, default, NOT NULL and checks.
+        owl::TypeDef d;
+        d.schema = u"shop"_s;
+        d.name = u"code"_s;
+        d.variety = u"domain"_s;
+        d.baseType = u"varchar(8)"_s;
+        d.collation = u"C"_s;
+        d.defaultValue = u"'AA'::character varying"_s;
+        d.notNull = true;
+        owl::TypeMember upper = member(u"upper_only"_s);
+        upper.expression = u"VALUE = upper(VALUE)"_s;
+        owl::TypeMember unnamed = member({});
+        unnamed.expression = u"length(VALUE) > 1"_s;
+        d.checks = {upper, unnamed};
+        QCOMPARE(sql(m_dialect.typeChanges({.before = {}, .after = d})),
+                 QStringList{u"CREATE DOMAIN \"shop\".\"code\" AS varchar(8) COLLATE \"C\" "
+                             "DEFAULT 'AA'::character varying NOT NULL\n"
+                             "    CONSTRAINT \"upper_only\" CHECK (VALUE = upper(VALUE))\n"
+                             "    CHECK (length(VALUE) > 1)"_s});
+        // Changed: the default dropped, NOT NULL off, a check renamed, one changed (dropped
+        // and added), one dropped, one added; the comment.
+        upper.origin = upper.name;
+        owl::TypeMember longer = member(u"code_check"_s, u"code_check"_s);
+        longer.expression = u"length(VALUE) > 1"_s;
+        owl::TypeMember gone = member(u"no_x"_s, u"no_x"_s);
+        gone.expression = u"VALUE <> 'X'"_s;
+        d.checks = {longer, gone, upper};
+        change = {.before = d, .after = d};
+        change.after.defaultValue.clear();
+        change.after.notNull = false;
+        owl::TypeMember renamed = upper;
+        renamed.name = u"uppercase"_s;
+        owl::TypeMember changedCheck = longer;
+        changedCheck.expression = u"length(VALUE) > 2"_s;
+        owl::TypeMember added = member(u"no_y"_s);
+        added.expression = u"VALUE <> 'Y'"_s;
+        change.after.checks = {changedCheck, renamed, added};
+        change.after.comment = u"Codes"_s;
+        QCOMPARE(sql(m_dialect.typeChanges(change)),
+                 (QStringList{u"ALTER DOMAIN \"shop\".\"code\" DROP DEFAULT"_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" DROP NOT NULL"_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" DROP CONSTRAINT \"code_check\""_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" DROP CONSTRAINT \"no_x\""_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" RENAME CONSTRAINT \"upper_only\" TO "
+                              "\"uppercase\""_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" ADD CONSTRAINT \"code_check\" CHECK "
+                              "(length(VALUE) > 2)"_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" ADD CONSTRAINT \"no_y\" CHECK "
+                              "(VALUE <> 'Y')"_s,
+                              u"COMMENT ON DOMAIN \"shop\".\"code\" IS 'Codes'"_s}));
+        change.after = d;
+        change.after.defaultValue = u"'BB'"_s;
+        change.after.notNull = false;
+        QCOMPARE(sql(m_dialect.typeChanges(change)),
+                 (QStringList{u"ALTER DOMAIN \"shop\".\"code\" SET DEFAULT 'BB'"_s,
+                              u"ALTER DOMAIN \"shop\".\"code\" DROP NOT NULL"_s}));
+        change.after = d;
+        change.after.baseType = u"text"_s; // can't change
+        QVERIFY(!m_dialect.typeChanges(change));
+        change.after = d;
+        change.after.collation.clear();
+        QVERIFY(!m_dialect.typeChanges(change));
+
+        // A composite type: attributes dropped (destructive), renamed, retyped, added.
+        owl::TypeDef c;
+        c.schema = u"shop"_s;
+        c.name = u"address"_s;
+        c.variety = u"composite"_s;
+        const auto attribute
+            = [&member](const QString &name, const QString &type, const QString &origin = {}) {
+                  owl::TypeMember m = member(name, origin);
+                  m.type = type;
+                  return m;
+              };
+        owl::TypeMember city = attribute(u"city"_s, u"text"_s);
+        city.collation = u"en_US.utf8"_s;
+        c.attributes = {attribute(u"street"_s, u"text"_s), city};
+        QCOMPARE(sql(m_dialect.typeChanges({.before = {}, .after = c})),
+                 QStringList{u"CREATE TYPE \"shop\".\"address\" AS (\n    \"street\" text,\n"
+                             "    \"city\" text COLLATE \"en_US.utf8\"\n)"_s});
+        c.attributes = {attribute(u"street"_s, u"text"_s, u"street"_s),
+                        attribute(u"zip"_s, u"integer"_s, u"zip"_s),
+                        attribute(u"city"_s, u"text"_s, u"city"_s)};
+        change = {.before = c, .after = c};
+        change.after.attributes = {attribute(u"line1"_s, u"text"_s, u"street"_s),
+                                   attribute(u"city"_s, u"varchar(80)"_s, u"city"_s),
+                                   attribute(u"country"_s, u"char(2)"_s)};
+        plan = m_dialect.typeChanges(change);
+        QCOMPARE(
+            sql(plan),
+            (QStringList{u"ALTER TYPE \"shop\".\"address\" DROP ATTRIBUTE \"zip\""_s,
+                         u"ALTER TYPE \"shop\".\"address\" RENAME ATTRIBUTE \"street\" TO "
+                         "\"line1\""_s,
+                         u"ALTER TYPE \"shop\".\"address\" ALTER ATTRIBUTE \"city\" SET DATA "
+                         "TYPE varchar(80)"_s,
+                         u"ALTER TYPE \"shop\".\"address\" ADD ATTRIBUTE \"country\" char(2)"_s}));
+        QVERIFY(plan->steps.first().destructive);
+        QVERIFY(!plan->steps.at(1).destructive);
+        // New attributes go last; existing ones keep their order.
+        change.after.attributes = {attribute(u"country"_s, u"char(2)"_s),
+                                   attribute(u"street"_s, u"text"_s, u"street"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+        change.after.attributes = {attribute(u"city"_s, u"text"_s, u"city"_s),
+                                   attribute(u"street"_s, u"text"_s, u"street"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+        change.after.attributes = {attribute(u"street"_s, {}, u"street"_s)};
+        QVERIFY(!m_dialect.typeChanges(change));
+
+        // A range: created with what isn't the default; any change drops and creates it, under
+        // its new name, comment and all.
+        owl::TypeDef r;
+        r.schema = u"shop"_s;
+        r.name = u"price_range"_s;
+        r.variety = u"range"_s;
+        r.subtype = u"numeric"_s;
+        r.comment = u"Prices"_s;
+        QCOMPARE(sql(m_dialect.typeChanges({.before = {}, .after = r})),
+                 (QStringList{u"CREATE TYPE \"shop\".\"price_range\" AS RANGE (SUBTYPE = "
+                              "numeric)"_s,
+                              u"COMMENT ON TYPE \"shop\".\"price_range\" IS 'Prices'"_s}));
+        change = {.before = r, .after = r};
+        change.after.name = u"prices"_s;
+        QCOMPARE(sql(m_dialect.typeChanges(change)),
+                 QStringList{u"ALTER TYPE \"shop\".\"price_range\" RENAME TO \"prices\""_s});
+        change.after.subtypeDiff = u"pg_catalog.numeric_sub"_s;
+        change.after.subtypeOpClass = u"numeric_ops"_s;
+        plan = m_dialect.typeChanges(change);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"DROP TYPE \"shop\".\"price_range\""_s,
+                              u"CREATE TYPE \"shop\".\"prices\" AS RANGE (SUBTYPE = numeric, "
+                              "SUBTYPE_OPCLASS = numeric_ops, SUBTYPE_DIFF = "
+                              "pg_catalog.numeric_sub)"_s,
+                              u"COMMENT ON TYPE \"shop\".\"prices\" IS 'Prices'"_s}));
+        QVERIFY(plan->steps.first().destructive);
+
+        // Dropped as a type, domains too.
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Schema, .name = u"shop"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Types, .oid = {}})
+                  .child({.kind = owl::kind::Type, .name = u"code"_s, .oid = u"9"_s});
+        QCOMPARE(sql(m_dialect.dropObject(path, false)),
+                 QStringList{u"DROP TYPE \"shop\".\"code\""_s});
+
+        // The checks.
+        const auto refused
+            = [&](const owl::TypeDef &before, const std::function<void(owl::TypeDef &)> &edit) {
+                  owl::TypeChange t{.before = before, .after = before};
+                  edit(t.after);
+                  return !m_dialect.typeChanges(t);
+              };
+        QVERIFY(refused(e, [](owl::TypeDef &t) { t.name.clear(); }));
+        QVERIFY(refused(e, [](owl::TypeDef &t) { t.schema = u"other"_s; }));
+        QVERIFY(refused(e, [](owl::TypeDef &t) { t.variety = u"domain"_s; }));
+        QVERIFY(refused(e, [](owl::TypeDef &t) { t.values.last().name.clear(); }));
+        QVERIFY(refused(d, [](owl::TypeDef &t) { t.checks.first().expression.clear(); }));
+        QVERIFY(refused(d, [](owl::TypeDef &t) { t.checks.last().name = u"no_x"_s; }));
+        QVERIFY(refused(r, [](owl::TypeDef &t) { t.subtype.clear(); }));
+        QVERIFY(!refused(c, [](owl::TypeDef &t) { t.attributes.clear(); }));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

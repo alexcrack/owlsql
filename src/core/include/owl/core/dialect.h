@@ -268,6 +268,23 @@ Result<void> checkSequenceChange(const SequenceChange &change);
 QStringList sequenceOptions(const SequenceChange &change,
                             const QString &noCycle = QStringLiteral("NO CYCLE"));
 
+// A type edit (decision 262): as loaded and as edited; a `before` without a name is one to
+// create.
+struct TypeChange
+{
+    TypeDef before;
+    TypeDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks what every engine needs of a type edit: a name, a known variety (the same as before),
+// the same schema as before; an enum's values named, unique, none removed, the existing ones
+// in their order; a domain's base type, unique check names and an expression each; a
+// composite's attributes named (uniquely) and typed, new ones after the existing ones; a
+// range's subtype.
+Result<void> checkTypeChange(const TypeChange &change);
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -322,6 +339,9 @@ struct ObjectEditFeatures
     bool sequences = false;
     bool sequenceTypes = false;
     bool sequenceOwner = false;
+    // Types (PostgreSQL: enums, domains, composite and range types) are created, changed,
+    // renamed and dropped (decision 262).
+    bool types = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -383,6 +403,9 @@ public:
     // its start), one destructive step, as values already given out may come again.
     virtual Result<DdlPlan> sequenceChanges(const SequenceChange &change) const = 0;
     virtual Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const = 0;
+    // Types (decision 262); only where objectEditFeatures().types. Dropped through
+    // dropObject().
+    virtual Result<DdlPlan> typeChanges(const TypeChange &change) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -424,8 +447,8 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     ObjectEditFeatures objectEditFeatures() const override { return {}; }
     Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
-    // DROP VIEW / MATERIALIZED VIEW / TABLE / SEQUENCE with the qualified name (and CASCADE); DROP
-    // TRIGGER / EVENT with the name in its schema or database.
+    // DROP VIEW / MATERIALIZED VIEW / TABLE / SEQUENCE / TYPE with the qualified name (and
+    // CASCADE); DROP TRIGGER / EVENT with the name in its schema or database.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override; // unsupported
@@ -440,6 +463,7 @@ public:
     Result<DdlPlan> eventChanges(const EventChange &change) const override; // unsupported
     Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override; // unsupported
     Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const override;
+    Result<DdlPlan> typeChanges(const TypeChange &change) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

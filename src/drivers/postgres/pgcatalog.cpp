@@ -1045,6 +1045,8 @@ Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
         }
         return out;
     }
+    if (!path.isRoot() && path.last().kind == kind::Type)
+        return typeDependencies(path);
     const bool routine = !path.isRoot()
         && (path.last().kind == kind::Function || path.last().kind == kind::Procedure);
     QString objectOid;
@@ -1134,6 +1136,79 @@ Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
                   .child({.kind = kind::Group, .name = catalog::groupOf(k), .oid = {}})
                   .child({.kind = k, .name = text(r.at(1)), .oid = text(r.at(2))});
         out.append({.usedBy = boolean(r.at(0)), .object = {.path = found, .icon = iconFor(k)}});
+    }
+    return out;
+}
+
+Result<QList<DependencyDef>> PgCatalog::typeDependencies(const ObjectPath &path)
+{
+    Result<TypeDef> t = type(path);
+    if (!t)
+        return fail(t.error());
+    // What uses the type: tables with columns of it, views whose queries do, composite types
+    // with attributes of it, domains and ranges over it, functions taking or returning it.
+    // What it uses: the base type, subtype or attribute types of its own, and a range's
+    // functions — the database's own, not the server's.
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "WITH dep AS ("
+            "SELECT true AS used_by, d.classid AS cls, d.objid AS obj FROM pg_catalog.pg_depend d "
+            "WHERE d.refclassid = 'pg_catalog.pg_type'::regclass AND d.refobjid = $1::oid "
+            "AND d.deptype = 'n' "
+            "UNION SELECT false, d.refclassid, d.refobjid FROM pg_catalog.pg_depend d "
+            "WHERE d.deptype = 'n' AND ((d.classid = 'pg_catalog.pg_type'::regclass "
+            "AND d.objid = $1::oid) OR (d.classid = 'pg_catalog.pg_class'::regclass "
+            "AND d.objid = (SELECT typrelid FROM pg_catalog.pg_type WHERE oid = $1::oid "
+            "AND typrelid <> 0)))) "
+            "SELECT * FROM (SELECT DISTINCT u.used_by, x.k, x.name, x.oid, n.nspname, "
+            "n.oid AS nsp_oid, db.datname, db.oid AS db_oid "
+            "FROM dep u CROSS JOIN LATERAL ("
+            "SELECT CASE WHEN c.relkind = 'c' THEN 'type' ELSE c.relkind::text END, "
+            "CASE WHEN c.relkind = 'c' THEN ct.typname ELSE c.relname END, "
+            "CASE WHEN c.relkind = 'c' THEN ct.oid ELSE c.oid END, c.relnamespace "
+            "FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_type ct ON ct.oid = c.reltype "
+            "WHERE u.cls = 'pg_catalog.pg_class'::regclass AND c.oid = u.obj "
+            "AND c.relkind IN ('r', 'p', 'v', 'm', 'c') "
+            "UNION ALL SELECT CASE c.relkind WHEN 'm' THEN 'm' ELSE 'v' END, c.relname, c.oid, "
+            "c.relnamespace FROM pg_catalog.pg_rewrite r "
+            "JOIN pg_catalog.pg_class c ON c.oid = r.ev_class "
+            "WHERE u.cls = 'pg_catalog.pg_rewrite'::regclass AND r.oid = u.obj "
+            "UNION ALL SELECT 'type', t.typname, t.oid, t.typnamespace FROM pg_catalog.pg_type t "
+            "WHERE u.cls = 'pg_catalog.pg_type'::regclass AND t.oid = u.obj "
+            "AND t.typtype IN ('c', 'd', 'e', 'r') "
+            "UNION ALL SELECT CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, "
+            "p.proname, p.oid, p.pronamespace FROM pg_catalog.pg_proc p "
+            "WHERE u.cls = 'pg_catalog.pg_proc'::regclass AND p.oid = u.obj"
+            ") x(k, name, oid, nsp) "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = x.nsp "
+            "JOIN pg_catalog.pg_database db ON db.datname = current_database() "
+            "WHERE x.oid <> $1::oid AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
+            ") found ORDER BY used_by, nspname COLLATE \"C\", name COLLATE \"C\""),
+        {Value::text(t->oid)});
+    if (!rows)
+        return fail(rows.error());
+    QList<DependencyDef> out;
+    for (const Row &r : *rows) {
+        const QString k = text(r.at(1));
+        const QLatin1StringView found = k == u"type" ? kind::Type
+            : k == u"function"                       ? kind::Function
+            : k == u"procedure"                      ? kind::Procedure
+            : k == u"v"                              ? kind::View
+            : k == u"m"                              ? kind::MaterializedView
+                                                     : kind::Table;
+        const QLatin1StringView group = found == kind::Type ? group::Types
+            : found == kind::Function                       ? group::Functions
+            : found == kind::Procedure                      ? group::Procedures
+                                                            : catalog::groupOf(found);
+        const ObjectPath object
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(6)), .oid = text(r.at(7))})
+                  .child({.kind = kind::Schema, .name = text(r.at(4)), .oid = text(r.at(5))})
+                  .child({.kind = kind::Group, .name = group, .oid = {}})
+                  .child({.kind = found, .name = text(r.at(2)), .oid = text(r.at(3))});
+        out.append(
+            {.usedBy = boolean(r.at(0)), .object = {.path = object, .icon = iconFor(found)}});
     }
     return out;
 }
@@ -1398,81 +1473,205 @@ Result<QString> PgCatalog::tableDdl(const QString &oid)
     return out;
 }
 
-Result<QString> PgCatalog::typeDdl(const ObjectRef &type, const QString &schema)
+Result<QString> PgCatalog::typeDdl(const ObjectPath &path)
 {
-    const QList<Value> params{Value::text(type.oid)};
-    auto head
-        = query(m_conn,
-                QStringLiteral("SELECT typtype, format_type(typbasetype, typtypmod), typnotnull, "
-                               "typdefault FROM pg_catalog.pg_type WHERE oid = $1::oid"),
-                params);
+    Result<TypeDef> t = type(path);
+    if (!t)
+        return fail(t.error());
+    // As typeChanges() creates it, names quoted only where they need it.
+    const QString name = qualified(t->schema, t->name);
+    const auto collate = [this](const QString &collation) {
+        return collation.isEmpty() ? QString() : QStringLiteral(" COLLATE ") + ident(collation);
+    };
+    QString out;
+    if (t->variety == u"enum") {
+        QStringList labels;
+        for (const TypeMember &m : t->values)
+            labels << literal(m.name);
+        out = QStringLiteral("CREATE TYPE %1 AS ENUM (%2);\n").arg(name, labels.join(u", "));
+    } else if (t->variety == u"domain") {
+        out = QStringLiteral("CREATE DOMAIN %1 AS %2").arg(name, t->baseType)
+            + collate(t->collation);
+        if (!t->defaultValue.isEmpty())
+            out += QStringLiteral(" DEFAULT ") + t->defaultValue;
+        if (t->notNull)
+            out += QStringLiteral(" NOT NULL");
+        for (const TypeMember &m : t->checks)
+            out += QStringLiteral("\n    CONSTRAINT %1 CHECK (%2)")
+                       .arg(ident(m.name), m.expression);
+        out += QStringLiteral(";\n");
+    } else if (t->variety == u"composite") {
+        QStringList attributes;
+        for (const TypeMember &m : t->attributes)
+            attributes << QStringLiteral("    %1 %2").arg(ident(m.name), m.type)
+                    + collate(m.collation);
+        out = QStringLiteral("CREATE TYPE %1 AS (\n%2\n);\n")
+                  .arg(name, attributes.join(QStringLiteral(",\n")));
+    } else {
+        QStringList options{QStringLiteral("SUBTYPE = ") + t->subtype};
+        if (!t->subtypeOpClass.isEmpty())
+            options << QStringLiteral("SUBTYPE_OPCLASS = ") + t->subtypeOpClass;
+        if (!t->collation.isEmpty())
+            options << QStringLiteral("COLLATION = ") + ident(t->collation);
+        if (!t->canonical.isEmpty())
+            options << QStringLiteral("CANONICAL = ") + t->canonical;
+        if (!t->subtypeDiff.isEmpty())
+            options << QStringLiteral("SUBTYPE_DIFF = ") + t->subtypeDiff;
+        out = QStringLiteral("CREATE TYPE %1 AS RANGE (%2);\n")
+                  .arg(name, options.join(QStringLiteral(", ")));
+    }
+    if (!t->comment.isEmpty())
+        out += QStringLiteral("COMMENT ON %1 %2 IS %3;\n")
+                   .arg(t->variety == u"domain" ? QStringLiteral("DOMAIN") : QStringLiteral("TYPE"),
+                        name, literal(t->comment));
+    return out;
+}
+
+Result<TypeDef> PgCatalog::type(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot() || path.last().kind != kind::Type)
+        return fail(badPath(path));
+    QString oid = path.last().oid;
+    if (oid.isEmpty()) {
+        auto found = query(m_conn,
+                           QStringLiteral("SELECT t.oid FROM pg_catalog.pg_type t "
+                                          "JOIN pg_catalog.pg_namespace n "
+                                          "ON n.oid = t.typnamespace "
+                                          "WHERE n.nspname = $1 AND t.typname = $2"),
+                           {Value::text(path.find(kind::Schema)), Value::text(path.last().name)});
+        if (!found)
+            return fail(found.error());
+        if (found->isEmpty())
+            return fail(badPath(path));
+        oid = text(found->first().at(0));
+    }
+    const QList<Value> params{Value::text(oid)};
+    // A collation is shown when it isn't the one the type (or base type) has anyway.
+    auto head = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT t.typname, n.nspname, t.typtype, "
+            "pg_catalog.format_type(t.typbasetype, t.typtypmod), t.typnotnull, t.typdefault, "
+            "CASE WHEN t.typcollation <> 0 AND t.typcollation <> COALESCE(bt.typcollation, 0) "
+            "THEN co.collname END, pg_catalog.obj_description(t.oid, 'pg_type'), c.relkind "
+            "FROM pg_catalog.pg_type t "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+            "LEFT JOIN pg_catalog.pg_type bt ON bt.oid = t.typbasetype "
+            "LEFT JOIN pg_catalog.pg_collation co ON co.oid = t.typcollation "
+            "LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid "
+            "WHERE t.oid = $1::oid"),
+        params);
     if (!head)
         return fail(head.error());
     if (head->isEmpty())
-        return fail(DbError::Category::Other, QStringLiteral("No such type: %1").arg(type.name));
+        return fail(badPath(path));
     const Row &h = head->first();
-    const QString name = qualified(schema, type.name);
-    const QString typtype = text(h.at(0));
+    const QString typtype = text(h.at(2));
+    TypeDef out;
+    out.oid = oid;
+    out.name = text(h.at(0));
+    out.schema = text(h.at(1));
+    out.comment = text(h.at(7));
+    const auto member = [](const QString &name) {
+        return TypeMember{
+            .name = name, .type = {}, .collation = {}, .expression = {}, .origin = name};
+    };
     if (typtype == u"e") {
+        out.variety = QStringLiteral("enum");
         auto labels = query(m_conn,
                             QStringLiteral("SELECT enumlabel FROM pg_catalog.pg_enum "
                                            "WHERE enumtypid = $1::oid ORDER BY enumsortorder"),
                             params);
         if (!labels)
             return fail(labels.error());
-        QStringList quoted;
         for (const Row &r : *labels)
-            quoted << literal(text(r.at(0)));
-        return QStringLiteral("CREATE TYPE %1 AS ENUM (%2);\n").arg(name, quoted.join(u", "));
+            out.values << member(text(r.at(0)));
+        return out;
     }
     if (typtype == u"d") {
-        QString out = QStringLiteral("CREATE DOMAIN %1 AS %2").arg(name, text(h.at(1)));
-        if (const QString def = text(h.at(3)); !def.isEmpty())
-            out += QStringLiteral(" DEFAULT ") + def;
-        if (boolean(h.at(2)))
-            out += QStringLiteral(" NOT NULL");
-        auto cons
+        out.variety = QStringLiteral("domain");
+        out.baseType = text(h.at(3));
+        out.notNull = boolean(h.at(4));
+        out.defaultValue = text(h.at(5));
+        out.collation = text(h.at(6));
+        auto checks
             = query(m_conn,
-                    QStringLiteral("SELECT conname, pg_get_constraintdef(oid, true) "
+                    QStringLiteral("SELECT conname, pg_catalog.pg_get_constraintdef(oid, true) "
                                    "FROM pg_catalog.pg_constraint "
                                    "WHERE contypid = $1::oid AND contype = 'c' ORDER BY conname"),
                     params);
-        if (!cons)
-            return fail(cons.error());
-        for (const Row &r : *cons)
-            out += QStringLiteral("\n    CONSTRAINT %1 %2")
-                       .arg(ident(text(r.at(0))), text(r.at(1)));
-        return out + QStringLiteral(";\n");
+        if (!checks)
+            return fail(checks.error());
+        for (const Row &r : *checks) {
+            // "CHECK (expression)", as pg_get_constraintdef() writes it.
+            QString expression = text(r.at(1));
+            if (expression.endsWith(u" NOT VALID"))
+                expression.chop(10);
+            if (expression.startsWith(u"CHECK (") && expression.endsWith(u')'))
+                expression = expression.mid(7, expression.size() - 8);
+            TypeMember m = member(text(r.at(0)));
+            m.expression = expression;
+            out.checks << m;
+        }
+        return out;
     }
     if (typtype == u"r") {
-        auto sub
-            = query(m_conn,
-                    QStringLiteral("SELECT format_type(rngsubtype, NULL) FROM pg_catalog.pg_range "
-                                   "WHERE rngtypid = $1::oid"),
-                    params);
-        if (!sub)
-            return fail(sub.error());
-        if (sub->isEmpty())
-            return fail(DbError::Category::Other,
-                        QStringLiteral("No such range: %1").arg(type.name));
-        return QStringLiteral("CREATE TYPE %1 AS RANGE (SUBTYPE = %2);\n")
-            .arg(name, text(sub->first().at(0)));
+        out.variety = QStringLiteral("range");
+        // The operator class and functions only when they aren't the subtype's defaults.
+        auto range = query(
+            m_conn,
+            QStringLiteral("SELECT pg_catalog.format_type(r.rngsubtype, NULL), "
+                           "CASE WHEN r.rngcollation <> 0 AND r.rngcollation <> st.typcollation "
+                           "THEN co.collname END, "
+                           "CASE WHEN NOT oc.opcdefault THEN oc.opcname END, "
+                           "CASE WHEN r.rngcanonical::oid <> 0 THEN r.rngcanonical::text END, "
+                           "CASE WHEN r.rngsubdiff::oid <> 0 THEN r.rngsubdiff::text END "
+                           "FROM pg_catalog.pg_range r "
+                           "JOIN pg_catalog.pg_type st ON st.oid = r.rngsubtype "
+                           "JOIN pg_catalog.pg_opclass oc ON oc.oid = r.rngsubopc "
+                           "LEFT JOIN pg_catalog.pg_collation co ON co.oid = r.rngcollation "
+                           "WHERE r.rngtypid = $1::oid"),
+            params);
+        if (!range)
+            return fail(range.error());
+        if (range->isEmpty())
+            return fail(badPath(path));
+        const Row &r = range->first();
+        out.subtype = text(r.at(0));
+        out.collation = text(r.at(1));
+        out.subtypeOpClass = text(r.at(2));
+        out.canonical = text(r.at(3));
+        out.subtypeDiff = text(r.at(4));
+        return out;
     }
-    auto attrs
-        = query(m_conn,
-                QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod) "
-                               "FROM pg_catalog.pg_type t "
-                               "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.typrelid "
-                               "WHERE t.oid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped "
-                               "ORDER BY a.attnum"),
-                params);
-    if (!attrs)
-        return fail(attrs.error());
-    QStringList fields;
-    for (const Row &r : *attrs)
-        fields << QStringLiteral("    %1 %2").arg(ident(text(r.at(0))), text(r.at(1)));
-    return QStringLiteral("CREATE TYPE %1 AS (\n%2\n);\n")
-        .arg(name, fields.join(QStringLiteral(",\n")));
+    if (typtype != u"c" || text(h.at(8)) != u"c")
+        return fail(DbError::Category::Unsupported,
+                    QStringLiteral("Only enums, domains, composite and range types can be "
+                                   "edited."));
+    out.variety = QStringLiteral("composite");
+    auto attributes = query(
+        m_conn,
+        QStringLiteral("SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), "
+                       "CASE WHEN a.attcollation <> 0 AND a.attcollation <> at.typcollation "
+                       "THEN co.collname END "
+                       "FROM pg_catalog.pg_type t "
+                       "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.typrelid "
+                       "JOIN pg_catalog.pg_type at ON at.oid = a.atttypid "
+                       "LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation "
+                       "WHERE t.oid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped "
+                       "ORDER BY a.attnum"),
+        params);
+    if (!attributes)
+        return fail(attributes.error());
+    for (const Row &r : *attributes) {
+        TypeMember m = member(text(r.at(0)));
+        m.type = text(r.at(1));
+        m.collation = text(r.at(2));
+        out.attributes << m;
+    }
+    return out;
 }
 
 Result<QString> PgCatalog::ddl(const ObjectPath &path)
@@ -1555,7 +1754,7 @@ Result<QString> PgCatalog::ddl(const ObjectPath &path)
         return out;
     }
     if (last.kind == kind::Type)
-        return typeDdl(last, schema);
+        return typeDdl(path);
     if (last.kind == kind::Schema) {
         return single(QStringLiteral("SELECT format('CREATE SCHEMA %I AUTHORIZATION %I;', nspname, "
                                      "pg_get_userbyid(nspowner)) "

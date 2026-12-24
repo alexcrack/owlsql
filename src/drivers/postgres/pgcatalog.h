@@ -41,6 +41,10 @@ public:
     Result<TriggerDef> trigger(const ObjectPath &path) override;
     // pg_sequence with its owner column (OWNED BY or identity) and last value (decision 261).
     Result<SequenceDef> sequence(const ObjectPath &path) override;
+    // An enum, domain, composite or range type by its OID or its name in the schema (decision
+    // 262); collations, operator classes and range functions only where they aren't the
+    // defaults.
+    Result<TypeDef> type(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
@@ -64,7 +68,8 @@ private:
     Result<QList<ObjectNode>> relationGroup(const ObjectPath &path, const QString &oid,
                                             const QString &group);
     Result<QString> tableDdl(const QString &oid);
-    Result<QString> typeDdl(const ObjectRef &type, const QString &schema);
+    Result<QString> typeDdl(const ObjectPath &path);
+    Result<QList<DependencyDef>> typeDependencies(const ObjectPath &path);
     // Identifiers quoted like quote_ident(): only when they need it (the server's keywords).
     QString ident(const QString &name);
     QString qualified(const QString &schema, const QString &name)

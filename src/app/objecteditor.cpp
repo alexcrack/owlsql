@@ -129,6 +129,37 @@ QVariantMap sequenceMap(const SequenceDef &q)
             {u"nextNotCached"_s, q.nextNotCached}};
 }
 
+QVariantList memberList(const QList<TypeMember> &members)
+{
+    QVariantList out;
+    for (const TypeMember &m : members)
+        out << QVariantMap{{u"name"_s, m.name},
+                           {u"type"_s, m.type},
+                           {u"collation"_s, m.collation},
+                           {u"expression"_s, m.expression},
+                           {u"origin"_s, m.origin}};
+    return out;
+}
+
+QVariantMap typeMap(const TypeDef &t)
+{
+    return {{u"schema"_s, t.schema},
+            {u"name"_s, t.name},
+            {u"variety"_s, t.variety},
+            {u"comment"_s, t.comment},
+            {u"values"_s, memberList(t.values)},
+            {u"baseType"_s, t.baseType},
+            {u"defaultValue"_s, t.defaultValue},
+            {u"notNull"_s, t.notNull},
+            {u"collation"_s, t.collation},
+            {u"checks"_s, memberList(t.checks)},
+            {u"attributes"_s, memberList(t.attributes)},
+            {u"subtype"_s, t.subtype},
+            {u"subtypeOpClass"_s, t.subtypeOpClass},
+            {u"canonical"_s, t.canonical},
+            {u"subtypeDiff"_s, t.subtypeDiff}};
+}
+
 // A list from QML (a JS array arrives as a QJSValue or a QVariantList).
 QVariantList listOf(const QVariant &value)
 {
@@ -179,6 +210,22 @@ QList<RoutineArgument> argumentsOf(const QVariant &value, bool modes)
             a.mode.clear();
         }
         out << a;
+    }
+    return out;
+}
+
+// A type's values, checks or attributes from QML; names and types trimmed, expressions kept
+// as typed.
+QList<TypeMember> membersOf(const QVariant &value)
+{
+    QList<TypeMember> out;
+    for (const QVariant &item : listOf(value)) {
+        const QVariantMap m = item.toMap();
+        out << TypeMember{.name = m.value(u"name"_s).toString().trimmed(),
+                          .type = m.value(u"type"_s).toString().trimmed(),
+                          .collation = m.value(u"collation"_s).toString().trimmed(),
+                          .expression = m.value(u"expression"_s).toString().trimmed(),
+                          .origin = m.value(u"origin"_s).toString()};
     }
     return out;
 }
@@ -255,6 +302,7 @@ void ObjectEditor::setPath(const QVariantList &path)
     m_triggerBefore.reset();
     m_eventBefore.reset();
     m_sequenceBefore.reset();
+    m_typeBefore.reset();
     emit targetChanged();
     if (m_complete)
         start();
@@ -370,16 +418,18 @@ void ObjectEditor::start()
         return;
     }
     if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
-        && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence) {
+        && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence
+        && kind() != kind::Type) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
     if (isCreating()
-        && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence)) {
+        && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence
+            || kind() == kind::Type)) {
         setLoading(false);
         setError({});
-        if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore)
+        if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore && !m_typeBefore)
             startCreating();
         return;
     }
@@ -459,6 +509,7 @@ void ObjectEditor::start()
                       .trigger = fail(offline),
                       .event = fail(offline),
                       .sequence = fail(offline),
+                      .type = fail(offline),
                       .ddl = fail(offline),
                       .dependencies = fail(offline),
                       .indexMethods = {},
@@ -485,6 +536,14 @@ void ObjectEditor::start()
                 result.sequence = c->catalog().sequence(path);
                 result.ddl = c->catalog().ddl(path);
                 result.dependencies = c->catalog().dependencies(path);
+            } else if (k == kind::Type) {
+                result.type = c->catalog().type(path);
+                // By its OID from now on: a renamed type keeps it.
+                ObjectPath read = path;
+                if (result.type && !result.type->oid.isEmpty())
+                    read.parts.last().oid = result.type->oid;
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
             } else if (routine) {
                 result.routine = c->catalog().routine(path);
                 // By its OID from now on: what the catalog's DDL and dependencies take.
@@ -498,8 +557,8 @@ void ObjectEditor::start()
                 result.ddl = c->catalog().ddl(path);
                 result.dependencies = c->catalog().dependencies(path);
             }
-            if (routine || k == kind::MaterializedView || k == kind::Trigger
-                || k == kind::Sequence) {
+            if (routine || k == kind::MaterializedView || k == kind::Trigger || k == kind::Sequence
+                || k == kind::Type) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
@@ -548,6 +607,14 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_sequenceBefore = *result.sequence;
         m_sequenceAfter = *result.sequence;
         m_tables = result.tables;
+    } else if (kind() == kind::Type) {
+        if (!result.type) {
+            setError(result.type.error().toString());
+            return;
+        }
+        m_typeBefore = *result.type;
+        m_typeAfter = *result.type;
+        m_types = result.types;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -632,6 +699,12 @@ void ObjectEditor::startCreating()
             def.dataType = u"bigint"_s;
         m_sequenceBefore = def;
         m_sequenceAfter = def;
+    } else if (kind() == kind::Type) {
+        // An enum without values until the form picks another kind or adds some.
+        TypeDef def;
+        def.schema = schema;
+        m_typeBefore = def;
+        m_typeAfter = def;
     } else {
         // Every day from now, kept enabled.
         EventDef def;
@@ -648,7 +721,8 @@ void ObjectEditor::startCreating()
     m_dependenciesError.clear();
     emit definitionChanged();
     editsUpdated();
-    if (kind() == kind::Trigger || (kind() == kind::Sequence && f.sequenceOwner))
+    if (kind() == kind::Trigger || kind() == kind::Type
+        || (kind() == kind::Sequence && f.sequenceOwner))
         loadChoices();
 }
 
@@ -806,6 +880,7 @@ void ObjectEditor::reload()
         m_triggerBefore.reset();
         m_eventBefore.reset();
         m_sequenceBefore.reset();
+        m_typeBefore.reset();
         start();
         return;
     }
@@ -819,6 +894,8 @@ void ObjectEditor::reload()
         m_eventAfter = *m_eventBefore;
     if (m_sequenceBefore)
         m_sequenceAfter = *m_sequenceBefore;
+    if (m_typeBefore)
+        m_typeAfter = *m_typeBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -861,7 +938,8 @@ QVariantMap ObjectEditor::features() const
             {u"triggerInsteadOf"_s, f.triggerInsteadOf},
             {u"sequences"_s, f.sequences},
             {u"sequenceTypes"_s, f.sequenceTypes},
-            {u"sequenceOwner"_s, f.sequenceOwner}};
+            {u"sequenceOwner"_s, f.sequenceOwner},
+            {u"types"_s, f.types}};
 }
 
 QVariantMap ObjectEditor::original() const
@@ -872,6 +950,8 @@ QVariantMap ObjectEditor::original() const
         return eventMap(*m_eventBefore);
     if (m_sequenceBefore)
         return sequenceMap(*m_sequenceBefore);
+    if (m_typeBefore)
+        return typeMap(*m_typeBefore);
     if (m_routineBefore)
         return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
@@ -885,6 +965,8 @@ QVariantMap ObjectEditor::values() const
         return eventMap(m_eventAfter);
     if (m_sequenceBefore)
         return sequenceMap(m_sequenceAfter);
+    if (m_typeBefore)
+        return typeMap(m_typeAfter);
     if (m_routineBefore)
         return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
@@ -893,7 +975,7 @@ QVariantMap ObjectEditor::values() const
 QStringList ObjectEditor::changed() const
 {
     QStringList out;
-    if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore) {
+    if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore || m_typeBefore) {
         const QVariantMap was = original();
         const QVariantMap now = values();
         for (auto it = now.cbegin(); it != now.cend(); ++it) {
@@ -965,6 +1047,13 @@ QString ObjectEditor::lockReason() const
             return tr("Editing sequences is not available for this engine.");
         if (isSystemSchema(driverId(), sequence->schema))
             return tr("System sequences can't be changed.");
+        return {};
+    }
+    if (const std::optional<TypeDef> &type = m_typeBefore; type) {
+        if (!dia || !dia->objectEditFeatures().types)
+            return tr("Editing types is not available for this engine.");
+        if (isSystemSchema(driverId(), type->schema))
+            return tr("System types can't be changed.");
         return {};
     }
     if (m_routineBefore) {
@@ -1089,6 +1178,43 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
             q.ownedByColumn = value.toString().trimmed();
         else if (field == u"comment")
             q.comment = value.toString();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
+    if (m_typeBefore) {
+        static const QStringList varieties{u"enum"_s, u"domain"_s, u"composite"_s, u"range"_s};
+        TypeDef &t = m_typeAfter;
+        const QString text = value.toString().trimmed();
+        if (field == u"name")
+            t.name = text;
+        else if (field == u"variety" && isCreating() && varieties.contains(text))
+            t.variety = text;
+        else if (field == u"comment")
+            t.comment = value.toString();
+        else if (field == u"values")
+            t.values = membersOf(value);
+        else if (field == u"checks")
+            t.checks = membersOf(value);
+        else if (field == u"attributes")
+            t.attributes = membersOf(value);
+        else if (field == u"baseType")
+            t.baseType = text;
+        else if (field == u"defaultValue")
+            t.defaultValue = text;
+        else if (field == u"notNull")
+            t.notNull = value.toBool();
+        else if (field == u"collation")
+            t.collation = text;
+        else if (field == u"subtype")
+            t.subtype = text;
+        else if (field == u"subtypeOpClass")
+            t.subtypeOpClass = text;
+        else if (field == u"canonical")
+            t.canonical = text;
+        else if (field == u"subtypeDiff")
+            t.subtypeDiff = text;
         else
             return false;
         editsUpdated();
@@ -1233,6 +1359,17 @@ SequenceChange ObjectEditor::sequenceChange() const
     return change;
 }
 
+TypeChange ObjectEditor::typeChange() const
+{
+    TypeChange change;
+    if (m_typeBefore)
+        change.before = *m_typeBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_typeAfter;
+    return change;
+}
+
 ViewChange ObjectEditor::viewChange() const
 {
     ViewChange change;
@@ -1345,6 +1482,8 @@ void ObjectEditor::discard()
         m_eventAfter = *m_eventBefore;
     if (m_sequenceBefore)
         m_sequenceAfter = *m_sequenceBefore;
+    if (m_typeBefore)
+        m_typeAfter = *m_typeBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -1363,6 +1502,8 @@ void ObjectEditor::editsUpdated()
             m_plan = dia->eventChanges(eventChange());
         else if (m_sequenceBefore)
             m_plan = dia->sequenceChanges(sequenceChange());
+        else if (m_typeBefore)
+            m_plan = dia->typeChanges(typeChange());
         else if (m_routineBefore)
             m_plan = dia->routineChanges(routineChange());
         else if (m_before)
@@ -1411,6 +1552,15 @@ void ObjectEditor::apply()
             // by its name.
             newPath.parts.last().name = m_sequenceAfter.name;
             if (isCreating())
+                newPath.parts.last().oid.clear();
+        } else if (m_typeBefore) {
+            // ALTER TYPE … RENAME TO keeps the OID, and so do the other changes but a range's
+            // drop and create; the catalog finds a new one by its name.
+            const TypeChange change = typeChange();
+            const bool recreated = std::ranges::any_of(
+                plan.steps, [](const DdlStep &step) { return step.sql.startsWith(u"DROP "_s); });
+            newPath.parts.last().name = m_typeAfter.name;
+            if (change.creates() || recreated)
                 newPath.parts.last().oid.clear();
         } else if (m_routineBefore) {
             const RoutineChange change = routineChange();
@@ -1504,6 +1654,18 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
             m_sequenceBefore = m_sequenceAfter;
         else
             m_sequenceAfter = *m_sequenceBefore;
+    } else if (m_typeBefore) {
+        if (!m_handEdited) {
+            // Each value, check and attribute is now there under its name.
+            for (QList<TypeMember> *members :
+                 {&m_typeAfter.values, &m_typeAfter.checks, &m_typeAfter.attributes}) {
+                for (TypeMember &m : *members)
+                    m.origin = m.name;
+            }
+            m_typeBefore = m_typeAfter;
+        } else {
+            m_typeAfter = *m_typeBefore;
+        }
     } else if (m_routineBefore) {
         if (!m_handEdited)
             m_routineBefore = m_routineAfter;

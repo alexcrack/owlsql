@@ -114,6 +114,7 @@ private:
         Result<TriggerDef> trigger;
         Result<EventDef> event;
         Result<SequenceDef> sequence;
+        Result<TypeDef> type;
     };
     void loaded(quint64 token, const Read &read);
     bool isRoutine() const;
@@ -134,6 +135,7 @@ private:
     std::optional<TriggerDef> m_trigger; // rename: triggers and events, as read
     std::optional<EventDef> m_event;
     std::optional<SequenceDef> m_sequence;
+    std::optional<TypeDef> m_type;
     QString m_value;
     std::optional<Result<DdlPlan>> m_plan;
     bool m_running = false;

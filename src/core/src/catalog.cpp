@@ -276,6 +276,13 @@ Result<SequenceDef> ICatalog::sequence(const ObjectPath &path)
                 QStringLiteral("Sequences are not available for this engine."));
 }
 
+Result<TypeDef> ICatalog::type(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Types are not available for this engine."));
+}
+
 Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)
 {
     (void)path;

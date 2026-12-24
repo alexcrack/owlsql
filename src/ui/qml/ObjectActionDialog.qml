@@ -40,7 +40,8 @@ Dialog {
                     procedure: qsTr("procedure"),
                     trigger: qsTr("trigger"),
                     event: qsTr("event"),
-                    sequence: qsTr("sequence")
+                    sequence: qsTr("sequence"),
+                    type: qsTr("type")
                 })[kind] ?? qsTr("view");
     }
 
