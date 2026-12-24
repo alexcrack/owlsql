@@ -695,6 +695,10 @@ private slots:
         change.after = t;
         change.after.comment = u"x"_s;
         QVERIFY(!m_dialect.triggerChanges(change));
+        QVERIFY(!f.triggerInsteadOf);
+        change.after = t;
+        change.after.timing = u"INSTEAD OF"_s;
+        QVERIFY(!m_dialect.triggerChanges(change));
 
         const owl::ObjectPath database
             = owl::ObjectPath{}.child({.kind = owl::kind::Database, .name = u"shop"_s, .oid = {}});

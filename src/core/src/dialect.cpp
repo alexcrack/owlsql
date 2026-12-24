@@ -949,6 +949,8 @@ Result<void> checkTriggerChange(const TriggerChange &change, const ObjectEditFea
     }
     if (!after.forEachRow && !features.triggerStatements)
         return invalid(u"Triggers here run for each row."_s);
+    if (after.timing == u"INSTEAD OF" && !features.triggerInsteadOf)
+        return invalid(u"INSTEAD OF triggers are not available for this engine."_s);
     if (after.timing == u"INSTEAD OF" && !after.forEachRow)
         return invalid(u"INSTEAD OF triggers run for each row."_s);
     if (!after.updateColumns.isEmpty()) {

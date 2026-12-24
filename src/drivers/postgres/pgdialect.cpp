@@ -459,7 +459,8 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .triggerOrder = false,
             .triggerDefiner = false,
             .triggerRename = true,
-            .events = false};
+            .events = false,
+            .triggerInsteadOf = true};
 }
 
 namespace {

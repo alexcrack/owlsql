@@ -18,13 +18,16 @@ objects at once and comparing schemas are left out (§9).
   object tab); their context menu's **Edit Structure…** (tables) becomes **Edit View…** / **Edit
   Materialized View…** for views, and F4, the data tab's Structure button and Shift+Enter in the
   palette do the same (decision 255). Functions and procedures have no data: double-click and
-  Enter open their editor, as **Edit Function…** / **Edit Procedure…** and F4 do (decision 258). An
-  editor already open for the object is brought to the front.
+  Enter open their editor, as **Edit Function…** / **Edit Procedure…** and F4 do (decision 258);
+  so do triggers and events, with **Edit Trigger…** / **Edit Event…** (decision 260). An editor
+  already open for the object is brought to the front.
 - **New.** The context menu of a group (Views, Functions, Procedures, Triggers, Sequences, Types,
   Extensions, Events, Roles / Users), and of an object in one, has **New View…**, **New Function…**
   and so on: an editor on an object that doesn't exist yet, in that schema or database (a trigger:
-  on the table it was opened from, or picked in the form). `table.new`'s pattern (decision 216): the
-  tab's path ends in the new object's kind with an empty name.
+  on the table it was opened from, or picked in the form). **New Trigger…** is on a table, a
+  table's Triggers group (and MySQL's and SQLite's database-level one) and a trigger; **New
+  Event…** on MySQL's Events group and an event. `table.new`'s pattern (decision 216): the tab's
+  path ends in the new object's kind with an empty name.
 - **Drop… and Rename…** in the context menu of every object of these kinds (and in the editor's
   toolbar's ⋯): one dialog (`ObjectActionDialog`) with the statement (`DROP FUNCTION f(integer)`,
   with **Cascade** where the engine has it), run from the dialog, which stays open with the error
@@ -32,7 +35,9 @@ objects at once and comparing schemas are left out (§9).
   asks for the new name and shows what it runs: the kind's `*Changes()` with the name changed
   (`ALTER [MATERIALIZED] VIEW … RENAME TO`, MySQL `RENAME TABLE`, SQLite's drop and create);
   offered for views, materialized views, functions and procedures (`ALTER FUNCTION f(integer)
-  RENAME TO`; MySQL drops and creates). After a drop the object's tabs close;
+  RENAME TO`; MySQL drops and creates), triggers (`ALTER TRIGGER … RENAME TO` on PostgreSQL,
+  drop and create elsewhere) and events (`ALTER EVENT … RENAME TO`). After a drop the object's tabs
+  close;
   after a rename they follow the new name. Materialized views also have **Refresh…** (§3.1) and
   **New Materialized View…** on their group.
 - **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
@@ -65,7 +70,8 @@ workspace like structure tabs (reloaded, staged edits dropped).
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Definition**: the kind's form (§3; `ViewForm`, `RoutineForm`) — typed fields, checkboxes and choices from the engine
+- **Definition**: the kind's form (§3; `ViewForm`, `RoutineForm`, `TriggerForm`, `EventForm`) —
+  typed fields, checkboxes and choices from the engine
   (`EditChoices`), lists edited like the structure editor's (`StructureList` / `StructurePanel`,
   decision 217) — and, for kinds with a body, the **body editor**: the SQL editor (highlighting,
   completion against the session's catalog, formatting) filling the rest of the tab. A body in a
@@ -75,7 +81,8 @@ workspace like structure tabs (reloaded, staged edits dropped).
   (materialized views, §3.1), **Privileges** (roles,
   §3.6), **Dependencies** (what uses the object and what it uses: "Uses" / "Used by" rows of tables,
   views and materialized views; read-only, a double-click opens a view's editor or a table's data;
-  decision 256) for views and routines now, types and sequences with their slices. PostgreSQL
+  decision 256) for views, routines and triggers now (not events: they have none), types and
+  sequences with their slices. PostgreSQL
   reads them from `pg_depend` (the views' rewrite rules), MySQL 8.0.13+ from
   `information_schema.VIEW_TABLE_USAGE` (older MySQL and MariaDB: the tab says it can't list them);
   SQLite keeps none, so the tab lists the tables and views a view's SQL names and the views whose
@@ -225,7 +232,21 @@ Built in the core and app (b1, decision 257) and the UI (b2, decision 258).
 - Dependencies: a trigger uses its table (and, on PostgreSQL, its function; on SQLite, what its
   body and WHEN name); nothing uses a trigger.
 
-Built in the core and app (c1, decision 259); the forms come with c2.
+- The form (`TriggerForm`): Name, **Table** (a choice of `EditChoices::tables`), **Runs**
+  (timing; INSTEAD OF where the engine has it, `ObjectEditFeatures::triggerInsteadOf`; the events
+  as checkboxes on PostgreSQL, one choice elsewhere; Each row / Each statement on PostgreSQL),
+  **Update of** (shown with the update event), **When**; PostgreSQL's **Function** (a choice of
+  trigger functions) with **Edit Function** (the function's editor, from the Dependencies rows),
+  **Arguments** written as SQL literals (`'audit', 'it''s'`, bare words taken as they are),
+  **State**, **Transition tables** (AFTER), **Comment**; MySQL's **Order** with the other trigger,
+  **Definer**; the body editor below on MySQL and SQLite. A constraint trigger says only its name
+  is changed.
+- The event form (`EventForm`): Name, **Schedule** (Every n units, or Once at a time or
+  expression; switching clears the other's fields and starts from every 1 day or
+  `CURRENT_TIMESTAMP + INTERVAL 1 HOUR`), **Starts** / **Ends**, **Status**, **Keep after its last
+  run**, Definer, Comment and the body.
+
+Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
 
 ### 3.4 Sequences
 
@@ -315,7 +336,8 @@ the earlier steps done, and the error names the step that failed.
 
 ## 6. API
 
-- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1):
+- **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1, 24 for
+  c2):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
@@ -344,7 +366,7 @@ the earlier steps done, and the error names the step that failed.
     `DROP … CASCADE`, materialized views; routines, PostgreSQL's options or MySQL's characteristics,
     replace in place, rename, overloads; triggers, a function or a body, several events, TRUNCATE,
     statement level, WHEN, `UPDATE OF`, enabling, transition tables, comments, order, definer,
-    rename; events). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
+    rename, INSTEAD OF; events). `IDialect::dropObject(path, cascade)` → a plan of one destructive `DROP`
     (views, materialized views, tables, triggers — `ON` the table on PostgreSQL — and events; more
     kinds with their slices); `refreshMaterializedView(path, concurrently)` → one `REFRESH
     MATERIALIZED VIEW`. A rename is an edit of the name through the kind's `*Changes()`.
@@ -367,10 +389,10 @@ the earlier steps done, and the error names the step that failed.
   its table. `runDdlPlan()` and `scriptPlan()` (`ddlrun.h`) run plans for both and the structure
   editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
-  `TriggerForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`, `RoleForm.qml`,
-  `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors (`openObjectEditor()`,
-  `newObject()`; `openStructure()` sends views there) and moves or closes tabs after Apply, a rename
-  or a drop (`objectMoved()`, `objectDropped()`).
+  `TriggerForm.qml`, `EventForm.qml`, `SequenceForm.qml`, `TypeForm.qml`, `ExtensionForm.qml`,
+  `RoleForm.qml`, `PrivilegeGrid.qml`), `ObjectActionDialog.qml`. `Main.qml` opens editors
+  (`openObjectEditor()`, `newObject()`; `openStructure()` sends views there) and moves or closes
+  tabs after Apply, a rename or a drop (`objectMoved()`, `objectDropped()`).
 
 ## 7. Safety
 
@@ -431,7 +453,15 @@ the earlier steps done, and the error names the step that failed.
   focused and only PostgreSQL's options shown, the form and the Arguments tab (rows, the panel), the
   body typed, applied, the tab titled with the argument types, the body read back as typed, the DDL
   tab, Run… opening the call in a query tab, Drop… closing the tab; light and dark screenshots.
-  Later kinds add theirs.
+  `tst_ui_smoke::objectTree` also checks where the tree's New Trigger… goes (a table's Triggers
+  group, SQLite's database-level one, nothing on Views) and creates a SQLite trigger under a table
+  (the table filled in, only SQLite's fields shown, the body typed, applied, read back, dropped);
+  `triggerEditor` (PostgreSQL, skipped without `OWL_TEST_PG_URL`): New Trigger… under a table with
+  PostgreSQL's fields (event checkboxes, level, function, arguments as literals and parsed back,
+  state, comment), applied, Edit Function opening the function's editor, Drop…; `eventEditor`
+  (MySQL, skipped without `OWL_TEST_MYSQL_URL`): New Event… every day, applied, switched to once
+  at a time (one ALTER EVENT), discarded, Drop…; light and dark screenshots. Later kinds add
+  theirs.
 
 ## 9. Not in v1
 
@@ -464,7 +494,7 @@ directly; ownership changes beyond `OWNER TO` in the form.
     `triggerChanges()` / `eventChanges()` on the three engines, their drops; `ObjectEditor` and
     `ObjectAction` for them (decision 259). Built.
   - **c2.** UI: the trigger and event forms, New Trigger… / New Event…, Edit…, Rename… and Drop…
-    in the tree.
+    in the tree (decision 260). Built.
 - **d.** Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL).
 - **e.** Users and roles:
   - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords.

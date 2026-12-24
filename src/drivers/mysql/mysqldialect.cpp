@@ -640,7 +640,8 @@ ObjectEditFeatures MySqlDialect::objectEditFeatures() const
             .triggerOrder = true,
             .triggerDefiner = true,
             .triggerRename = false,
-            .events = true};
+            .events = true,
+            .triggerInsteadOf = false};
 }
 
 namespace {

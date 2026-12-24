@@ -492,7 +492,15 @@ ObjectEditFeatures SqliteDialect::objectEditFeatures() const
             .triggerTruncate = false,
             .triggerStatements = false,
             .triggerWhen = true,
-            .triggerColumns = true};
+            .triggerColumns = true,
+            .triggerEnable = false,
+            .triggerTransitionTables = false,
+            .triggerComments = false,
+            .triggerOrder = false,
+            .triggerDefiner = false,
+            .triggerRename = false,
+            .events = false,
+            .triggerInsteadOf = true};
 }
 
 Result<DdlPlan> SqliteDialect::triggerChanges(const TriggerChange &change) const

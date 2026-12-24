@@ -916,6 +916,7 @@ private slots:
         QVERIFY(f.triggers && f.triggerFunction && f.triggerEvents && f.triggerTruncate);
         QVERIFY(f.triggerStatements && f.triggerWhen && f.triggerColumns && f.triggerEnable);
         QVERIFY(f.triggerTransitionTables && f.triggerComments && f.triggerRename);
+        QVERIFY(f.triggerInsteadOf);
         QVERIFY(!f.triggerOrder && !f.triggerDefiner && !f.events);
         owl::TriggerDef t;
         t.schema = u"shop"_s;

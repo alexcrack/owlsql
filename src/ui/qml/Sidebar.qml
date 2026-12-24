@@ -21,6 +21,11 @@ Rectangle {
     signal newTableRequested(string sessionId, var tables)
     // New View… (database-objects.md §1): an editor on a new `kind` object in `group`.
     signal newObjectRequested(string sessionId, var group, string kind)
+
+    // Objects without rows: activating them opens their editor.
+    readonly property var rowlessKinds: ["function", "procedure", "trigger", "event"]
+    // Objects with an editor (F4, Edit…): a table's structure, the object editor for the rest.
+    readonly property var editableKinds: ["table", "view", "matview"].concat(rowlessKinds)
     // Drop… / Rename… of the object at `path`: `action` is "drop" or "rename".
     signal objectActionRequested(string sessionId, var path, string action)
     // Import CSV… into a table (specs/export-import.md §1).
@@ -57,8 +62,8 @@ Rectangle {
             root.objectOpened(node.sessionId, node.path, node.name, node.icon);
             return;
         }
-        // A function or procedure has no rows: it opens in its editor.
-        if (node.nodeType === "object" && ["function", "procedure"].includes(node.kind)) {
+        // Functions, procedures, triggers and events have no rows: they open in their editor.
+        if (node.nodeType === "object" && root.rowlessKinds.includes(node.kind)) {
             root.structureRequested(node.sessionId, node.path, node.name);
             return;
         }
@@ -67,14 +72,13 @@ Rectangle {
             tree.toggleExpanded(row);
     }
 
-    // F4 in the tree: the selected table's structure, or a view's or routine's editor.
+    // F4 in the tree: the selected table's structure, or another object's editor.
     function structureOfCurrent() {
         const index = tree.currentIndex();
         if (!index.valid)
             return;
         const node = ObjectTree.nodeInfo(index);
-        if (node.nodeType === "object" && ["table", "view", "matview", "function",
-                                           "procedure"].includes(node.kind))
+        if (node.nodeType === "object" && root.editableKinds.includes(node.kind))
             root.structureRequested(node.sessionId, node.path, node.name);
     }
 
@@ -321,6 +325,7 @@ Rectangle {
     Menu {
         id: contextMenu
 
+        objectName: "objectTreeMenu"
         property ObjectTreeRow row
         property var index
 
@@ -386,9 +391,10 @@ Rectangle {
                 return path.slice(0, path.length - 1);
             return [];
         }
-        readonly property bool onView: onObject && ["view", "matview"].includes(row?.kind ?? "")
-        readonly property bool onRoutine: onObject && ["function", "procedure"].includes(row?.kind
-                                                                                         ?? "")
+        // Kinds Rename… and Drop… are offered for (tables have their structure tab).
+        readonly property bool onRenamable: onObject && ["view", "matview", "function", "procedure",
+                                                         "trigger", "event"].includes(row?.kind
+                                                                                      ?? "")
         // Where New Function… / New Procedure… put it: the group itself, or the one holding a
         // function / procedure (only engines that list them have the groups).
         function routinesPath(group: string, kind: string): var {
@@ -404,6 +410,23 @@ Rectangle {
         }
         readonly property var functionsPath: routinesPath("functions", "function")
         readonly property var proceduresPath: routinesPath("procedures", "procedure")
+        readonly property var eventsPath: routinesPath("events", "event")
+        // Where New Trigger… puts it: a Triggers group (a table's, or on MySQL and SQLite the
+        // database's), the one holding a trigger, or a table's.
+        readonly property var triggersPath: {
+            if (!index || !onObject)
+                return [];
+            const path = ObjectTree.pathOf(index);
+            const last = path[path.length - 1];
+            if (last?.kind === "table")
+                return path.concat([
+                                       {
+                                           kind: "group",
+                                           name: "triggers"
+                                       }
+                                   ]);
+            return routinesPath("triggers", "trigger");
+        }
         // Where New Materialized View… puts it: the group itself or the one holding a
         // materialized view (only PostgreSQL has the group).
         readonly property var matviewsPath: {
@@ -436,14 +459,16 @@ Rectangle {
         }
         MenuItem {
             objectName: "structureMenuItem"
-            visible: contextMenu.onObject && ["table", "view", "matview", "function",
-                                              "procedure"].includes(contextMenu.row?.kind ?? "")
+            visible: contextMenu.onObject && root.editableKinds.includes(contextMenu.row?.kind
+                                                                         ?? "")
             height: visible ? implicitHeight : 0
             text: ({
                        table: qsTr("Edit Structure…"),
                        matview: qsTr("Edit Materialized View…"),
                        function: qsTr("Edit Function…"),
-                       procedure: qsTr("Edit Procedure…")
+                       procedure: qsTr("Edit Procedure…"),
+                       trigger: qsTr("Edit Trigger…"),
+                       event: qsTr("Edit Event…")
                    })[contextMenu.row?.kind ?? ""] ?? qsTr("Edit View…")
             onTriggered: {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
@@ -495,6 +520,24 @@ Rectangle {
                                                  "procedure")
         }
         MenuItem {
+            objectName: "newTriggerMenuItem"
+            visible: contextMenu.triggersPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Trigger…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.triggersPath,
+                                                 "trigger")
+        }
+        MenuItem {
+            objectName: "newEventMenuItem"
+            visible: contextMenu.eventsPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Event…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.eventsPath,
+                                                 "event")
+        }
+        MenuItem {
             objectName: "refreshMatviewMenuItem"
             visible: contextMenu.onObject && contextMenu.row?.kind === "matview"
             height: visible ? implicitHeight : 0
@@ -505,7 +548,7 @@ Rectangle {
         }
         MenuItem {
             objectName: "renameObjectMenuItem"
-            visible: contextMenu.onView || contextMenu.onRoutine
+            visible: contextMenu.onRenamable
             height: visible ? implicitHeight : 0
             enabled: contextMenu.isOpen
             text: qsTr("Rename…")
@@ -514,7 +557,7 @@ Rectangle {
         }
         MenuItem {
             objectName: "dropObjectMenuItem"
-            visible: contextMenu.onView || contextMenu.onRoutine
+            visible: contextMenu.onRenamable
             height: visible ? implicitHeight : 0
             enabled: contextMenu.isOpen
             text: qsTr("Drop…")
