@@ -4033,5 +4033,15 @@ private slots:
     }
 };
 
+// As the application does (decision 264): each QML garbage collection in one go, not
+// incrementally, which crashed in QV4::MarkStack::drain now and then. Set before any QML engine
+// exists.
+static void collectGarbageInOneGo()
+{
+    if (qEnvironmentVariableIsEmpty("QV4_GC_TIMELIMIT"))
+        qputenv("QV4_GC_TIMELIMIT", "0");
+}
+Q_CONSTRUCTOR_FUNCTION(collectGarbageInOneGo)
+
 QTEST_MAIN(TestUiSmoke)
 #include "tst_ui_smoke.moc"
