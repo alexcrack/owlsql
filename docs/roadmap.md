@@ -212,8 +212,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] d1. Sequences: core, app and UI; Set Value…; MariaDB's Sequences group (decision 261) —
       #98.
     - [x] d2. Types (enum, domain, composite, range): core, app and UI (decision 262) — #99.
-    - [ ] d3. Extensions: New Extension… from the available ones, version updates, members (decision
-      263).
+    - [x] d3. Extensions: New Extension… from the available ones, version updates, members (decision
+      263) — #100.
   - [ ] e. Users and roles:
     - [ ] e1. Roles / Users in the tree; their forms, membership, passwords.
     - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.
