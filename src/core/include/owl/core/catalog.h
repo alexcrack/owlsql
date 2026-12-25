@@ -409,6 +409,21 @@ struct TypeDef
     bool operator==(const TypeDef &) const = default;
 };
 
+// An extension the server can install (pg_available_extensions, decision 263): the versions
+// it has (the default first), the one installed ("" when not), and the schema its control file
+// puts it in ("" when it can go in any).
+struct AvailableExtension
+{
+    QString name;
+    QString defaultVersion;
+    QString installedVersion;
+    QString comment;
+    QStringList versions;
+    QString schema;
+
+    bool operator==(const AvailableExtension &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -425,6 +440,10 @@ struct EditChoices
     // PostgreSQL: the functions a trigger can execute (returning trigger), as regproc prints
     // them.
     QStringList triggerFunctions;
+    // PostgreSQL, for a path in the Extensions group: the extensions the server has, by name,
+    // and the schemas one can be created in (not the system ones).
+    QList<AvailableExtension> extensions;
+    QStringList schemas;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -446,6 +465,41 @@ struct DependencyDef
     FoundObject object; // its path, as the tree has it, and icon
 
     bool operator==(const DependencyDef &) const = default;
+};
+
+// One object of an extension (decision 263): what kind of object pg_identify_object() says
+// it is ("function", "type", "operator", "cast"…) and its identity ("public.hstore(text[])");
+// `object` has the tree's path where the tree lists such objects (tables, views, sequences,
+// functions, procedures, the Types group's types), an empty one elsewhere.
+struct ExtensionMember
+{
+    QString kind;
+    QString name;
+    FoundObject object;
+
+    bool operator==(const ExtensionMember &) const = default;
+};
+
+// A PostgreSQL extension for its object editor (decision 263).
+struct ExtensionDef
+{
+    QString name;
+    // Where its objects are; creating, "" for the first schema of the search path.
+    QString schema;
+    // Creating, "" for the default version.
+    QString version;
+    QString comment;
+    // Creating: CASCADE, so the extensions it requires are created too. Not read.
+    bool cascade = false;
+    // Read-only: whether ALTER EXTENSION … SET SCHEMA can move it, the versions ALTER EXTENSION
+    // … UPDATE TO reaches from `version`, its objects (ordered by kind and identity), and the
+    // pg_extension OID it was read by ("" for a new one).
+    bool relocatable = false;
+    QStringList updates;
+    QList<ExtensionMember> members;
+    QString oid;
+
+    bool operator==(const ExtensionDef &) const = default;
 };
 
 // A column Find in database can search (decision 239). Binary columns are never listed.
@@ -543,6 +597,15 @@ public:
     virtual Result<SequenceDef> sequence(const ObjectPath &path);
     // A type of the Types group (decision 262). Unsupported by default.
     virtual Result<TypeDef> type(const ObjectPath &path);
+    // An extension of the database's Extensions group (decision 263). Unsupported by default.
+    virtual Result<ExtensionDef> extension(const ObjectPath &path);
+    // The extension the object at `path` belongs to ("" for none), so its editor opens
+    // read-only (decision 263). None by default.
+    virtual Result<QString> extensionOf(const ObjectPath &path)
+    {
+        (void)path;
+        return QString();
+    }
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

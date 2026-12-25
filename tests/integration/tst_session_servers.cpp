@@ -1950,6 +1950,116 @@ private slots:
         exec(*admin, u"DROP SCHEMA owl_typ CASCADE"_s);
     }
 
+    // An extension (decision 263) through ObjectEditor and ObjectAction: New Extension… picks
+    // citext at an old version (tst_pg_catalog uses hstore on the same server), updated, its member
+    // functions opening read-only, Rename… refused, Drop….
+    void editsExtensionPostgres()
+    {
+        need(m_pg);
+        auto driver = std::make_shared<postgres::PgDriver>();
+        {
+            std::unique_ptr<IConnection> admin = driver->createConnection();
+            QVERIFY(admin->open(m_pg.params));
+            exec(*admin, u"DROP EXTENSION IF EXISTS citext CASCADE"_s);
+        }
+        QTemporaryDir dir;
+        AppDatabase db(u"extension-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        const SessionInfo info = sessionFor(m_pg, {});
+        m_secrets.write(info.id, secret::Password, m_pg.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath group
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = m_pg.params.database, .oid = {}})
+                  .child({.kind = kind::Group, .name = group::Extensions, .oid = {}});
+        const auto offered = [](const ObjectEditor &editor, const QString &name) {
+            for (const QVariant &e : editor.extensions()) {
+                if (e.toMap().value(u"name"_s).toString() == name)
+                    return e.toMap();
+            }
+            return QVariantMap();
+        };
+
+        // New: picked from what the server offers, at an old version.
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(
+            group.child({.kind = kind::Extension, .name = {}, .oid = u"new-1"_s}).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY(editor.isLoaded());
+        QVERIFY(editor.isCreating());
+        QCOMPARE(editor.lockReason(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!offered(editor, u"citext"_s).isEmpty(), 15000);
+        QVERIFY(
+            offered(editor, u"citext"_s).value(u"versions"_s).toStringList().contains(u"1.4"_s));
+        QVERIFY(editor.schemas().contains(u"public"_s));
+        QVERIFY(editor.set(u"name"_s, u"citext"_s));
+        QVERIFY(editor.set(u"version"_s, u"1.4"_s));
+        QCOMPARE(editor.statements(), QStringList{u"CREATE EXTENSION \"citext\" VERSION '1.4'"_s});
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QVERIFY(!editor.isCreating());
+        QVERIFY(!editor.set(u"name"_s, u"hstore"_s)); // only while creating
+        QVERIFY(!editor.set(u"cascade"_s, true));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.original().value(u"members"_s).toList().isEmpty(), 15000);
+        QCOMPARE(editor.original().value(u"version"_s).toString(), u"1.4"_s);
+        QCOMPARE(editor.original().value(u"schema"_s).toString(), u"public"_s);
+        QVERIFY(editor.ddl().startsWith(u"CREATE EXTENSION citext WITH SCHEMA public"_s));
+
+        // Updated to a version it has a path to.
+        const QStringList updates = editor.original().value(u"updates"_s).toStringList();
+        QVERIFY(!updates.isEmpty());
+        QVERIFY(editor.set(u"version"_s, updates.first()));
+        QCOMPARE(editor.statements(),
+                 QStringList{u"ALTER EXTENSION \"citext\" UPDATE TO '%1'"_s.arg(updates.first())});
+        editor.apply();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.isApplying(), 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QTRY_COMPARE_WITH_TIMEOUT(editor.original().value(u"version"_s).toString(), updates.first(),
+                                  15000);
+
+        // A member function opens read-only, naming the extension.
+        QVariantList memberPath;
+        for (const QVariant &m : editor.original().value(u"members"_s).toList()) {
+            if (m.toMap().value(u"kind"_s).toString() == u"function"_s) {
+                memberPath = m.toMap().value(u"path"_s).toList();
+                break;
+            }
+        }
+        QVERIFY(!memberPath.isEmpty());
+        ObjectEditor member(&manager);
+        member.setSessionId(info.id);
+        member.setPath(memberPath);
+        member.componentComplete();
+        QTRY_VERIFY_WITH_TIMEOUT(member.isLoaded(), 15000);
+        QVERIFY2(member.lockReason().contains(u"citext"_s), qPrintable(member.lockReason()));
+        QVERIFY(!member.set(u"comment"_s, u"x"_s));
+
+        // Rename… refused; Drop… with its objects.
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, editor.path(), u"rename"_s);
+        QVERIFY(rename.lockReason().contains(u"rename"_s));
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, editor.path(), u"drop"_s);
+        QCOMPARE(drop.lockReason(), QString());
+        QCOMPARE(drop.statements(), QStringList{u"DROP EXTENSION \"citext\""_s});
+        QCOMPARE(drop.destructive(), QStringList{u"Drops extension citext with its objects"_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
+    }
+
     void importsPostgres()
     {
         need(m_pg);

@@ -34,6 +34,9 @@ Rectangle {
                                                          })[objectEditor.values.variety ?? ""] ?? ""
     // Views and materialized views have columns and data; other kinds don't.
     readonly property bool isView: ["view", "matview"].includes(objectEditor.kind)
+    // An extension lists its objects (Members) where a view lists its columns.
+    readonly property bool isExtension: objectEditor.kind === "extension"
+    readonly property var members: isExtension ? objectEditor.values.members ?? [] : []
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
     readonly property int ddlSection: 5
     // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument
@@ -132,6 +135,10 @@ Rectangle {
                                   type: {
                                       title: qsTr("Type"),
                                       icon: "box"
+                                  },
+                                  extension: {
+                                      title: qsTr("Extension"),
+                                      icon: "puzzle"
                                   }
 })
 
@@ -142,7 +149,8 @@ Rectangle {
                                                trigger: triggerFormComponent,
                                                event: eventFormComponent,
                                                sequence: sequenceFormComponent,
-                                               type: typeFormComponent
+                                               type: typeFormComponent,
+                                               extension: extensionFormComponent
                                            })
 
                                                function kindTitle(kind: string): string {
@@ -178,6 +186,8 @@ Rectangle {
                                                        (formLoader.item as SequenceForm)?.focusName(
                                                            );
                                                        (formLoader.item as TypeForm)?.focusName();
+                                                       (formLoader.item as ExtensionForm)?.focusName(
+                                                           );
                                                    }
                                                }
 
@@ -212,6 +222,7 @@ Rectangle {
                                                                                                  root.kindTitle(
                                                                                                      objectEditor.kind)) :
                                                                                              (objectEditor.original.schema
+                                                                                              && !root.isExtension
                                                                                               ? "%1.%2".arg(
                                                                                                     objectEditor.original.schema).arg(
                                                                                                     root.objectLabel) :
@@ -361,13 +372,22 @@ Rectangle {
                                                                                    title
                                                        }
                                                        TabButton {
+                                                           objectName: "objectEditorColumnsSection"
                                                            width: visible ? implicitWidth : 0
-                                                           visible: !objectEditor.creating
-                                                                    && root.isView
-                                                           text: objectEditor.columns.length > 0
-                                                                 ? qsTr("Columns %1").arg(
-                                                                       objectEditor.columns.length) :
-                                                                   qsTr("Columns")
+                                                           visible: !objectEditor.creating && (
+                                                                        root.isView
+                                                                        || root.isExtension)
+                                                           text: root.isExtension ? (
+                                                                                        root.members.length
+                                                                                        > 0 ? qsTr(
+                                                                                                  "Members %1").arg(
+                                                                                                  root.members.length) :
+                                                                                              qsTr("Members")) :
+                                                                                    objectEditor.columns.length
+                                                                                    > 0 ? qsTr(
+                                                                                              "Columns %1").arg(
+                                                                                              objectEditor.columns.length) :
+                                                                                          qsTr("Columns")
                                                        }
                                                        TabButton {
                                                            objectName: "objectEditorIndexesSection"
@@ -497,31 +517,98 @@ Rectangle {
                                                            }
                                                        }
 
-                                                       StructureList {
-                                                           objectName: "objectEditorColumns"
-                                                           emptyText: objectEditor.loaded ? qsTr(
-                                                                                                "No columns") :
-                                                                                            ""
-                                                           numbered: true
-                                                           columns: [
-                                                               {
-                                                                   title: qsTr("Name"),
-                                                                   width: 240
-                                                               },
-                                                               {
-                                                                   title: qsTr("Type"),
-                                                                   width: 240,
-                                                                   mono: true
-                                                               },
-                                                               {
-                                                                   title: qsTr("Null"),
-                                                                   width: 0
+                                                       Item {
+                                                           StructureList {
+                                                               objectName: "objectEditorColumns"
+                                                               anchors.fill: parent
+                                                               visible: !root.isExtension
+                                                               emptyText: objectEditor.loaded ? qsTr(
+                                                                                                    "No columns") :
+                                                                                                ""
+                                                               numbered: true
+                                                               columns: [
+                                                                   {
+                                                                       title: qsTr("Name"),
+                                                                       width: 240
+                                                                   },
+                                                                   {
+                                                                       title: qsTr("Type"),
+                                                                       width: 240,
+                                                                       mono: true
+                                                                   },
+                                                                   {
+                                                                       title: qsTr("Null"),
+                                                                       width: 0
+                                                                   }
+                                                               ]
+                                                               rows: objectEditor.columns.map(c
+                                                                                              => [c.name,
+                                                                                              c.type, c.nullable
+                                                                                              ? "✓" : ""])
+                                                           }
+
+                                                           // An extension's objects, read-only; a double-click opens one the tree lists.
+                                                           ColumnLayout {
+                                                               anchors.fill: parent
+                                                               visible: root.isExtension
+                                                               spacing: 0
+
+                                                               Label {
+                                                                   Layout.fillWidth: true
+                                                                   Layout.margins: Theme.space.s
+                                                                   Layout.leftMargin: Theme.space.l
+                                                                   text: qsTr(
+                                                                             "What the extension created; they open read-only. Double-click one to open it.")
+                                                                   color: Theme.color.textMuted
+                                                                   font: Theme.font.uiSmall
+                                                                   wrapMode: Text.Wrap
                                                                }
-                                                           ]
-                                                           rows: objectEditor.columns.map(c
-                                                                                          => [c.name,
-                                                                                          c.type, c.nullable
-                                                                                          ? "✓" : ""])
+
+                                                               StructureList {
+                                                                   objectName: "objectEditorMembers"
+                                                                   Layout.fillWidth: true
+                                                                   Layout.fillHeight: true
+                                                                   emptyText: objectEditor.loaded
+                                                                              ? qsTr("No objects") :
+                                                                                ""
+                                                                   columns: [
+                                                                       {
+                                                                           title: qsTr("Kind"),
+                                                                           width: 160,
+                                                                           muted: true
+                                                                       },
+                                                                       {
+                                                                           title: qsTr("Object"),
+                                                                           width: 0,
+                                                                           mono: true
+                                                                       }
+                                                                   ]
+                                                                   rows: root.members.map(m
+                                                                                          => [m.kind,
+                                                                                          m.path.length
+                                                                                          > 0 ? {
+                                                                                                    parts: [
+                                                                                                        {
+                                                                                                            icon: m.icon,
+                                                                                                            iconColor:
+                                                                                                            Theme.color[Theme.objectColorKey(
+                                                                                                                            m.icon)]
+                                                                                                            ?? Theme.color.textSecondary,
+                                                                                                            text: m.name
+                                                                                                        }
+                                                                                                    ]
+                                                                                                } : m.name])
+                                                                   onActivated: row => {
+                                                                       const member
+                                                                             = root.members[row];
+                                                                       if (member
+                                                                               && member.path.length
+                                                                               > 0)
+                                                                           root.openDependency(
+                                                                                       member.path);
+                                                                   }
+                                                               }
+                                                           }
                                                        }
 
                                                        // A materialized view's indexes (decision 256), edited as the structure editor's.
@@ -1143,6 +1230,15 @@ Rectangle {
                                                }
 
                                                Component {
+                                                   id: extensionFormComponent
+
+                                                   ExtensionForm {
+                                                       objectName: "extensionForm"
+                                                       editor: objectEditor
+                                                   }
+                                               }
+
+                                               Component {
                                                    id: sequenceFormComponent
 
                                                    SequenceForm {
@@ -1166,6 +1262,9 @@ Rectangle {
                                                    MenuItem {
                                                        objectName: "objectEditorRename"
                                                        text: qsTr("Rename…")
+                                                       // PostgreSQL can't rename an extension.
+                                                       visible: !root.isExtension
+                                                       height: visible ? implicitHeight : 0
                                                        enabled: objectEditor.lockReason === ""
                                                        onTriggered: root.renameRequested()
                                                    }

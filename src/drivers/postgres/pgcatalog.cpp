@@ -523,6 +523,41 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
     out.types.removeDuplicates();
     for (const Row &r : *methods)
         out.indexMethods << text(r.at(0));
+    if (path.find(kind::Group) == group::Extensions) {
+        // What New Extension… picks from: each extension with its versions (the default first),
+        // and the schemas it can go in.
+        auto available = query(
+            m_conn,
+            QStringLiteral("SELECT a.name, a.default_version, a.installed_version, a.comment, "
+                           "(SELECT string_agg(v.version, chr(1) ORDER BY "
+                           "v.version = a.default_version DESC, v.version COLLATE \"C\" DESC) "
+                           "FROM pg_catalog.pg_available_extension_versions v "
+                           "WHERE v.name = a.name), "
+                           "(SELECT v.schema FROM pg_catalog.pg_available_extension_versions v "
+                           "WHERE v.name = a.name AND v.version = a.default_version) "
+                           "FROM pg_catalog.pg_available_extensions a "
+                           "ORDER BY a.name COLLATE \"C\""));
+        if (!available)
+            return fail(available.error());
+        for (const Row &r : *available) {
+            out.extensions << AvailableExtension{
+                .name = text(r.at(0)),
+                .defaultVersion = text(r.at(1)),
+                .installedVersion = text(r.at(2)),
+                .comment = text(r.at(3)),
+                .versions = text(r.at(4)).split(QChar(1), Qt::SkipEmptyParts),
+                .schema = text(r.at(5))};
+        }
+        auto schemas = query(m_conn,
+                             QStringLiteral("SELECT nspname FROM pg_catalog.pg_namespace "
+                                            "WHERE nspname NOT IN ('pg_catalog', "
+                                            "'information_schema') AND nspname !~ '^pg_' "
+                                            "ORDER BY nspname COLLATE \"C\""));
+        if (!schemas)
+            return fail(schemas.error());
+        for (const Row &r : *schemas)
+            out.schemas << text(r.at(0));
+    }
     return out;
 }
 
@@ -1047,6 +1082,8 @@ Result<QList<DependencyDef>> PgCatalog::dependencies(const ObjectPath &path)
     }
     if (!path.isRoot() && path.last().kind == kind::Type)
         return typeDependencies(path);
+    if (!path.isRoot() && path.last().kind == kind::Extension)
+        return extensionDependencies(path);
     const bool routine = !path.isRoot()
         && (path.last().kind == kind::Function || path.last().kind == kind::Procedure);
     QString objectOid;
@@ -1762,13 +1799,17 @@ Result<QString> PgCatalog::ddl(const ObjectPath &path)
                       last.oid);
     }
     if (last.kind == kind::Extension) {
+        // By its OID, or its name for a path without one (a new extension's).
+        Result<ExtensionDef> e = extension(path);
+        if (!e)
+            return fail(e.error());
         return single(
             QStringLiteral("SELECT format('CREATE EXTENSION %I WITH SCHEMA %I VERSION %L;', "
                            "e.extname, n.nspname, e.extversion) "
                            "FROM pg_catalog.pg_extension e "
                            "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace "
                            "WHERE e.oid = $1::oid"),
-            last.oid);
+            e->oid);
     }
     if (last.kind == kind::Database) {
         return single(QStringLiteral("SELECT format('CREATE DATABASE %I WITH OWNER = %I "
@@ -1778,6 +1819,180 @@ Result<QString> PgCatalog::ddl(const ObjectPath &path)
                       last.oid);
     }
     return fail(badPath(path));
+}
+
+namespace {
+
+bool isOid(const QString &text)
+{
+    return !text.isEmpty() && std::ranges::all_of(text, [](QChar c) { return c.isDigit(); });
+}
+
+} // namespace
+
+Result<ExtensionDef> PgCatalog::extension(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot() || path.last().kind != kind::Extension)
+        return fail(badPath(path));
+    const QString select = QStringLiteral(
+        "SELECT e.extname, n.nspname, e.extversion, "
+        "pg_catalog.obj_description(e.oid, 'pg_extension'), e.extrelocatable, e.oid "
+        "FROM pg_catalog.pg_extension e "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace ");
+    // By its OID; a new one's path (or one typed) by its name.
+    auto head = isOid(path.last().oid)
+        ? query(m_conn, select + QStringLiteral("WHERE e.oid = $1::oid"),
+                {Value::text(path.last().oid)})
+        : query(m_conn, select + QStringLiteral("WHERE e.extname = $1"),
+                {Value::text(path.last().name)});
+    if (!head)
+        return fail(head.error());
+    if (head->isEmpty())
+        return fail(badPath(path));
+    const Row &h = head->first();
+    ExtensionDef out;
+    out.name = text(h.at(0));
+    out.schema = text(h.at(1));
+    out.version = text(h.at(2));
+    out.comment = text(h.at(3));
+    out.relocatable = boolean(h.at(4));
+    out.oid = text(h.at(5));
+    // The versions an update reaches from this one (each a path of the extension's scripts).
+    auto updates
+        = query(m_conn,
+                QStringLiteral("SELECT target FROM pg_catalog.pg_extension_update_paths($1) "
+                               "WHERE source = $2 AND path IS NOT NULL "
+                               "ORDER BY target COLLATE \"C\" DESC"),
+                {Value::text(out.name), Value::text(out.version)});
+    if (!updates)
+        return fail(updates.error());
+    for (const Row &r : *updates)
+        out.updates << text(r.at(0));
+    // Its objects, with the tree's path where the tree lists their kind.
+    auto members = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT i.type, i.identity, x.k, x.name, x.oid, n.nspname, n.oid, db.datname, db.oid "
+            "FROM pg_catalog.pg_depend d "
+            "CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, 0) i "
+            "LEFT JOIN LATERAL ("
+            "SELECT CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' "
+            "WHEN 'S' THEN 'sequence' ELSE 'table' END, c.relname, c.oid, c.relnamespace "
+            "FROM pg_catalog.pg_class c WHERE d.classid = 'pg_catalog.pg_class'::regclass "
+            "AND c.oid = d.objid AND c.relkind IN ('r', 'p', 'v', 'm', 'S') "
+            "UNION ALL SELECT CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, "
+            "p.proname, p.oid, p.pronamespace FROM pg_catalog.pg_proc p "
+            "WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND p.oid = d.objid "
+            "UNION ALL SELECT 'type', t.typname, t.oid, t.typnamespace "
+            "FROM pg_catalog.pg_type t LEFT JOIN pg_catalog.pg_class tc ON tc.oid = t.typrelid "
+            "WHERE d.classid = 'pg_catalog.pg_type'::regclass AND t.oid = d.objid "
+            "AND (t.typtype IN ('d', 'e', 'r') OR (t.typtype = 'c' AND tc.relkind = 'c'))"
+            ") x(k, name, oid, nsp) ON true "
+            "LEFT JOIN pg_catalog.pg_namespace n ON n.oid = x.nsp "
+            "JOIN pg_catalog.pg_database db ON db.datname = current_database() "
+            "WHERE d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.refobjid = $1::oid "
+            "AND d.deptype = 'e' "
+            "ORDER BY i.type COLLATE \"C\", i.identity COLLATE \"C\""),
+        {Value::text(out.oid)});
+    if (!members)
+        return fail(members.error());
+    for (const Row &r : *members) {
+        ExtensionMember m{.kind = text(r.at(0)), .name = text(r.at(1)), .object = {}};
+        const QString k = text(r.at(2));
+        if (!k.isEmpty()) {
+            const QLatin1StringView found = k == u"type" ? kind::Type
+                : k == u"function"                       ? kind::Function
+                : k == u"procedure"                      ? kind::Procedure
+                : k == u"view"                           ? kind::View
+                : k == u"matview"                        ? kind::MaterializedView
+                : k == u"sequence"                       ? kind::Sequence
+                                                         : kind::Table;
+            const QLatin1StringView group = found == kind::Type ? group::Types
+                : found == kind::Function                       ? group::Functions
+                : found == kind::Procedure                      ? group::Procedures
+                                                                : catalog::groupOf(found);
+            m.object.path
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = text(r.at(7)), .oid = text(r.at(8))})
+                      .child({.kind = kind::Schema, .name = text(r.at(5)), .oid = text(r.at(6))})
+                      .child({.kind = kind::Group, .name = group, .oid = {}})
+                      .child({.kind = found, .name = text(r.at(3)), .oid = text(r.at(4))});
+            m.object.icon = iconFor(found);
+        }
+        out.members << m;
+    }
+    return out;
+}
+
+Result<QList<DependencyDef>> PgCatalog::extensionDependencies(const ObjectPath &path)
+{
+    Result<ExtensionDef> e = extension(path);
+    if (!e)
+        return fail(e.error());
+    // Extensions depend on the ones they require (CREATE EXTENSION records it).
+    auto rows = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT * FROM (SELECT d.objid = $1::oid AS uses, x.extname, x.oid, db.datname, "
+            "db.oid AS db_oid FROM pg_catalog.pg_depend d "
+            "JOIN pg_catalog.pg_extension x ON x.oid = CASE WHEN d.objid = $1::oid "
+            "THEN d.refobjid ELSE d.objid END "
+            "JOIN pg_catalog.pg_database db ON db.datname = current_database() "
+            "WHERE d.classid = 'pg_catalog.pg_extension'::regclass "
+            "AND d.refclassid = 'pg_catalog.pg_extension'::regclass "
+            "AND (d.objid = $1::oid OR d.refobjid = $1::oid) AND d.objid <> d.refobjid) found "
+            "ORDER BY uses DESC, extname COLLATE \"C\""),
+        {Value::text(e->oid)});
+    if (!rows)
+        return fail(rows.error());
+    QList<DependencyDef> out;
+    for (const Row &r : *rows) {
+        const ObjectPath object
+            = ObjectPath{}
+                  .child({.kind = kind::Database, .name = text(r.at(3)), .oid = text(r.at(4))})
+                  .child({.kind = kind::Group, .name = group::Extensions, .oid = {}})
+                  .child({.kind = kind::Extension, .name = text(r.at(1)), .oid = text(r.at(2))});
+        out.append({.usedBy = !boolean(r.at(0)),
+                    .object = {.path = object, .icon = iconFor(kind::Extension)}});
+    }
+    return out;
+}
+
+Result<QString> PgCatalog::extensionOf(const ObjectPath &path)
+{
+    if (Result<void> ok = checkDatabase(path); !ok)
+        return fail(ok.error());
+    if (path.isRoot())
+        return QString();
+    const QString k = path.last().kind;
+    QString catalogTable;
+    QString oid = path.last().oid;
+    if (k == kind::Table || k == kind::View || k == kind::MaterializedView || k == kind::Sequence) {
+        catalogTable = QStringLiteral("pg_class");
+        Result<QString> relation = relationOid(path);
+        if (!relation)
+            return fail(relation.error());
+        oid = *relation;
+    } else if (k == kind::Function || k == kind::Procedure) {
+        catalogTable = QStringLiteral("pg_proc");
+    } else if (k == kind::Type) {
+        catalogTable = QStringLiteral("pg_type");
+    }
+    if (catalogTable.isEmpty() || !isOid(oid))
+        return QString();
+    auto rows = query(m_conn,
+                      QStringLiteral("SELECT e.extname FROM pg_catalog.pg_depend d "
+                                     "JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid "
+                                     "WHERE d.classid = 'pg_catalog.%1'::regclass "
+                                     "AND d.objid = $1::oid AND d.deptype = 'e' "
+                                     "AND d.refclassid = 'pg_catalog.pg_extension'::regclass")
+                          .arg(catalogTable),
+                      {Value::text(oid)});
+    if (!rows)
+        return fail(rows.error());
+    return rows->isEmpty() ? QString() : text(rows->first().at(0));
 }
 
 } // namespace owl::postgres

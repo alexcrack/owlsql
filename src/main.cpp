@@ -31,6 +31,11 @@ int main(int argc, char *argv[])
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME"))
         qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
 #endif
+    // Qt Quick's incremental garbage collector (Qt 6.8+) can mark an object it already freed and
+    // crash (QV4::MarkStack::drain); with no time limit each collection runs in one go (decision
+    // 264). Someone who sets QV4_GC_TIMELIMIT keeps theirs.
+    if (qEnvironmentVariableIsEmpty("QV4_GC_TIMELIMIT"))
+        qputenv("QV4_GC_TIMELIMIT", "0");
     QGuiApplication app(argc, argv);
     QGuiApplication::setOrganizationName(QStringLiteral("OwlSql"));
     QGuiApplication::setOrganizationDomain(QStringLiteral("owlsql.org"));

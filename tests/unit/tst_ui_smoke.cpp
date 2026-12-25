@@ -3770,6 +3770,125 @@ private slots:
         sessions->remove(id);
     }
 
+    void extensionEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL extension (decision 263): New Extension… with the extension to pick focused,
+    // ltree at its oldest version (the integration tests use others on the same server),
+    // applied, its Members tab, the update offered, no Rename…, Drop… closing the tab.
+    void extensionEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        QCOMPARE(execOn(server, u"postgres"_s, {u"DROP EXTENSION IF EXISTS ltree CASCADE"_s}),
+                 QString());
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"pg-extensions"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Extension… in the database's Extensions group.
+        const QVariantList extensions{
+            QVariantMap{{u"kind"_s, u"database"_s}, {u"name"_s, server.params.database}},
+            QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"extensions"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(extensions)),
+                                          Q_ARG(QString, u"extension"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QCOMPARE(window->property("title").toString(), u"New Extension — OwlSql"_s);
+        QTRY_VERIFY(findItem(editorTab, u"extensionNameField"_s)->hasActiveFocus());
+        QQuickItem *cascade = findItem(editorTab, u"extensionCascade"_s);
+        QVERIFY(cascade);
+        QVERIFY(cascade->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->extensions().isEmpty(), 15000);
+        QVERIFY(editor->set(u"name"_s, u"ltree"_s));
+        QVERIFY(editor->set(u"version"_s, u"1.1"_s));
+        QTRY_VERIFY(
+            !findItem(editorTab, u"extensionDescription"_s)->property("text").toString().isEmpty());
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"CREATE EXTENSION \"ltree\" VERSION '1.1'"_s});
+        QTest::qWait(150);
+        saveShot(window, u"extension-new-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"ltree · Extension — OwlSql"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->original().value(u"members"_s).toList().isEmpty(), 10000);
+        QVERIFY(!findItem(editorTab, u"extensionNameField"_s)->isEnabled());
+        QVERIFY(!cascade->isVisible());
+        QVERIFY(findItem(editorTab, u"extensionVersion"_s)->isEnabled()); // an update is offered
+        QCOMPARE(findItem(editorTab, u"objectEditorTitle"_s)->property("text").toString(),
+                 u"ltree"_s);
+        QTest::qWait(150);
+        saveShot(window, u"extension-definition-"_s + theme);
+
+        // The Members tab, in the Columns tab's place.
+        QQuickItem *membersSection = findItem(editorTab, u"objectEditorColumnsSection"_s);
+        QTRY_VERIFY(membersSection->isVisible());
+        QVERIFY(membersSection->property("text").toString().startsWith(u"Members "_s));
+        findItem(editorTab, u"objectEditorSections"_s)->setProperty("currentIndex", 2);
+        QTRY_VERIFY(findItem(editorTab, u"objectEditorMembers"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"extension-members-"_s + theme);
+
+        // No Rename… for extensions; Drop…: the tab closes.
+        auto *renameItem = editorTab->findChild<QObject *>(u"objectEditorRename"_s);
+        QVERIFY(renameItem);
+        QVERIFY(!renameItem->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QTRY_COMPARE(action->statements(), QStringList{u"DROP EXTENSION \"ltree\""_s});
+        QCOMPARE(dialog->property("title").toString(), u"Drop extension “ltree”?"_s);
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+    }
+
     void eventEditor_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");
@@ -3913,6 +4032,16 @@ private slots:
         m_context.reset();
     }
 };
+
+// As the application does (decision 264): each QML garbage collection in one go, not
+// incrementally, which crashed in QV4::MarkStack::drain now and then. Set before any QML engine
+// exists.
+static void collectGarbageInOneGo()
+{
+    if (qEnvironmentVariableIsEmpty("QV4_GC_TIMELIMIT"))
+        qputenv("QV4_GC_TIMELIMIT", "0");
+}
+Q_CONSTRUCTOR_FUNCTION(collectGarbageInOneGo)
 
 QTEST_MAIN(TestUiSmoke)
 #include "tst_ui_smoke.moc"

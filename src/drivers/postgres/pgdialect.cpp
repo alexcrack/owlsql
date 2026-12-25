@@ -464,7 +464,8 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .sequences = true,
             .sequenceTypes = true,
             .sequenceOwner = true,
-            .types = true};
+            .types = true,
+            .extensions = true};
 }
 
 namespace {
@@ -1221,6 +1222,42 @@ Result<DdlPlan> PgDialect::typeChanges(const TypeChange &change) const
     if (commented)
         plan.steps << step(
             u"COMMENT ON %1 %2 IS %3"_s.arg(word, name, commentText(*this, after.comment)));
+    return plan;
+}
+
+Result<DdlPlan> PgDialect::extensionChanges(const ExtensionChange &change) const
+{
+    if (Result<void> ok = checkExtensionChange(change); !ok)
+        return fail(ok.error());
+    const ExtensionDef &before = change.before;
+    const ExtensionDef &after = change.after;
+    const QString name = quoteIdentifier(after.name);
+    DdlPlan plan;
+    plan.transactional = true;
+    bool commented = false;
+    if (change.creates()) {
+        QString sql = u"CREATE EXTENSION "_s + name;
+        if (!after.schema.trimmed().isEmpty())
+            sql += u" SCHEMA "_s + quoteIdentifier(after.schema.trimmed());
+        if (!after.version.trimmed().isEmpty())
+            sql += u" VERSION "_s + quoteLiteral(Value::text(after.version.trimmed()));
+        if (after.cascade)
+            sql += u" CASCADE"_s;
+        plan.steps << step(sql);
+        commented = !after.comment.isEmpty();
+    } else {
+        // The update first: the new version's scripts run where the objects are now.
+        if (after.version != before.version)
+            plan.steps << step(u"ALTER EXTENSION %1 UPDATE TO %2"_s.arg(
+                name, quoteLiteral(Value::text(after.version))));
+        if (after.schema != before.schema)
+            plan.steps << step(
+                u"ALTER EXTENSION %1 SET SCHEMA %2"_s.arg(name, quoteIdentifier(after.schema)));
+        commented = after.comment != before.comment;
+    }
+    if (commented)
+        plan.steps << step(
+            u"COMMENT ON EXTENSION %1 IS %2"_s.arg(name, commentText(*this, after.comment)));
     return plan;
 }
 

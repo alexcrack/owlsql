@@ -160,6 +160,19 @@ QVariantMap typeMap(const TypeDef &t)
             {u"subtypeDiff"_s, t.subtypeDiff}};
 }
 
+QVariantMap extensionMap(const ExtensionDef &e)
+{
+    QVariantList members;
+    for (const ExtensionMember &m : e.members)
+        members << QVariantMap{{u"kind"_s, m.kind},
+                               {u"name"_s, m.name},
+                               {u"icon"_s, m.object.icon},
+                               {u"path"_s, m.object.path.toVariant()}};
+    return {{u"name"_s, e.name},       {u"schema"_s, e.schema},   {u"version"_s, e.version},
+            {u"comment"_s, e.comment}, {u"cascade"_s, e.cascade}, {u"relocatable"_s, e.relocatable},
+            {u"updates"_s, e.updates}, {u"members"_s, members}};
+}
+
 // A list from QML (a JS array arrives as a QJSValue or a QVariantList).
 QVariantList listOf(const QVariant &value)
 {
@@ -303,6 +316,8 @@ void ObjectEditor::setPath(const QVariantList &path)
     m_eventBefore.reset();
     m_sequenceBefore.reset();
     m_typeBefore.reset();
+    m_extensionBefore.reset();
+    m_extensionOf.clear();
     emit targetChanged();
     if (m_complete)
         start();
@@ -419,17 +434,18 @@ void ObjectEditor::start()
     }
     if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
         && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence
-        && kind() != kind::Type) {
+        && kind() != kind::Type && kind() != kind::Extension) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
     if (isCreating()
         && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence
-            || kind() == kind::Type)) {
+            || kind() == kind::Type || kind() == kind::Extension)) {
         setLoading(false);
         setError({});
-        if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore && !m_typeBefore)
+        if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore && !m_typeBefore
+            && !m_extensionBefore)
             startCreating();
         return;
     }
@@ -510,61 +526,76 @@ void ObjectEditor::start()
                       .event = fail(offline),
                       .sequence = fail(offline),
                       .type = fail(offline),
+                      .extension = fail(offline),
+                      .extensionOf = QString(),
                       .ddl = fail(offline),
                       .dependencies = fail(offline),
                       .indexMethods = {},
                       .types = {},
                       .languages = {},
                       .tables = {},
-                      .triggerFunctions = {}};
+                      .triggerFunctions = {},
+                      .extensions = {},
+                      .schemas = {}};
         if (c) {
             const QString k = path.last().kind;
             const bool routine = k == kind::Function || k == kind::Procedure;
+            // By its OID from now on where reading finds one (PostgreSQL): what the catalog's
+            // DDL and dependencies take.
+            ObjectPath read = path;
             if (k == kind::Trigger) {
                 result.trigger = c->catalog().trigger(path);
-                // By its OID from now on (PostgreSQL): what the catalog's DDL takes.
-                ObjectPath read = path;
                 if (result.trigger && !result.trigger->oid.isEmpty())
                     read.parts.last().oid = result.trigger->oid;
                 result.ddl = c->catalog().ddl(read);
                 result.dependencies = c->catalog().dependencies(read);
             } else if (k == kind::Event) {
                 result.event = c->catalog().event(path);
-                result.ddl = c->catalog().ddl(path);
-                result.dependencies = c->catalog().dependencies(path);
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
             } else if (k == kind::Sequence) {
                 result.sequence = c->catalog().sequence(path);
-                result.ddl = c->catalog().ddl(path);
-                result.dependencies = c->catalog().dependencies(path);
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
             } else if (k == kind::Type) {
                 result.type = c->catalog().type(path);
                 // By its OID from now on: a renamed type keeps it.
-                ObjectPath read = path;
                 if (result.type && !result.type->oid.isEmpty())
                     read.parts.last().oid = result.type->oid;
                 result.ddl = c->catalog().ddl(read);
                 result.dependencies = c->catalog().dependencies(read);
+            } else if (k == kind::Extension) {
+                result.extension = c->catalog().extension(path);
+                if (result.extension && !result.extension->oid.isEmpty())
+                    read.parts.last().oid = result.extension->oid;
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
             } else if (routine) {
                 result.routine = c->catalog().routine(path);
-                // By its OID from now on: what the catalog's DDL and dependencies take.
-                ObjectPath read = path;
                 if (result.routine && !result.routine->oid.isEmpty())
                     read.parts.last().oid = result.routine->oid;
                 result.ddl = c->catalog().ddl(read);
                 result.dependencies = c->catalog().dependencies(read);
             } else {
                 result.view = c->catalog().view(path);
-                result.ddl = c->catalog().ddl(path);
-                result.dependencies = c->catalog().dependencies(path);
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = c->catalog().dependencies(read);
+            }
+            // An extension's own objects open read-only.
+            if (k != kind::Extension) {
+                if (Result<QString> owner = c->catalog().extensionOf(read); owner)
+                    result.extensionOf = *owner;
             }
             if (routine || k == kind::MaterializedView || k == kind::Trigger || k == kind::Sequence
-                || k == kind::Type) {
+                || k == kind::Type || k == kind::Extension) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
                     result.languages = choices->languages;
                     result.tables = choices->tables;
                     result.triggerFunctions = choices->triggerFunctions;
+                    result.extensions = choices->extensions;
+                    result.schemas = choices->schemas;
                 }
             }
         }
@@ -615,6 +646,15 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_typeBefore = *result.type;
         m_typeAfter = *result.type;
         m_types = result.types;
+    } else if (kind() == kind::Extension) {
+        if (!result.extension) {
+            setError(result.extension.error().toString());
+            return;
+        }
+        m_extensionBefore = *result.extension;
+        m_extensionAfter = *result.extension;
+        m_extensions = result.extensions;
+        m_schemas = result.schemas;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -632,6 +672,7 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_before = *result.view;
         m_after = *result.view;
     }
+    m_extensionOf = result.extensionOf;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -667,6 +708,8 @@ void ObjectEditor::loadChoices()
                 self->m_languages = choices.languages;
                 self->m_tables = choices.tables;
                 self->m_triggerFunctions = choices.triggerFunctions;
+                self->m_extensions = choices.extensions;
+                self->m_schemas = choices.schemas;
                 emit self->definitionChanged();
             },
             Qt::QueuedConnection);
@@ -705,6 +748,10 @@ void ObjectEditor::startCreating()
         def.schema = schema;
         m_typeBefore = def;
         m_typeAfter = def;
+    } else if (kind() == kind::Extension) {
+        // Picked in the form from what the server has; the default version and schema.
+        m_extensionBefore = ExtensionDef{};
+        m_extensionAfter = ExtensionDef{};
     } else {
         // Every day from now, kept enabled.
         EventDef def;
@@ -721,7 +768,7 @@ void ObjectEditor::startCreating()
     m_dependenciesError.clear();
     emit definitionChanged();
     editsUpdated();
-    if (kind() == kind::Trigger || kind() == kind::Type
+    if (kind() == kind::Trigger || kind() == kind::Type || kind() == kind::Extension
         || (kind() == kind::Sequence && f.sequenceOwner))
         loadChoices();
 }
@@ -850,13 +897,28 @@ void ObjectEditor::revertIndex(int row)
     indexesUpdated();
 }
 
+QVariantList ObjectEditor::extensions() const
+{
+    QVariantList out;
+    for (const AvailableExtension &e : m_extensions)
+        out << QVariantMap{{u"name"_s, e.name},
+                           {u"defaultVersion"_s, e.defaultVersion},
+                           {u"installedVersion"_s, e.installedVersion},
+                           {u"comment"_s, e.comment},
+                           {u"versions"_s, e.versions},
+                           {u"schema"_s, e.schema}};
+    return out;
+}
+
 QVariantList ObjectEditor::dependencies() const
 {
     QVariantList out;
     for (const DependencyDef &dependency : m_dependencies) {
         const ObjectPath &p = dependency.object.path;
-        const QString schema
-            = p.find(kind::Schema).isEmpty() ? p.find(kind::Database) : p.find(kind::Schema);
+        // An extension is the database's: no schema to show.
+        const QString schema = !p.isRoot() && p.last().kind == kind::Extension ? QString()
+            : p.find(kind::Schema).isEmpty() ? p.find(kind::Database)
+                                             : p.find(kind::Schema);
         out << QVariantMap{{u"usedBy"_s, dependency.usedBy},
                            {u"kind"_s, p.isRoot() ? QString() : p.last().kind},
                            {u"schema"_s, schema},
@@ -881,6 +943,7 @@ void ObjectEditor::reload()
         m_eventBefore.reset();
         m_sequenceBefore.reset();
         m_typeBefore.reset();
+        m_extensionBefore.reset();
         start();
         return;
     }
@@ -896,6 +959,8 @@ void ObjectEditor::reload()
         m_sequenceAfter = *m_sequenceBefore;
     if (m_typeBefore)
         m_typeAfter = *m_typeBefore;
+    if (m_extensionBefore)
+        m_extensionAfter = *m_extensionBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -939,7 +1004,8 @@ QVariantMap ObjectEditor::features() const
             {u"sequences"_s, f.sequences},
             {u"sequenceTypes"_s, f.sequenceTypes},
             {u"sequenceOwner"_s, f.sequenceOwner},
-            {u"types"_s, f.types}};
+            {u"types"_s, f.types},
+            {u"extensions"_s, f.extensions}};
 }
 
 QVariantMap ObjectEditor::original() const
@@ -952,6 +1018,8 @@ QVariantMap ObjectEditor::original() const
         return sequenceMap(*m_sequenceBefore);
     if (m_typeBefore)
         return typeMap(*m_typeBefore);
+    if (m_extensionBefore)
+        return extensionMap(*m_extensionBefore);
     if (m_routineBefore)
         return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
@@ -967,6 +1035,8 @@ QVariantMap ObjectEditor::values() const
         return sequenceMap(m_sequenceAfter);
     if (m_typeBefore)
         return typeMap(m_typeAfter);
+    if (m_extensionBefore)
+        return extensionMap(m_extensionAfter);
     if (m_routineBefore)
         return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
@@ -975,7 +1045,8 @@ QVariantMap ObjectEditor::values() const
 QStringList ObjectEditor::changed() const
 {
     QStringList out;
-    if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore || m_typeBefore) {
+    if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore || m_typeBefore
+        || m_extensionBefore) {
         const QVariantMap was = original();
         const QVariantMap now = values();
         for (auto it = now.cbegin(); it != now.cend(); ++it) {
@@ -1027,7 +1098,14 @@ QString ObjectEditor::lockReason() const
         return tr("Not connected.");
     if (s->info().options.readOnly)
         return tr("The session is read-only.");
+    if (!m_extensionOf.isEmpty())
+        return tr("It belongs to extension %1, whose updates replace it.").arg(m_extensionOf);
     const IDialect *dia = dialect();
+    if (const std::optional<ExtensionDef> &extension = m_extensionBefore; extension) {
+        if (!dia || !dia->objectEditFeatures().extensions)
+            return tr("Editing extensions is not available for this engine.");
+        return {};
+    }
     if (const std::optional<TriggerDef> &trigger = m_triggerBefore; trigger) {
         if (!dia || !dia->objectEditFeatures().triggers)
             return tr("Editing triggers is not available for this engine.");
@@ -1178,6 +1256,24 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
             q.ownedByColumn = value.toString().trimmed();
         else if (field == u"comment")
             q.comment = value.toString();
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
+    if (m_extensionBefore) {
+        ExtensionDef &e = m_extensionAfter;
+        const QString text = value.toString().trimmed();
+        if (field == u"name" && isCreating())
+            e.name = text;
+        else if (field == u"schema")
+            e.schema = text;
+        else if (field == u"version")
+            e.version = text;
+        else if (field == u"comment")
+            e.comment = value.toString();
+        else if (field == u"cascade" && isCreating())
+            e.cascade = value.toBool();
         else
             return false;
         editsUpdated();
@@ -1370,6 +1466,17 @@ TypeChange ObjectEditor::typeChange() const
     return change;
 }
 
+ExtensionChange ObjectEditor::extensionChange() const
+{
+    ExtensionChange change;
+    if (m_extensionBefore)
+        change.before = *m_extensionBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_extensionAfter;
+    return change;
+}
+
 ViewChange ObjectEditor::viewChange() const
 {
     ViewChange change;
@@ -1484,6 +1591,8 @@ void ObjectEditor::discard()
         m_sequenceAfter = *m_sequenceBefore;
     if (m_typeBefore)
         m_typeAfter = *m_typeBefore;
+    if (m_extensionBefore)
+        m_extensionAfter = *m_extensionBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -1504,6 +1613,8 @@ void ObjectEditor::editsUpdated()
             m_plan = dia->sequenceChanges(sequenceChange());
         else if (m_typeBefore)
             m_plan = dia->typeChanges(typeChange());
+        else if (m_extensionBefore)
+            m_plan = dia->extensionChanges(extensionChange());
         else if (m_routineBefore)
             m_plan = dia->routineChanges(routineChange());
         else if (m_before)
@@ -1562,6 +1673,12 @@ void ObjectEditor::apply()
             newPath.parts.last().name = m_typeAfter.name;
             if (change.creates() || recreated)
                 newPath.parts.last().oid.clear();
+        } else if (m_extensionBefore) {
+            // Extensions keep their name; a new one is found by its name.
+            if (isCreating()) {
+                newPath.parts.last().name = m_extensionAfter.name;
+                newPath.parts.last().oid.clear();
+            }
         } else if (m_routineBefore) {
             const RoutineChange change = routineChange();
             const bool signature = change.after.arguments != change.before.arguments
@@ -1666,6 +1783,11 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
         } else {
             m_typeAfter = *m_typeBefore;
         }
+    } else if (m_extensionBefore) {
+        if (!m_handEdited)
+            m_extensionBefore = m_extensionAfter;
+        else
+            m_extensionAfter = *m_extensionBefore;
     } else if (m_routineBefore) {
         if (!m_handEdited)
             m_routineBefore = m_routineAfter;
