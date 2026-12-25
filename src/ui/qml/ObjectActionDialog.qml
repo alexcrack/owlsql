@@ -9,7 +9,8 @@ import OwlSql.Theme
 
 // Drop…, Rename…, Refresh… and a sequence's Set Value… (specs/database-objects.md §1, §3.4): the
 // statement, Cascade where the engine has it, run from here; on production a drop or a restart
-// needs the tick (decision 194). Stays open with the error when it fails.
+// needs the tick (decision 194). A role's drop can give what it owns to another role and drop the
+// rest first (decision 265). Stays open with the error when it fails.
 //   actionDialog.show(sessionId, path, "drop")
 Dialog {
     id: root
@@ -19,6 +20,7 @@ Dialog {
     readonly property bool dropping: objectAction.action === "drop"
     readonly property bool renaming: objectAction.action === "rename"
     readonly property bool restarting: objectAction.action === "restart"
+    readonly property bool droppingRole: dropping && objectAction.kind === "role"
     readonly property bool needsTick: (dropping || restarting) && isProd
     readonly property bool ready: objectAction.lockReason === "" && objectAction.statements.length
                                   > 0 && !objectAction.running
@@ -29,6 +31,7 @@ Dialog {
     function show(sessionId: string, path: var, kind: string) {
         objectAction.prepare(sessionId, path, kind);
         tick.checked = false;
+        reassign.checked = false;
         open();
     }
 
@@ -42,7 +45,8 @@ Dialog {
                     event: qsTr("event"),
                     sequence: qsTr("sequence"),
                     type: qsTr("type"),
-                    extension: qsTr("extension")
+                    extension: qsTr("extension"),
+                    role: qsTr("role")
                 })[kind] ?? qsTr("view");
     }
 
@@ -145,6 +149,57 @@ Dialog {
             text: qsTr("Cascade: also drop what depends on it (views, constraints…)")
             checked: objectAction.cascade
             onToggled: objectAction.cascade = checked
+        }
+
+        // A role that owns objects or holds privileges can't be dropped as it is.
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.droppingRole
+            spacing: Theme.space.xs
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr(
+                          "PostgreSQL refuses while the role owns objects or holds privileges. These "
+                          + "act on the database the session connects to (and on shared objects); "
+                          + "other databases need the same.")
+                color: Theme.color.textMuted
+                font: Theme.font.uiSmall
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.s
+
+                CheckBox {
+                    id: reassign
+
+                    objectName: "objectActionReassign"
+                    enabled: !objectAction.running && objectAction.roles.length > 0
+                    text: qsTr("Give what it owns to")
+                    onToggled: objectAction.reassignTo = checked ? reassignTo.currentText : ""
+                }
+
+                ComboBox {
+                    id: reassignTo
+
+                    objectName: "objectActionReassignTo"
+                    Layout.preferredWidth: 220
+                    enabled: reassign.checked && !objectAction.running
+                    model: objectAction.roles
+                    Accessible.name: qsTr("Role to give its objects to")
+                    onActivated: objectAction.reassignTo = currentText
+                }
+            }
+
+            CheckBox {
+                objectName: "objectActionDropOwned"
+                enabled: !objectAction.running
+                text: qsTr("Drop what it still owns and revoke its privileges")
+                checked: objectAction.dropOwned
+                onToggled: objectAction.dropOwned = checked
+            }
         }
 
         CheckBox {

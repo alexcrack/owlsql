@@ -2060,6 +2060,146 @@ private slots:
         manager.close(info.id);
     }
 
+    // A role through the editor (decision 265): created with a password that logs in and never
+    // shows (the Log gets it masked), changed without sending the password again, a hand-typed
+    // DDL with the masked password refused, renamed, and dropped after giving its objects away.
+    void editsRolePostgres()
+    {
+        need(m_pg);
+        auto driver = std::make_shared<postgres::PgDriver>();
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(m_pg.params));
+        exec(*admin, u"DROP TABLE IF EXISTS owl_ses_owned"_s);
+        exec(*admin, u"DROP ROLE IF EXISTS owl_ses_role, owl_ses_role2"_s);
+        QTemporaryDir dir;
+        AppDatabase db(u"role-servers"_s);
+        QString error;
+        QVERIFY(db.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(db.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        QStringList logged;
+        connect(&manager, &SessionManager::statementLogged, this,
+                [&logged](const QString &, const QString &, const LogEvent &event) {
+                    logged << event.sql;
+                });
+        const SessionInfo info = sessionFor(m_pg, {});
+        m_secrets.write(info.id, secret::Password, m_pg.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath group
+            = ObjectPath{}.child({.kind = kind::Group, .name = group::Roles, .oid = {}});
+        const QString password = u"Owl-0wl secret"_s;
+
+        // New: a login role with a password and a membership.
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(
+            group.child({.kind = kind::Role, .name = {}, .oid = u"new-1"_s}).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY(editor.isLoaded());
+        QVERIFY(editor.isCreating());
+        QCOMPARE(editor.lockReason(), QString());
+        QVERIFY(editor.values().value(u"canLogin"_s).toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(editor.roles().contains(u"pg_monitor"_s), 15000);
+        QVERIFY(editor.set(u"name"_s, u"owl_ses_role"_s));
+        QVERIFY(editor.set(u"password"_s, password));
+        QVERIFY(editor.set(
+            u"memberOf"_s,
+            QVariantList{QVariantMap{{u"role"_s, u"pg_monitor"_s}, {u"admin"_s, false}}}));
+        QCOMPARE(editor.values().value(u"password"_s).toString(), u"•••"_s);
+        QVERIFY(editor.hasSecret());
+        QCOMPARE(editor.statements(),
+                 (QStringList{u"CREATE ROLE \"owl_ses_role\" WITH LOGIN PASSWORD '•••'"_s,
+                              u"GRANT \"pg_monitor\" TO \"owl_ses_role\""_s}));
+        QVERIFY(!editor.ddl().contains(password));
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QVERIFY(!editor.isCreating());
+        QCOMPARE(ObjectPath::fromVariant(editor.path()).last().name, u"owl_ses_role"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.original().value(u"memberOf"_s).toList().isEmpty(), 15000);
+        QCOMPARE(editor.values().value(u"password"_s).toString(), QString());
+        QCOMPARE(editor.changeCount(), 0);
+        // The Log (and so history) has the statement masked; the password and its hash never.
+        QTRY_VERIFY(logged.contains(u"CREATE ROLE \"owl_ses_role\" WITH LOGIN PASSWORD '•••'"_s));
+        QVERIFY(std::ranges::none_of(logged, [&password](const QString &sql) {
+            return sql.contains(password) || sql.contains(u"SCRAM-SHA-256"_s);
+        }));
+        {
+            ConnectionParams params = m_pg.params;
+            params.user = u"owl_ses_role"_s;
+            params.password = password;
+            std::unique_ptr<IConnection> as = driver->createConnection();
+            const Result<void> opened = as->open(params);
+            QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().toString()));
+        }
+
+        // Another change doesn't send the password again.
+        QVERIFY(editor.set(u"connectionLimit"_s, 2));
+        QCOMPARE(editor.statements(),
+                 QStringList{u"ALTER ROLE \"owl_ses_role\" WITH CONNECTION LIMIT 2"_s});
+        QVERIFY(!editor.hasSecret());
+        editor.discard();
+        // The DDL tab typed into while it shows a masked password: Apply refuses.
+        QVERIFY(editor.set(u"password"_s, u"other"_s));
+        editor.setDdl(editor.ddl() + u"\n"_s);
+        QVERIFY(editor.isHandEdited());
+        editor.apply();
+        QVERIFY2(editor.applyError().contains(u"masked"_s), qPrintable(editor.applyError()));
+        editor.backToForm();
+        editor.discard();
+
+        // Renamed (the OID stays), then dropped with what it owns given to the session's user.
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, editor.path(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        QVERIFY(!rename.canCascade());
+        rename.setNewName(u"owl_ses_role2"_s);
+        QCOMPARE(rename.statements(),
+                 QStringList{u"ALTER ROLE \"owl_ses_role\" RENAME TO \"owl_ses_role2\""_s});
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        const QVariantList renamedPath = renamed.first().first().toList();
+        QCOMPARE(ObjectPath::fromVariant(renamedPath).last().name, u"owl_ses_role2"_s);
+
+        exec(*admin, u"CREATE TABLE owl_ses_owned (id int)"_s);
+        exec(*admin, u"ALTER TABLE owl_ses_owned OWNER TO owl_ses_role2"_s);
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, renamedPath, u"drop"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!drop.isLoading(), 15000);
+        QCOMPARE(drop.lockReason(), QString());
+        QVERIFY(drop.roles().contains(m_pg.params.user));
+        QVERIFY(!drop.roles().contains(u"owl_ses_role2"_s));
+        QVERIFY(std::ranges::none_of(drop.roles(),
+                                     [](const QString &r) { return r.startsWith(u"pg_"_s); }));
+        QCOMPARE(drop.statements(), QStringList{u"DROP ROLE \"owl_ses_role2\""_s});
+        // Owning a table, it can't go as it is.
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_VERIFY_WITH_TIMEOUT(!drop.isRunning(), 15000);
+        QVERIFY(!drop.error().isEmpty());
+        QCOMPARE(dropped.count(), 0);
+        drop.setReassignTo(m_pg.params.user);
+        drop.setDropOwned(true);
+        QCOMPARE(
+            drop.statements(),
+            (QStringList{u"REASSIGN OWNED BY \"owl_ses_role2\" TO \"%1\""_s.arg(m_pg.params.user),
+                         u"DROP OWNED BY \"owl_ses_role2\""_s, u"DROP ROLE \"owl_ses_role2\""_s}));
+        QCOMPARE(drop.destructive().size(), 3);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
+        exec(*admin, u"DROP TABLE IF EXISTS owl_ses_owned"_s);
+    }
+
     void importsPostgres()
     {
         need(m_pg);

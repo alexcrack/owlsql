@@ -563,7 +563,7 @@ void ConnectionWorker::logStarted(quint64 id, const QDateTime &at, const Stateme
     LogEvent &event = m_running[id];
     event.id = id;
     event.at = at;
-    event.sql = statement.sql;
+    event.sql = statement.display.isEmpty() ? statement.sql : statement.display;
     event.origin = statement.origin;
     emit statementLogged(event);
 }

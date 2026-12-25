@@ -1287,6 +1287,41 @@ Result<DdlPlan> SqlDialect::extensionChanges(const ExtensionChange &) const
     return fail(DbError::Category::Unsupported, u"Extensions are not available for this engine."_s);
 }
 
+Result<void> checkRoleChange(const RoleChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const RoleDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"The role needs a name."_s);
+    if (after.connectionLimit < -1)
+        return invalid(u"The connection limit is -1 (none) or more."_s);
+    for (const QList<RoleMembership> *list : {&after.memberOf, &after.members}) {
+        QStringList seen;
+        for (const RoleMembership &m : *list) {
+            if (m.role.trimmed().isEmpty())
+                return invalid(u"Pick the role of each membership."_s);
+            if (m.role == after.name || (!change.creates() && m.role == change.before.name))
+                return invalid(u"A role can't be a member of itself."_s);
+            if (seen.contains(m.role))
+                return invalid(u"Role %1 is listed twice."_s.arg(m.role));
+            seen << m.role;
+        }
+    }
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::roleChanges(const RoleChange &) const
+{
+    return fail(DbError::Category::Unsupported, u"Roles are not available for this engine."_s);
+}
+
+Result<DdlPlan> SqlDialect::dropRole(const QString &, const QString &, bool) const
+{
+    return fail(DbError::Category::Unsupported, u"Roles are not available for this engine."_s);
+}
+
 Result<DdlPlan> SqlDialect::triggerChanges(const TriggerChange &) const
 {
     return fail(DbError::Category::Unsupported,

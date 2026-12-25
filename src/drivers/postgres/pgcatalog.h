@@ -51,6 +51,7 @@ public:
     // From pg_depend (deptype 'e') for tables, views, materialized views, sequences, functions,
     // procedures and types.
     Result<QString> extensionOf(const ObjectPath &path) override;
+    Result<RoleDef> role(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;

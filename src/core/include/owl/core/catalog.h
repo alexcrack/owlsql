@@ -33,6 +33,7 @@ inline constexpr QLatin1StringView Procedure("procedure");
 inline constexpr QLatin1StringView Type("type");
 inline constexpr QLatin1StringView Extension("extension");
 inline constexpr QLatin1StringView Event("event");
+inline constexpr QLatin1StringView Role("role");
 inline constexpr QLatin1StringView Column("column");
 inline constexpr QLatin1StringView Index("index");
 inline constexpr QLatin1StringView Constraint("constraint");
@@ -50,6 +51,7 @@ inline constexpr QLatin1StringView Procedures("procedures");
 inline constexpr QLatin1StringView Types("types");
 inline constexpr QLatin1StringView Extensions("extensions");
 inline constexpr QLatin1StringView Events("events");
+inline constexpr QLatin1StringView Roles("roles"); // the server's: at the root of the tree
 inline constexpr QLatin1StringView Columns("columns");
 inline constexpr QLatin1StringView Indexes("indexes");
 inline constexpr QLatin1StringView Constraints("constraints");
@@ -444,6 +446,9 @@ struct EditChoices
     // and the schemas one can be created in (not the system ones).
     QList<AvailableExtension> extensions;
     QStringList schemas;
+    // PostgreSQL, for a path in the Roles group: every role, the predefined ones (pg_*) too, for
+    // memberships and REASSIGN OWNED (decision 265).
+    QStringList roles;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -500,6 +505,43 @@ struct ExtensionDef
     QString oid;
 
     bool operator==(const ExtensionDef &) const = default;
+};
+
+// A role a role is a member of, or a member of it (decision 265), and whether the member can
+// grant the membership to others (WITH ADMIN OPTION).
+struct RoleMembership
+{
+    QString role;
+    bool admin = false;
+
+    bool operator==(const RoleMembership &) const = default;
+};
+
+// A PostgreSQL role for its object editor (decision 265): the attributes CREATE / ALTER ROLE set.
+struct RoleDef
+{
+    QString name;
+    bool canLogin = false;
+    // Write-only: a new password, "" to leave it as it is. Never read from the server, never
+    // stored; the dialect sends it hashed (SCRAM-SHA-256) and shows it masked.
+    QString password;
+    // When the password stops being valid, as the server prints it; "" for never.
+    QString validUntil;
+    int connectionLimit = -1; // -1: no limit
+    bool superuser = false;
+    bool createDb = false;
+    bool createRole = false;
+    bool inherit = true;
+    bool replication = false;
+    bool bypassRls = false;
+    QString comment;
+    // The roles it is a member of, and its members, by name.
+    QList<RoleMembership> memberOf;
+    QList<RoleMembership> members;
+    // Read-only: the pg_authid OID it was read by ("" for a new one).
+    QString oid;
+
+    bool operator==(const RoleDef &) const = default;
 };
 
 // A column Find in database can search (decision 239). Binary columns are never listed.
@@ -606,6 +648,9 @@ public:
         (void)path;
         return QString();
     }
+    // A role of the server's Roles group (decision 265), by the path's OID or else its name.
+    // Unsupported by default.
+    virtual Result<RoleDef> role(const ObjectPath &path);
 };
 
 // Standard icon of a node kind (and group / constraint flavour), shared by the drivers.

@@ -181,6 +181,45 @@ QVariantList listOf(const QVariant &value)
     return value.toList();
 }
 
+QVariantList membershipList(const QList<RoleMembership> &list)
+{
+    QVariantList out;
+    for (const RoleMembership &m : list)
+        out << QVariantMap{{u"role"_s, m.role}, {u"admin"_s, m.admin}};
+    return out;
+}
+
+// A role's fields; the password only says whether one is typed.
+QVariantMap roleMap(const RoleDef &r)
+{
+    return {{u"name"_s, r.name},
+            {u"canLogin"_s, r.canLogin},
+            {u"password"_s, r.password.isEmpty() ? QString() : maskedPassword.toString()},
+            {u"validUntil"_s, r.validUntil},
+            {u"connectionLimit"_s, r.connectionLimit},
+            {u"superuser"_s, r.superuser},
+            {u"createDb"_s, r.createDb},
+            {u"createRole"_s, r.createRole},
+            {u"inherit"_s, r.inherit},
+            {u"replication"_s, r.replication},
+            {u"bypassRls"_s, r.bypassRls},
+            {u"comment"_s, r.comment},
+            {u"memberOf"_s, membershipList(r.memberOf)},
+            {u"members"_s, membershipList(r.members)}};
+}
+
+// Memberships from QML: [{ role, admin }], the role trimmed (an empty one kept, for the check).
+QList<RoleMembership> membershipsOf(const QVariant &value)
+{
+    QList<RoleMembership> out;
+    for (const QVariant &item : listOf(value)) {
+        const QVariantMap m = item.toMap();
+        out << RoleMembership{.role = m.value(u"role"_s).toString().trimmed(),
+                              .admin = m.value(u"admin"_s).toBool()};
+    }
+    return out;
+}
+
 // Strings from QML, trimmed, empty ones left out; `upper`: in upper case.
 QStringList stringsOf(const QVariant &value, bool upper = false)
 {
@@ -318,6 +357,7 @@ void ObjectEditor::setPath(const QVariantList &path)
     m_typeBefore.reset();
     m_extensionBefore.reset();
     m_extensionOf.clear();
+    m_roleBefore.reset();
     emit targetChanged();
     if (m_complete)
         start();
@@ -434,18 +474,18 @@ void ObjectEditor::start()
     }
     if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
         && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence
-        && kind() != kind::Type && kind() != kind::Extension) {
+        && kind() != kind::Type && kind() != kind::Extension && kind() != kind::Role) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
     if (isCreating()
         && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence
-            || kind() == kind::Type || kind() == kind::Extension)) {
+            || kind() == kind::Type || kind() == kind::Extension || kind() == kind::Role)) {
         setLoading(false);
         setError({});
         if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore && !m_typeBefore
-            && !m_extensionBefore)
+            && !m_extensionBefore && !m_roleBefore)
             startCreating();
         return;
     }
@@ -536,7 +576,9 @@ void ObjectEditor::start()
                       .tables = {},
                       .triggerFunctions = {},
                       .extensions = {},
-                      .schemas = {}};
+                      .schemas = {},
+                      .role = fail(offline),
+                      .roles = {}};
         if (c) {
             const QString k = path.last().kind;
             const bool routine = k == kind::Function || k == kind::Procedure;
@@ -570,6 +612,14 @@ void ObjectEditor::start()
                     read.parts.last().oid = result.extension->oid;
                 result.ddl = c->catalog().ddl(read);
                 result.dependencies = c->catalog().dependencies(read);
+            } else if (k == kind::Role) {
+                // The server's: nothing depends on it in the editor's sense (privileges come
+                // with the Privileges tab).
+                result.role = c->catalog().role(path);
+                if (result.role && !result.role->oid.isEmpty())
+                    read.parts.last().oid = result.role->oid;
+                result.ddl = c->catalog().ddl(read);
+                result.dependencies = QList<DependencyDef>();
             } else if (routine) {
                 result.routine = c->catalog().routine(path);
                 if (result.routine && !result.routine->oid.isEmpty())
@@ -582,12 +632,12 @@ void ObjectEditor::start()
                 result.dependencies = c->catalog().dependencies(read);
             }
             // An extension's own objects open read-only.
-            if (k != kind::Extension) {
+            if (k != kind::Extension && k != kind::Role) {
                 if (Result<QString> owner = c->catalog().extensionOf(read); owner)
                     result.extensionOf = *owner;
             }
             if (routine || k == kind::MaterializedView || k == kind::Trigger || k == kind::Sequence
-                || k == kind::Type || k == kind::Extension) {
+                || k == kind::Type || k == kind::Extension || k == kind::Role) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
@@ -596,6 +646,7 @@ void ObjectEditor::start()
                     result.triggerFunctions = choices->triggerFunctions;
                     result.extensions = choices->extensions;
                     result.schemas = choices->schemas;
+                    result.roles = choices->roles;
                 }
             }
         }
@@ -655,6 +706,14 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_extensionAfter = *result.extension;
         m_extensions = result.extensions;
         m_schemas = result.schemas;
+    } else if (kind() == kind::Role) {
+        if (!result.role) {
+            setError(result.role.error().toString());
+            return;
+        }
+        m_roleBefore = *result.role;
+        m_roleAfter = *result.role;
+        m_roles = result.roles;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -710,6 +769,7 @@ void ObjectEditor::loadChoices()
                 self->m_triggerFunctions = choices.triggerFunctions;
                 self->m_extensions = choices.extensions;
                 self->m_schemas = choices.schemas;
+                self->m_roles = choices.roles;
                 emit self->definitionChanged();
             },
             Qt::QueuedConnection);
@@ -752,6 +812,11 @@ void ObjectEditor::startCreating()
         // Picked in the form from what the server has; the default version and schema.
         m_extensionBefore = ExtensionDef{};
         m_extensionAfter = ExtensionDef{};
+    } else if (kind() == kind::Role) {
+        // A role that logs in, as most new ones are; the rest as CREATE ROLE has it.
+        m_roleBefore = RoleDef{};
+        m_roleAfter = RoleDef{};
+        m_roleAfter.canLogin = true;
     } else {
         // Every day from now, kept enabled.
         EventDef def;
@@ -769,7 +834,7 @@ void ObjectEditor::startCreating()
     emit definitionChanged();
     editsUpdated();
     if (kind() == kind::Trigger || kind() == kind::Type || kind() == kind::Extension
-        || (kind() == kind::Sequence && f.sequenceOwner))
+        || kind() == kind::Role || (kind() == kind::Sequence && f.sequenceOwner))
         loadChoices();
 }
 
@@ -944,6 +1009,7 @@ void ObjectEditor::reload()
         m_sequenceBefore.reset();
         m_typeBefore.reset();
         m_extensionBefore.reset();
+        m_roleBefore.reset();
         start();
         return;
     }
@@ -961,6 +1027,8 @@ void ObjectEditor::reload()
         m_typeAfter = *m_typeBefore;
     if (m_extensionBefore)
         m_extensionAfter = *m_extensionBefore;
+    if (m_roleBefore)
+        m_roleAfter = *m_roleBefore;
     resetIndexes();
     editsUpdated();
     start();
@@ -1005,7 +1073,8 @@ QVariantMap ObjectEditor::features() const
             {u"sequenceTypes"_s, f.sequenceTypes},
             {u"sequenceOwner"_s, f.sequenceOwner},
             {u"types"_s, f.types},
-            {u"extensions"_s, f.extensions}};
+            {u"extensions"_s, f.extensions},
+            {u"roles"_s, f.roles}};
 }
 
 QVariantMap ObjectEditor::original() const
@@ -1020,6 +1089,8 @@ QVariantMap ObjectEditor::original() const
         return typeMap(*m_typeBefore);
     if (m_extensionBefore)
         return extensionMap(*m_extensionBefore);
+    if (m_roleBefore)
+        return roleMap(*m_roleBefore);
     if (m_routineBefore)
         return routineMap(*m_routineBefore);
     return m_before ? viewMap(*m_before) : QVariantMap();
@@ -1037,6 +1108,8 @@ QVariantMap ObjectEditor::values() const
         return typeMap(m_typeAfter);
     if (m_extensionBefore)
         return extensionMap(m_extensionAfter);
+    if (m_roleBefore)
+        return roleMap(m_roleAfter);
     if (m_routineBefore)
         return routineMap(m_routineAfter);
     return m_before ? viewMap(m_after) : QVariantMap();
@@ -1046,7 +1119,7 @@ QStringList ObjectEditor::changed() const
 {
     QStringList out;
     if (m_routineBefore || m_triggerBefore || m_eventBefore || m_sequenceBefore || m_typeBefore
-        || m_extensionBefore) {
+        || m_extensionBefore || m_roleBefore) {
         const QVariantMap was = original();
         const QVariantMap now = values();
         for (auto it = now.cbegin(); it != now.cend(); ++it) {
@@ -1106,6 +1179,11 @@ QString ObjectEditor::lockReason() const
             return tr("Editing extensions is not available for this engine.");
         return {};
     }
+    if (m_roleBefore) {
+        if (!dia || !dia->objectEditFeatures().roles)
+            return tr("Editing roles is not available for this engine.");
+        return {};
+    }
     if (const std::optional<TriggerDef> &trigger = m_triggerBefore; trigger) {
         if (!dia || !dia->objectEditFeatures().triggers)
             return tr("Editing triggers is not available for this engine.");
@@ -1159,6 +1237,41 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
         return false;
     const IDialect *dia = dialect();
     const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+    if (m_roleBefore) {
+        RoleDef &r = m_roleAfter;
+        if (field == u"name")
+            r.name = value.toString().trimmed();
+        else if (field == u"canLogin")
+            r.canLogin = value.toBool();
+        else if (field == u"password")
+            r.password = value.toString(); // as typed: spaces count
+        else if (field == u"validUntil")
+            r.validUntil = value.toString().trimmed();
+        else if (field == u"connectionLimit")
+            r.connectionLimit = value.toString().trimmed().isEmpty() ? -1 : value.toInt();
+        else if (field == u"superuser")
+            r.superuser = value.toBool();
+        else if (field == u"createDb")
+            r.createDb = value.toBool();
+        else if (field == u"createRole")
+            r.createRole = value.toBool();
+        else if (field == u"inherit")
+            r.inherit = value.toBool();
+        else if (field == u"replication")
+            r.replication = value.toBool();
+        else if (field == u"bypassRls")
+            r.bypassRls = value.toBool();
+        else if (field == u"comment")
+            r.comment = value.toString();
+        else if (field == u"memberOf")
+            r.memberOf = membershipsOf(value);
+        else if (field == u"members")
+            r.members = membershipsOf(value);
+        else
+            return false;
+        editsUpdated();
+        return true;
+    }
     if (m_triggerBefore) {
         TriggerDef &t = m_triggerAfter;
         if (field == u"name")
@@ -1477,6 +1590,24 @@ ExtensionChange ObjectEditor::extensionChange() const
     return change;
 }
 
+RoleChange ObjectEditor::roleChange() const
+{
+    RoleChange change;
+    if (m_roleBefore)
+        change.before = *m_roleBefore;
+    if (isCreating())
+        change.before.name.clear();
+    change.after = m_roleAfter;
+    return change;
+}
+
+bool ObjectEditor::hasSecret() const
+{
+    return !m_handEdited && m_plan && m_plan->has_value()
+        && std::ranges::any_of((*m_plan)->steps,
+                               [](const DdlStep &step) { return !step.display.isEmpty(); });
+}
+
 ViewChange ObjectEditor::viewChange() const
 {
     ViewChange change;
@@ -1507,10 +1638,11 @@ QStringList ObjectEditor::statements() const
         }
         return out;
     }
+    // A password shows masked.
     QStringList out;
     if (m_plan && m_plan->has_value()) {
         for (const DdlStep &step : (*m_plan)->steps)
-            out << step.sql;
+            out << step.shown();
     }
     return out;
 }
@@ -1593,6 +1725,8 @@ void ObjectEditor::discard()
         m_typeAfter = *m_typeBefore;
     if (m_extensionBefore)
         m_extensionAfter = *m_extensionBefore;
+    if (m_roleBefore)
+        m_roleAfter = *m_roleBefore;
     m_recreate = false;
     m_handEdited = false;
     m_handText.clear();
@@ -1615,6 +1749,8 @@ void ObjectEditor::editsUpdated()
             m_plan = dia->typeChanges(typeChange());
         else if (m_extensionBefore)
             m_plan = dia->extensionChanges(extensionChange());
+        else if (m_roleBefore)
+            m_plan = dia->roleChanges(roleChange());
         else if (m_routineBefore)
             m_plan = dia->routineChanges(routineChange());
         else if (m_before)
@@ -1630,6 +1766,15 @@ void ObjectEditor::apply()
     if (m_applying || !s || !dia || !isLoaded() || !lockReason().isEmpty())
         return;
     DdlPlan plan;
+    if (m_handEdited && m_roleBefore && m_handText.contains(maskedPassword)) {
+        // The DDL tab only ever shows a password masked: running that would set it to •••.
+        m_applyError = tr("The DDL holds a masked password (%1): type the password in the form, "
+                          "or write it into the statement.")
+                           .arg(maskedPassword);
+        m_failedStatement.clear();
+        emit applyStateChanged();
+        return;
+    }
     if (m_handEdited) {
         plan = scriptPlan(*dia, m_handText,
                           s->driver()->capabilities().has(Capability::TransactionalDdl));
@@ -1679,6 +1824,11 @@ void ObjectEditor::apply()
                 newPath.parts.last().name = m_extensionAfter.name;
                 newPath.parts.last().oid.clear();
             }
+        } else if (m_roleBefore) {
+            // ALTER ROLE … RENAME TO keeps the OID; a new role is found by its name.
+            newPath.parts.last().name = m_roleAfter.name;
+            if (isCreating())
+                newPath.parts.last().oid.clear();
         } else if (m_routineBefore) {
             const RoutineChange change = routineChange();
             const bool signature = change.after.arguments != change.before.arguments
@@ -1788,6 +1938,13 @@ void ObjectEditor::applyFinished(const QString &error, const QString &failedSql,
             m_extensionBefore = m_extensionAfter;
         else
             m_extensionAfter = *m_extensionBefore;
+    } else if (m_roleBefore) {
+        // The password is sent: it isn't kept, nor sent again with the next change.
+        m_roleAfter.password.clear();
+        if (!m_handEdited)
+            m_roleBefore = m_roleAfter;
+        else
+            m_roleAfter = *m_roleBefore;
     } else if (m_routineBefore) {
         if (!m_handEdited)
             m_routineBefore = m_routineAfter;

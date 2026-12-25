@@ -471,6 +471,11 @@ ApplicationWindow {
                                             title: qsTr("%1 · Extension"),
                                             newTitle: qsTr("New Extension"),
                                             icon: "puzzle"
+                                        },
+                                        role: {
+                                            title: qsTr("%1 · Role"),
+                                            newTitle: qsTr("New Role"),
+                                            icon: "user"
                                         }
 })
 

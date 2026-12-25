@@ -229,6 +229,8 @@ QString ThemeManager::objectColorKey(const QString &icon)
         {QStringLiteral("box-multiple"), QStringLiteral("objectType")},
         {QStringLiteral("puzzle"), QStringLiteral("objectExtension")},
         {QStringLiteral("calendar-event"), QStringLiteral("objectEvent")},
+        {QStringLiteral("user"), QStringLiteral("objectRole")},
+        {QStringLiteral("users"), QStringLiteral("objectRole")},
         {QStringLiteral("columns"), QStringLiteral("objectColumn")},
         {QStringLiteral("table-column"), QStringLiteral("objectColumn")},
         {QStringLiteral("key"), QStringLiteral("objectKey")},

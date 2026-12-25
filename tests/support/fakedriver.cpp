@@ -145,7 +145,8 @@ public:
                            .tables = {},
                            .triggerFunctions = {},
                            .extensions = {},
-                           .schemas = {}};
+                           .schemas = {},
+                           .roles = {}};
     }
 
     // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.

@@ -206,6 +206,8 @@ private slots:
     {
         if (m_conn && m_conn->isOpen()) {
             exec(u"DROP EXTENSION IF EXISTS earthdistance, cube, hstore CASCADE"_s);
+            exec(u"DROP TABLE IF EXISTS owl_cat_owned"_s);
+            exec(u"DROP ROLE IF EXISTS owl_cat_role, owl_cat_role2, owl_cat_group"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_cat CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_cat2 CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_find CASCADE"_s);
@@ -920,6 +922,112 @@ private slots:
     // with its update targets and members (a member function opening read-only), updated, moved
     // and commented in one transaction, another created with CASCADE and their dependencies,
     // dropped.
+    // The server's roles (decision 265): the Roles group after the databases, a group role and a
+    // login role created as the editor does (the password hashed), read back, their choices and
+    // DDL, logging in with the password, a rename, and a drop that gives the role's objects away.
+    void roles()
+    {
+        exec(u"DROP TABLE IF EXISTS owl_cat_owned"_s);
+        exec(u"DROP ROLE IF EXISTS owl_cat_role, owl_cat_role2, owl_cat_group"_s);
+        const Result<QList<ObjectNode>> root = cat().children({});
+        QVERIFY(root);
+        QCOMPARE(root->last().ref, ref(kind::Group, group::Roles));
+        QCOMPARE(root->last().icon, u"users"_s);
+        const ObjectPath rolesPath = ObjectPath{}.child(ref(kind::Group, group::Roles));
+
+        RoleDef group;
+        group.name = u"owl_cat_group"_s;
+        runPlan(m_driver.dialect().roleChanges({.before = {}, .after = group}));
+        RoleDef role;
+        role.name = u"owl_cat_role"_s;
+        role.canLogin = true;
+        role.createDb = true;
+        role.connectionLimit = 3;
+        role.validUntil = u"2031-06-01 00:00:00+00"_s;
+        role.password = u"Owl pässword"_s;
+        role.comment = u"Catalog test"_s;
+        role.memberOf = {{.role = u"owl_cat_group"_s, .admin = true}};
+        runPlan(m_driver.dialect().roleChanges({.before = {}, .after = role}));
+
+        Result<QList<ObjectNode>> roles = cat().children(rolesPath);
+        QVERIFY2(roles, qPrintable(roles ? QString() : roles.error().toString()));
+        QVERIFY(std::ranges::none_of(
+            *roles, [](const ObjectNode &n) { return n.ref.name.startsWith(u"pg_"); }));
+        const ObjectNode *login = byName(*roles, u"owl_cat_role"_s);
+        QVERIFY(login);
+        QVERIFY(login->badges.value(u"login"_s).toBool());
+        QCOMPARE(login->icon, u"user"_s);
+        QCOMPARE(login->badges.value(u"comment"_s).toString(), u"Catalog test"_s);
+        QCOMPARE(byName(*roles, u"owl_cat_group"_s)->icon, u"users"_s);
+        const ObjectPath rolePath = rolesPath.child(login->ref);
+
+        Result<RoleDef> read = cat().role(rolePath);
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QCOMPARE(read->name, u"owl_cat_role"_s);
+        QVERIFY(read->canLogin && read->createDb && read->inherit);
+        QVERIFY(!read->superuser && !read->createRole && !read->replication && !read->bypassRls);
+        QCOMPARE(read->connectionLimit, 3);
+        QVERIFY2(read->validUntil.startsWith(u"2031-06-01"_s), qPrintable(read->validUntil));
+        QVERIFY(read->password.isEmpty());
+        QCOMPARE(read->comment, u"Catalog test"_s);
+        QCOMPARE(read->memberOf,
+                 (QList<RoleMembership>{{.role = u"owl_cat_group"_s, .admin = true}}));
+        QCOMPARE(read->oid, login->ref.oid);
+        Result<RoleDef> readGroup
+            = cat().role(rolesPath.child(ref(kind::Role, u"owl_cat_group"_s)));
+        QVERIFY(readGroup && !readGroup->canLogin);
+        QCOMPARE(readGroup->members,
+                 (QList<RoleMembership>{{.role = u"owl_cat_role"_s, .admin = true}}));
+
+        // Memberships pick from every role, the predefined ones last.
+        const Result<EditChoices> choices = cat().editChoices(rolePath);
+        QVERIFY(choices);
+        QVERIFY(choices->roles.contains(u"owl_cat_group"_s));
+        QVERIFY(choices->roles.contains(u"pg_monitor"_s));
+        QVERIFY(choices->roles.last().startsWith(u"pg_"_s));
+        // The DDL makes it again, without its password.
+        const Result<QString> ddl = cat().ddl(rolePath);
+        QVERIFY2(ddl, qPrintable(ddl ? QString() : ddl.error().toString()));
+        QVERIFY2(ddl->startsWith(u"CREATE ROLE \"owl_cat_role\" WITH LOGIN CREATEDB CONNECTION "
+                                 "LIMIT 3 VALID UNTIL '2031-06-01"_s),
+                 qPrintable(*ddl));
+        QVERIFY(ddl->contains(u"GRANT \"owl_cat_group\" TO \"owl_cat_role\" WITH ADMIN OPTION;"_s));
+        QVERIFY(!ddl->contains(u"PASSWORD"_s));
+
+        // The hashed password logs in (the server compares it to the stored verifier).
+        ConnectionParams params = m_server.params;
+        params.user = u"owl_cat_role"_s;
+        params.password = u"Owl pässword"_s;
+        std::unique_ptr<IConnection> as = m_driver.createConnection();
+        const Result<void> opened = as->open(params);
+        QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().toString()));
+        as->close();
+        params.password = u"wrong"_s;
+        QVERIFY(!m_driver.createConnection()->open(params));
+
+        // Renamed, by its OID; a membership given up.
+        RoleDef renamed = *read;
+        renamed.name = u"owl_cat_role2"_s;
+        renamed.memberOf.clear();
+        runPlan(m_driver.dialect().roleChanges({.before = *read, .after = renamed}));
+        read = cat().role(rolePath);
+        QVERIFY(read);
+        QCOMPARE(read->name, u"owl_cat_role2"_s);
+        QVERIFY(read->memberOf.isEmpty());
+
+        // Owning a table, it can't be dropped; given away first, it can.
+        exec(u"CREATE TABLE owl_cat_owned (id int)"_s);
+        exec(u"ALTER TABLE owl_cat_owned OWNER TO owl_cat_role2"_s);
+        Result<DdlPlan> drop = m_driver.dialect().dropRole(u"owl_cat_role2"_s, {}, false);
+        QVERIFY(drop);
+        QVERIFY(!m_conn->execute(
+            {.sql = drop->steps.first().sql, .params = {}, .origin = StatementOrigin::User}, {}));
+        runPlan(m_driver.dialect().dropRole(u"owl_cat_role2"_s, m_server.params.user, true));
+        QVERIFY(!cat().role(rolePath));
+        runPlan(m_driver.dialect().dropRole(u"owl_cat_group"_s, {}, false));
+        exec(u"DROP TABLE owl_cat_owned"_s);
+    }
+
     void extensions()
     {
         const IDialect &dialect = m_driver.dialect();

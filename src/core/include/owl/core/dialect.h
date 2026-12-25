@@ -134,13 +134,24 @@ TableObjectChanges tableObjectChanges(const TableChange &change);
 // with `note` saying what. `transactional`: the steps run in one transaction (PostgreSQL);
 // otherwise each commits on its own (MySQL runs one ALTER TABLE, atomic by itself).
 // `failIfRows`: a check (SQLite's foreign_key_check) — rows back fail the plan with `note`.
+// `display`: the statement as shown and logged (previews, the DDL tab, the Log, history) when
+// it holds a secret: `sql` with the password masked (decision 265); "" when it is `sql`.
 struct DdlStep
 {
     QString sql;
     bool destructive = false;
     QString note;
     bool failIfRows = false;
+    // Initialized so designated initializers may leave it out (GCC's
+    // -Wmissing-field-initializers).
+    QString display{}; // NOLINT(readability-redundant-member-init)
+
+    // What to show of the step: `display`, or `sql` when it has nothing to hide.
+    const QString &shown() const { return display.isEmpty() ? sql : display; }
 };
+
+// How a password shows in a step's `display` text (decision 265).
+inline constexpr QStringView maskedPassword = u"•••";
 // A connection setting a plan changes for its run (decision 215): `read` gives its value
 // (first column of the first row), `set` runs before the transaction, `restore` (with %1 = the
 // value read) after it, whatever happened.
@@ -300,6 +311,20 @@ struct ExtensionChange
 // version it has an update path to.
 Result<void> checkExtensionChange(const ExtensionChange &change);
 
+// A role edit (decision 265): as loaded and as edited; a `before` without a name is one to
+// create. `after.password` is set to give it a new password.
+struct RoleChange
+{
+    RoleDef before;
+    RoleDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks a role edit: a name, a connection limit of -1 or more, and memberships naming other
+// roles, each once.
+Result<void> checkRoleChange(const RoleChange &change);
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -360,6 +385,9 @@ struct ObjectEditFeatures
     // Extensions (PostgreSQL) are created, updated, moved to another schema, commented and
     // dropped (decision 263).
     bool extensions = false;
+    // Roles (PostgreSQL) are created, changed, renamed, given members and dropped (decision
+    // 265).
+    bool roles = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -427,6 +455,14 @@ public:
     // Extensions (decision 263); only where objectEditFeatures().extensions. Dropped through
     // dropObject().
     virtual Result<DdlPlan> extensionChanges(const ExtensionChange &change) const = 0;
+    // Roles (decision 265); only where objectEditFeatures().roles. A new password is sent hashed
+    // and shown masked (the step's `display`). dropRole(): DROP ROLE, after REASSIGN OWNED BY …
+    // TO `reassignTo` (unless "") and DROP OWNED BY (when `dropOwned`), which act on the
+    // connection's database (and the server's shared objects).
+    virtual Result<DdlPlan> roleChanges(const RoleChange &change) const = 0;
+    virtual Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
+                                     bool dropOwned) const
+        = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -486,6 +522,9 @@ public:
     Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const override;
     Result<DdlPlan> typeChanges(const TypeChange &change) const override; // unsupported
     Result<DdlPlan> extensionChanges(const ExtensionChange &change) const override; // unsupported
+    Result<DdlPlan> roleChanges(const RoleChange &change) const override; // unsupported
+    Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
+                             bool dropOwned) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

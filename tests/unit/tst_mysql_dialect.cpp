@@ -800,7 +800,8 @@ private slots:
     void sequenceChanges()
     {
         const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
-        QVERIFY(f.sequences && !f.sequenceTypes && !f.sequenceOwner && !f.types && !f.extensions);
+        QVERIFY(f.sequences && !f.sequenceTypes && !f.sequenceOwner && !f.types && !f.extensions
+                && !f.roles);
         owl::SequenceDef q;
         q.schema = u"shop"_s;
         q.name = u"order_no"_s;

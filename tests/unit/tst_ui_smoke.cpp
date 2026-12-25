@@ -3889,6 +3889,128 @@ private slots:
         sessions->remove(id);
     }
 
+    void roleEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A PostgreSQL role (decision 265): New Role… in the Roles group with its name focused and
+    // Can log in ticked, a password (masked in the statements, Open in Query Tab off) and a
+    // membership, applied with the password field emptied, no Dependencies tab, Drop… offering to
+    // give its objects away, the tab closing.
+    void roleEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_PG_URL", u"postgres"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        QCOMPARE(execOn(server, u"postgres"_s, {u"DROP ROLE IF EXISTS owl_ui_role"_s}), QString());
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"pg-roles"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New Role… in the server's Roles group.
+        const QVariantList roles{QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"roles"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(roles)),
+                                          Q_ARG(QString, u"role"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QCOMPARE(window->property("title").toString(), u"New Role — OwlSql"_s);
+        QTRY_VERIFY(findItem(editorTab, u"roleNameField"_s)->hasActiveFocus());
+        QVERIFY(findItem(editorTab, u"roleCanLogin"_s)->property("checked").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->roles().contains(u"pg_monitor"_s), 15000);
+        QVERIFY(editor->set(u"name"_s, u"owl_ui_role"_s));
+        QVERIFY(editor->set(u"password"_s, u"secret"_s));
+        QVERIFY(editor->set(u"connectionLimit"_s, 4));
+        QVERIFY(editor->set(
+            u"memberOf"_s,
+            QVariantList{QVariantMap{{u"role"_s, u"pg_monitor"_s}, {u"admin"_s, false}}}));
+        QTRY_VERIFY(findItem(editorTab, u"roleMembership_memberOf_pg_monitor"_s));
+        QTRY_COMPARE(editor->statements(),
+                     (QStringList{u"CREATE ROLE \"owl_ui_role\" WITH LOGIN CONNECTION LIMIT 4 "
+                                  "PASSWORD '•••'"_s,
+                                  u"GRANT \"pg_monitor\" TO \"owl_ui_role\""_s}));
+        QVERIFY(!findItem(editorTab, u"objectEditorOpenInQuery"_s)->isEnabled());
+        QTest::qWait(150);
+        saveShot(window, u"role-new-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"owl_ui_role · Role — OwlSql"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->original().value(u"memberOf"_s).toList().isEmpty(),
+                                 10000);
+        QCOMPARE(findItem(editorTab, u"rolePasswordField"_s)->property("text").toString(),
+                 QString());
+        QCOMPARE(findItem(editorTab, u"roleConnectionLimit"_s)->property("text").toString(),
+                 u"4"_s);
+        QCOMPARE(findItem(editorTab, u"objectEditorTitle"_s)->property("text").toString(),
+                 u"owl_ui_role"_s);
+        QVERIFY(!findItem(editorTab, u"objectEditorDependenciesSection"_s)->isVisible());
+        QTest::qWait(150);
+        saveShot(window, u"role-definition-"_s + theme);
+
+        // Drop…: what it owns can be given away first; the tab closes.
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QTRY_COMPARE(action->statements(), QStringList{u"DROP ROLE \"owl_ui_role\""_s});
+        QCOMPARE(dialog->property("title").toString(), u"Drop role “owl_ui_role”?"_s);
+        QVERIFY(!action->canCascade());
+        QTRY_VERIFY(!action->roles().isEmpty());
+        auto *reassign = dialog->findChild<QObject *>(u"objectActionReassign"_s);
+        QVERIFY(reassign);
+        QVERIFY(reassign->property("visible").toBool());
+        QVERIFY(reassign->property("enabled").toBool());
+        QVERIFY(
+            !dialog->findChild<QObject *>(u"objectActionCascade"_s)->property("visible").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"role-drop-"_s + theme);
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+    }
+
     void eventEditor_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");
