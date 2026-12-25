@@ -217,7 +217,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [ ] e. Users and roles:
     - [ ] e1. Roles / Users in the tree; their forms, membership, passwords:
       - [x] e1a. PostgreSQL roles: the Roles group, the role form with memberships, SCRAM-hashed
-        passwords masked everywhere, Drop… with REASSIGN / DROP OWNED (decision 265).
+        passwords masked everywhere, Drop… with REASSIGN / DROP OWNED (decision 265) — #101.
       - [ ] e1b. MySQL / MariaDB users (and roles on MySQL 8 / MariaDB).
     - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
