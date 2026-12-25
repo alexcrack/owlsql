@@ -1333,6 +1333,78 @@ private slots:
         QVERIFY(refused(r, [](owl::TypeDef &t) { t.subtype.clear(); }));
         QVERIFY(!refused(c, [](owl::TypeDef &t) { t.attributes.clear(); }));
     }
+
+    // Extensions (decision 263): created with a schema, version and CASCADE; updated, moved and
+    // commented in one transaction; dropped with their objects; never renamed.
+    void extensionChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().extensions);
+        owl::ExtensionDef e;
+        e.name = u"hstore"_s;
+        owl::ExtensionChange change{.before = {}, .after = e};
+        owl::Result<owl::DdlPlan> plan = m_dialect.extensionChanges(change);
+        QVERIFY(plan && plan->transactional);
+        QCOMPARE(sql(plan), QStringList{u"CREATE EXTENSION \"hstore\""_s});
+        change.after.schema = u"Shop"_s;
+        change.after.version = u"1.4"_s;
+        change.after.cascade = true;
+        change.after.comment = u"Key-value pairs"_s;
+        QCOMPARE(sql(m_dialect.extensionChanges(change)),
+                 (QStringList{u"CREATE EXTENSION \"hstore\" SCHEMA \"Shop\" VERSION '1.4' "
+                              "CASCADE"_s,
+                              u"COMMENT ON EXTENSION \"hstore\" IS 'Key-value pairs'"_s}));
+        change.after.name.clear();
+        QVERIFY(!m_dialect.extensionChanges(change));
+
+        // As read: an update it has a path to, a move, a comment.
+        e.schema = u"public"_s;
+        e.version = u"1.4"_s;
+        e.relocatable = true;
+        e.updates = {u"1.8"_s, u"1.5"_s};
+        e.oid = u"16400"_s;
+        change = {.before = e, .after = e};
+        QVERIFY(sql(m_dialect.extensionChanges(change)).isEmpty());
+        change.after.version = u"1.8"_s;
+        change.after.schema = u"shop"_s;
+        change.after.comment = u"it's data"_s;
+        QCOMPARE(sql(m_dialect.extensionChanges(change)),
+                 (QStringList{u"ALTER EXTENSION \"hstore\" UPDATE TO '1.8'"_s,
+                              u"ALTER EXTENSION \"hstore\" SET SCHEMA \"shop\""_s,
+                              u"COMMENT ON EXTENSION \"hstore\" IS 'it''s data'"_s}));
+        // A comment taken away.
+        change.after = e;
+        change.before.comment = u"Old"_s;
+        QCOMPARE(sql(m_dialect.extensionChanges(change)),
+                 QStringList{u"COMMENT ON EXTENSION \"hstore\" IS NULL"_s});
+
+        // Refused: a rename, a version without an update path, a move when not relocatable, no
+        // schema.
+        const auto refused = [&](const std::function<void(owl::ExtensionDef &)> &edit) {
+            owl::ExtensionChange c{.before = e, .after = e};
+            edit(c.after);
+            return !m_dialect.extensionChanges(c);
+        };
+        QVERIFY(refused([](owl::ExtensionDef &x) { x.name = u"hstore2"_s; }));
+        QVERIFY(refused([](owl::ExtensionDef &x) { x.version = u"1.3"_s; }));
+        QVERIFY(refused([](owl::ExtensionDef &x) { x.schema.clear(); }));
+        owl::ExtensionDef fixed = e;
+        fixed.relocatable = false;
+        owl::ExtensionChange move{.before = fixed, .after = fixed};
+        move.after.schema = u"shop"_s;
+        QVERIFY(!m_dialect.extensionChanges(move));
+
+        // Dropped, with CASCADE where asked; the database's, so not qualified.
+        const owl::ObjectPath path
+            = owl::ObjectPath{}
+                  .child({.kind = owl::kind::Database, .name = u"app"_s, .oid = {}})
+                  .child({.kind = owl::kind::Group, .name = owl::group::Extensions, .oid = {}})
+                  .child({.kind = owl::kind::Extension, .name = u"hstore"_s, .oid = u"16400"_s});
+        plan = m_dialect.dropObject(path, false);
+        QCOMPARE(sql(plan), QStringList{u"DROP EXTENSION \"hstore\""_s});
+        QVERIFY(plan->steps.first().destructive);
+        QCOMPARE(sql(m_dialect.dropObject(path, true)),
+                 QStringList{u"DROP EXTENSION \"hstore\" CASCADE"_s});
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

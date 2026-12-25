@@ -41,7 +41,8 @@ Dialog {
                     trigger: qsTr("trigger"),
                     event: qsTr("event"),
                     sequence: qsTr("sequence"),
-                    type: qsTr("type")
+                    type: qsTr("type"),
+                    extension: qsTr("extension")
                 })[kind] ?? qsTr("view");
     }
 

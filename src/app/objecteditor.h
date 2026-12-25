@@ -25,8 +25,9 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // the difference, and the DDL tab's text — the CREATE text while nothing is staged, the
 // statements once something is, or what was typed into it by hand (which then takes over until
 // backToForm()). Views and materialized views, functions and procedures (decision 257),
-// triggers and MySQL events (decision 259), sequences (decision 261), types (decision 262); the
-// other kinds join with their slices.
+// triggers and MySQL events (decision 259), sequences (decision 261), types (decision 262),
+// extensions (decision 263); the other kinds join with their slices. An object that belongs to
+// an extension opens read-only.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it.
 class ObjectEditor
@@ -49,7 +50,7 @@ class ObjectEditor
     // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
     // dropCascade, materializedViews, routines, routineOptions, routineCharacteristics,
     // replaceRoutine, routineRename, routineOverloads, the trigger flags, events, sequences,
-    // sequenceTypes, sequenceOwner, types).
+    // sequenceTypes, sequenceOwner, types, extensions).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
     // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
@@ -63,7 +64,10 @@ class ObjectEditor
     // ("enum", "domain", "composite", "range"; set only while creating), comment, values,
     // checks, attributes (lists of { name, type, collation, expression, origin }: `origin` the
     // name as read, "" for a new one), baseType, defaultValue, notNull, collation, subtype,
-    // subtypeOpClass, canonical, subtypeDiff }.
+    // subtypeOpClass, canonical, subtypeDiff }. Extensions: { name and cascade (set only while
+    // creating), schema, version, comment, and read-only relocatable, updates (the versions an
+    // update reaches), members: [{ kind, name, icon, path }] (`path` empty where the tree has no
+    // node for it) }.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -85,6 +89,11 @@ class ObjectEditor
     // functions it can execute. Sequences (PostgreSQL): the tables an owner column is in.
     Q_PROPERTY(QStringList tables READ tables NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList triggerFunctions READ triggerFunctions NOTIFY definitionChanged FINAL)
+    // Extensions: what the server can install, [{ name, defaultVersion, installedVersion,
+    // comment, versions, schema }] (`schema`: the one its control file fixes, or ""), and the
+    // schemas one can go in.
+    Q_PROPERTY(QVariantList extensions READ extensions NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QStringList schemas READ schemas NOTIFY definitionChanged FINAL)
     // Run…: the call of the routine as it is on the server (SELECT f(:a) / CALL p(:a)); "" for
     // other kinds and a new one.
     Q_PROPERTY(QString callText READ callText NOTIFY definitionChanged FINAL)
@@ -129,8 +138,8 @@ public:
     bool isLoaded() const
     {
         return m_before.has_value() || m_routineBefore.has_value() || m_triggerBefore.has_value()
-            || m_eventBefore.has_value() || m_sequenceBefore.has_value()
-            || m_typeBefore.has_value();
+            || m_eventBefore.has_value() || m_sequenceBefore.has_value() || m_typeBefore.has_value()
+            || m_extensionBefore.has_value();
     }
     QVariantMap features() const;
     QVariantMap original() const;
@@ -145,6 +154,8 @@ public:
     QStringList languages() const { return m_languages; }
     QStringList tables() const { return m_tables; }
     QStringList triggerFunctions() const { return m_triggerFunctions; }
+    QVariantList extensions() const;
+    QStringList schemas() const { return m_schemas; }
     QString callText() const;
     QVariantList dependencies() const;
     QString dependenciesError() const { return m_dependenciesError; }
@@ -171,6 +182,8 @@ public:
     SequenceChange sequenceChange() const;
     // The staged type edit as the dialect takes it.
     TypeChange typeChange() const;
+    // The staged extension edit as the dialect takes it.
+    ExtensionChange extensionChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
@@ -223,6 +236,8 @@ private:
         Result<EventDef> event;
         Result<SequenceDef> sequence;
         Result<TypeDef> type;
+        Result<ExtensionDef> extension;
+        QString extensionOf; // the extension the object belongs to
         Result<QString> ddl;
         Result<QList<DependencyDef>> dependencies;
         QStringList indexMethods;
@@ -230,6 +245,8 @@ private:
         QStringList languages;
         QStringList tables;
         QStringList triggerFunctions;
+        QList<AvailableExtension> extensions;
+        QStringList schemas;
     };
     bool isRoutine() const;
     // What a new object starts as (nothing is read for it but the edit choices).
@@ -270,6 +287,11 @@ private:
     SequenceDef m_sequenceAfter;
     std::optional<TypeDef> m_typeBefore;
     TypeDef m_typeAfter;
+    std::optional<ExtensionDef> m_extensionBefore;
+    ExtensionDef m_extensionAfter;
+    QString m_extensionOf; // the extension the object belongs to: read-only
+    QList<AvailableExtension> m_extensions;
+    QStringList m_schemas;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

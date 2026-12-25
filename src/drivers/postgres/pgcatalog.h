@@ -45,6 +45,12 @@ public:
     // 262); collations, operator classes and range functions only where they aren't the
     // defaults.
     Result<TypeDef> type(const ObjectPath &path) override;
+    // pg_extension with the update targets (pg_extension_update_paths) and its member objects
+    // (pg_depend, deptype 'e'), by its OID or its name (decision 263).
+    Result<ExtensionDef> extension(const ObjectPath &path) override;
+    // From pg_depend (deptype 'e') for tables, views, materialized views, sequences, functions,
+    // procedures and types.
+    Result<QString> extensionOf(const ObjectPath &path) override;
     Result<void> resolveColumnOrigins(QList<ColumnInfo> &columns) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
@@ -70,6 +76,8 @@ private:
     Result<QString> tableDdl(const QString &oid);
     Result<QString> typeDdl(const ObjectPath &path);
     Result<QList<DependencyDef>> typeDependencies(const ObjectPath &path);
+    // The extensions an extension requires and those requiring it.
+    Result<QList<DependencyDef>> extensionDependencies(const ObjectPath &path);
     // Identifiers quoted like quote_ident(): only when they need it (the server's keywords).
     QString ident(const QString &name);
     QString qualified(const QString &schema, const QString &name)

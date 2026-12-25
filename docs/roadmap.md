@@ -208,11 +208,12 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       three engines, `ObjectEditor` and `ObjectAction` for them (decision 259) — #96.
     - [x] c2. UI: the trigger and event forms; New Trigger… / New Event… / Edit… in the tree
       (decision 260) — #97.
-  - [ ] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL):
+  - [x] d. Sequences (PostgreSQL, MariaDB), types and extensions (PostgreSQL):
     - [x] d1. Sequences: core, app and UI; Set Value…; MariaDB's Sequences group (decision 261) —
       #98.
     - [x] d2. Types (enum, domain, composite, range): core, app and UI (decision 262) — #99.
-    - [ ] d3. Extensions: New Extension… from the available ones, version updates, members.
+    - [ ] d3. Extensions: New Extension… from the available ones, version updates, members (decision
+      263).
   - [ ] e. Users and roles:
     - [ ] e1. Roles / Users in the tree; their forms, membership, passwords.
     - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.

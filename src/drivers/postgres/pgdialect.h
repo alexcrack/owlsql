@@ -43,6 +43,9 @@ public:
     // type's attributes dropped, renamed, retyped and added (ALTER TYPE … ATTRIBUTE); a range
     // dropped and created again. Then RENAME TO and COMMENT ON TYPE / DOMAIN.
     Result<DdlPlan> typeChanges(const TypeChange &change) const override;
+    // Extensions (decision 263): CREATE EXTENSION [SCHEMA] [VERSION] [CASCADE]; ALTER EXTENSION
+    // … UPDATE TO, then SET SCHEMA; COMMENT ON EXTENSION; in one transaction.
+    Result<DdlPlan> extensionChanges(const ExtensionChange &change) const override;
     // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,

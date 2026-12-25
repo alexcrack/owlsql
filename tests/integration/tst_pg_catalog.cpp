@@ -6,6 +6,8 @@
 
 #include <QTest>
 
+#include <algorithm>
+
 using namespace Qt::StringLiterals;
 using namespace owl;
 
@@ -203,6 +205,7 @@ private slots:
     void cleanupTestCase()
     {
         if (m_conn && m_conn->isOpen()) {
+            exec(u"DROP EXTENSION IF EXISTS earthdistance, cube, hstore CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_cat CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_cat2 CASCADE"_s);
             exec(u"DROP SCHEMA IF EXISTS owl_find CASCADE"_s);
@@ -911,6 +914,127 @@ private slots:
         runPlan(dialect.dropObject(b, false));
         exec(u"DROP TABLE owl_cat.seq_items"_s);
         QVERIFY(!names(*cat().children(groupPath(group::Sequences))).contains(u"seq_b"_s));
+    }
+
+    // Extensions (decision 263): what the server offers, one created at an old version, read
+    // with its update targets and members (a member function opening read-only), updated, moved
+    // and commented in one transaction, another created with CASCADE and their dependencies,
+    // dropped.
+    void extensions()
+    {
+        const IDialect &dialect = m_driver.dialect();
+        exec(u"DROP EXTENSION IF EXISTS earthdistance, cube, hstore CASCADE"_s);
+        const ObjectPath group = dbPath().child(ref(kind::Group, group::Extensions));
+        const ObjectPath fresh = group.child(ref(kind::Extension, QString()));
+
+        // New Extension…'s choices: hstore with its versions, not installed; the schemas.
+        const Result<EditChoices> choices = cat().editChoices(fresh);
+        QVERIFY2(choices, qPrintable(choices ? QString() : choices.error().toString()));
+        const auto offered
+            = std::ranges::find(choices->extensions, u"hstore"_s, &AvailableExtension::name);
+        QVERIFY(offered != choices->extensions.end());
+        QVERIFY(offered->installedVersion.isEmpty());
+        QCOMPARE(offered->versions.first(), offered->defaultVersion);
+        QVERIFY(offered->versions.contains(u"1.4"_s));
+        QVERIFY(offered->schema.isEmpty());
+        QVERIFY(choices->schemas.contains(u"owl_cat"_s) && choices->schemas.contains(u"public"_s));
+        QVERIFY(!choices->schemas.contains(u"pg_catalog"_s));
+        // Not offered for a path elsewhere.
+        QVERIFY(cat().editChoices(schemaPath())->extensions.isEmpty());
+
+        ExtensionDef created;
+        created.name = u"hstore"_s;
+        created.schema = u"public"_s;
+        created.version = u"1.4"_s;
+        created.comment = u"Pairs"_s;
+        runPlan(dialect.extensionChanges({.before = {}, .after = created}));
+
+        // Read by its name (a new one's path), then by its OID as the tree has it.
+        Result<ExtensionDef> hstore
+            = cat().extension(group.child(ref(kind::Extension, u"hstore"_s)));
+        QVERIFY2(hstore, qPrintable(hstore ? QString() : hstore.error().toString()));
+        const Result<QList<ObjectNode>> nodes = cat().children(group);
+        QVERIFY(nodes);
+        const ObjectNode *node = byName(*nodes, u"hstore"_s);
+        QVERIFY(node);
+        const ObjectPath path = group.child(node->ref);
+        QCOMPARE(hstore->oid, node->ref.oid);
+        QCOMPARE(hstore->schema, u"public"_s);
+        QCOMPARE(hstore->version, u"1.4"_s);
+        QCOMPARE(hstore->comment, u"Pairs"_s);
+        QVERIFY(hstore->relocatable);
+        QVERIFY(hstore->updates.contains(offered->defaultVersion));
+        QVERIFY(!hstore->updates.contains(u"1.4"_s));
+        // Its objects: the hstore type (a base type, not in the tree) and its functions (in the
+        // tree's Functions group, read-only in their editor).
+        const auto member = [&](const QString &name) -> const ExtensionMember * {
+            const auto it = std::ranges::find(hstore->members, name, &ExtensionMember::name);
+            return it == hstore->members.end() ? nullptr : &*it;
+        };
+        const ExtensionMember *type = member(u"public.hstore"_s);
+        QVERIFY(type);
+        QCOMPARE(type->kind, u"type"_s);
+        QVERIFY(type->object.path.isRoot());
+        const ExtensionMember *function = member(u"public.akeys(public.hstore)"_s);
+        QVERIFY(function);
+        QCOMPARE(function->kind, u"function"_s);
+        QCOMPARE(function->object.path.last().kind, QString(kind::Function));
+        QCOMPARE(function->object.path.last().name, u"akeys"_s);
+        QCOMPARE(function->object.path.parts.at(2).name, QString(group::Functions));
+        QCOMPARE(cat().extensionOf(function->object.path).value_or(QString()), u"hstore"_s);
+        QCOMPARE(cat().extensionOf(nodePath(group::Tables, u"orders"_s)).value_or(u"?"_s),
+                 QString());
+        Result<QString> ddl = cat().ddl(path);
+        QVERIFY(ddl);
+        QCOMPARE(*ddl, u"CREATE EXTENSION hstore WITH SCHEMA public VERSION '1.4';"_s);
+
+        // Updated to the default version, moved and commented in one transaction.
+        ExtensionChange change{.before = *hstore, .after = *hstore};
+        change.after.version = offered->defaultVersion;
+        change.after.schema = u"owl_cat"_s;
+        change.after.comment = u"Key-value pairs"_s;
+        runPlan(dialect.extensionChanges(change));
+        hstore = cat().extension(path);
+        QVERIFY(hstore);
+        QCOMPARE(hstore->version, offered->defaultVersion);
+        QCOMPARE(hstore->schema, u"owl_cat"_s);
+        QCOMPARE(hstore->comment, u"Key-value pairs"_s);
+        QVERIFY(hstore->updates.isEmpty());
+        QVERIFY(member(u"owl_cat.akeys(owl_cat.hstore)"_s));
+        // An update it has no path to is refused before it runs.
+        change = {.before = *hstore, .after = *hstore};
+        change.after.version = u"1.4"_s;
+        QVERIFY(!dialect.extensionChanges(change));
+
+        // CASCADE creates what it requires; each lists the other.
+        ExtensionDef distance;
+        distance.name = u"earthdistance"_s;
+        distance.cascade = true;
+        runPlan(dialect.extensionChanges({.before = {}, .after = distance}));
+        const auto dependencies = [&](const QString &name) {
+            QStringList out;
+            const Result<QList<DependencyDef>> found
+                = cat().dependencies(group.child(ref(kind::Extension, name)));
+            if (found) {
+                for (const DependencyDef &d : *found)
+                    out << (d.usedBy ? u"by "_s : u"uses "_s) + d.object.path.last().name;
+            }
+            return out;
+        };
+        QCOMPARE(dependencies(u"earthdistance"_s), QStringList{u"uses cube"_s});
+        QCOMPARE(dependencies(u"cube"_s), QStringList{u"by earthdistance"_s});
+        QCOMPARE(dependencies(u"hstore"_s), QStringList());
+
+        // Dropped: cube only with CASCADE (earthdistance needs it).
+        const ObjectPath cube = group.child(ref(kind::Extension, u"cube"_s));
+        Statement refusedDrop;
+        refusedDrop.sql = dialect.dropObject(cube, false)->steps.first().sql;
+        QVERIFY(!m_conn->execute(refusedDrop, {}));
+        runPlan(dialect.dropObject(cube, true));
+        runPlan(dialect.dropObject(path, false));
+        const Result<QList<ObjectNode>> left = cat().children(group);
+        QVERIFY(left);
+        QVERIFY(!byName(*left, u"earthdistance"_s) && !byName(*left, u"hstore"_s));
     }
 
     // Types (decision 262): each variety read (by OID and by name), created from what was

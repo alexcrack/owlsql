@@ -285,6 +285,21 @@ struct TypeChange
 // range's subtype.
 Result<void> checkTypeChange(const TypeChange &change);
 
+// An extension edit (decision 263): as loaded and as edited; a `before` without a name is one
+// to create.
+struct ExtensionChange
+{
+    ExtensionDef before;
+    ExtensionDef after;
+
+    bool creates() const { return before.name.isEmpty(); }
+};
+
+// Checks an extension edit: a name, the same name as before (extensions aren't renamed), a
+// schema once it exists, which only changes when the extension is relocatable, and a new
+// version it has an update path to.
+Result<void> checkExtensionChange(const ExtensionChange &change);
+
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
 // with each kind's slice.
 struct ObjectEditFeatures
@@ -342,6 +357,9 @@ struct ObjectEditFeatures
     // Types (PostgreSQL: enums, domains, composite and range types) are created, changed,
     // renamed and dropped (decision 262).
     bool types = false;
+    // Extensions (PostgreSQL) are created, updated, moved to another schema, commented and
+    // dropped (decision 263).
+    bool extensions = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -406,6 +424,9 @@ public:
     // Types (decision 262); only where objectEditFeatures().types. Dropped through
     // dropObject().
     virtual Result<DdlPlan> typeChanges(const TypeChange &change) const = 0;
+    // Extensions (decision 263); only where objectEditFeatures().extensions. Dropped through
+    // dropObject().
+    virtual Result<DdlPlan> extensionChanges(const ExtensionChange &change) const = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
     // plain identifier, a reserved word (PostgreSQL: upper case letters too).
     virtual bool needsQuoting(QStringView name) const = 0;
@@ -447,8 +468,8 @@ public:
     Result<DdlPlan> tableChanges(const TableChange &change) const override;
     ObjectEditFeatures objectEditFeatures() const override { return {}; }
     Result<DdlPlan> viewChanges(const ViewChange &change) const override; // unsupported
-    // DROP VIEW / MATERIALIZED VIEW / TABLE / SEQUENCE / TYPE with the qualified name (and
-    // CASCADE); DROP TRIGGER / EVENT with the name in its schema or database.
+    // DROP VIEW / MATERIALIZED VIEW / TABLE / SEQUENCE / TYPE / EXTENSION with the qualified
+    // name (and CASCADE); DROP TRIGGER / EVENT with the name in its schema or database.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
                                             bool concurrently) const override; // unsupported
@@ -464,6 +485,7 @@ public:
     Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override; // unsupported
     Result<DdlPlan> restartSequence(const ObjectPath &path, const QString &value) const override;
     Result<DdlPlan> typeChanges(const TypeChange &change) const override; // unsupported
+    Result<DdlPlan> extensionChanges(const ExtensionChange &change) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;
     QStringList completionKeywords(QStringView where) const override;

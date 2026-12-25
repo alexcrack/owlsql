@@ -1259,6 +1259,34 @@ Result<DdlPlan> SqlDialect::typeChanges(const TypeChange &) const
     return fail(DbError::Category::Unsupported, u"Types are not available for this engine."_s);
 }
 
+Result<void> checkExtensionChange(const ExtensionChange &change)
+{
+    const auto invalid = [](const QString &message) {
+        return fail(DbError::Category::Other, message);
+    };
+    const ExtensionDef &before = change.before;
+    const ExtensionDef &after = change.after;
+    if (after.name.trimmed().isEmpty())
+        return invalid(u"Pick the extension to create."_s);
+    if (change.creates())
+        return {};
+    if (after.name != before.name)
+        return invalid(u"PostgreSQL can't rename an extension."_s);
+    if (after.schema.trimmed().isEmpty())
+        return invalid(u"The extension needs a schema."_s);
+    if (after.schema != before.schema && !before.relocatable)
+        return invalid(u"Extension %1 can't move to another schema."_s.arg(after.name));
+    if (after.version != before.version && !before.updates.contains(after.version))
+        return invalid(u"Extension %1 has no update from version %2 to %3."_s.arg(
+            after.name, before.version, after.version));
+    return {};
+}
+
+Result<DdlPlan> SqlDialect::extensionChanges(const ExtensionChange &) const
+{
+    return fail(DbError::Category::Unsupported, u"Extensions are not available for this engine."_s);
+}
+
 Result<DdlPlan> SqlDialect::triggerChanges(const TriggerChange &) const
 {
     return fail(DbError::Category::Unsupported,
@@ -1366,6 +1394,10 @@ Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) con
         // DROP TYPE takes a domain too.
         what = u"TYPE"_s;
         noun = u"type"_s;
+    } else if (last.kind == kind::Extension) {
+        // Its objects go with it.
+        what = u"EXTENSION"_s;
+        noun = u"extension"_s;
     } else if (last.kind == kind::Trigger || last.kind == kind::Event) {
         // Named in their schema or database, wherever the path reached them from.
         const bool trigger = last.kind == kind::Trigger;
@@ -1398,7 +1430,8 @@ Result<DdlPlan> SqlDialect::dropObject(const ObjectPath &path, bool cascade) con
         step.sql += u" CASCADE"_s;
     step.destructive = true;
     step.note = cascade ? u"Drops %1 %2 and everything that depends on it"_s.arg(noun, last.name)
-                        : u"Drops %1 %2"_s.arg(noun, last.name);
+        : last.kind == kind::Extension ? u"Drops extension %1 with its objects"_s.arg(last.name)
+                                       : u"Drops %1 %2"_s.arg(noun, last.name);
     DdlPlan plan;
     plan.steps << step;
     return plan;

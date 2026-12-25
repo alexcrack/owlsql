@@ -521,7 +521,9 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .indexMethods = {u"BTREE"_s, u"HASH"_s, u"FULLTEXT"_s, u"SPATIAL"_s},
                        .languages = {u"SQL"_s},
                        .tables = tables,
-                       .triggerFunctions = {}};
+                       .triggerFunctions = {},
+                       .extensions = {},
+                       .schemas = {}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)

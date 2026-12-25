@@ -143,7 +143,9 @@ public:
                            .indexMethods = {QStringLiteral("hash")},
                            .languages = {},
                            .tables = {},
-                           .triggerFunctions = {}};
+                           .triggerFunctions = {},
+                           .extensions = {},
+                           .schemas = {}};
     }
 
     // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.

@@ -133,6 +133,14 @@ QString ObjectAction::lockReason() const
             return tr("Sequences can't be changed on this engine.");
         return {};
     }
+    if (kind() == kind::Extension) {
+        const IDialect *dia = dialect();
+        if (!dia || !dia->objectEditFeatures().extensions)
+            return tr("Extensions can't be changed on this engine.");
+        if (m_action != u"drop")
+            return tr("PostgreSQL can't rename an extension.");
+        return {};
+    }
     if (m_action == u"rename" || m_action == u"refresh") {
         const IDialect *dia = dialect();
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};

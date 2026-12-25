@@ -466,6 +466,11 @@ ApplicationWindow {
                                             title: qsTr("%1 · Type"),
                                             newTitle: qsTr("New Type"),
                                             icon: "box"
+                                        },
+                                        extension: {
+                                            title: qsTr("%1 · Extension"),
+                                            newTitle: qsTr("New Extension"),
+                                            icon: "puzzle"
                                         }
 })
 
