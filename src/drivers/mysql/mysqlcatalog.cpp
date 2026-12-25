@@ -523,7 +523,8 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .tables = tables,
                        .triggerFunctions = {},
                        .extensions = {},
-                       .schemas = {}};
+                       .schemas = {},
+                       .roles = {}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)

@@ -134,6 +134,7 @@ Icons of catalog objects (tree, workspace tabs) are tinted by kind; system objec
 | `object.type` | types | `#C9A27A` | `#7A5530` |
 | `object.extension` | extensions | `#5BBE83` | `#2E8A57` |
 | `object.event` | events | `#E6C34A` | `#9C7A0C` |
+| `object.role` | roles and users | `#EE8592` | `#B83B4B` |
 | `object.column` | columns | `#B3ADA4` | `#4E4943` |
 | `object.key` | primary keys | `#E6C34A` | `#9C7A0C` |
 | `object.index` | indexes | `#5BBE83` | `#2E8A57` |

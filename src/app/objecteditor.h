@@ -26,10 +26,11 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // statements once something is, or what was typed into it by hand (which then takes over until
 // backToForm()). Views and materialized views, functions and procedures (decision 257),
 // triggers and MySQL events (decision 259), sequences (decision 261), types (decision 262),
-// extensions (decision 263); the other kinds join with their slices. An object that belongs to
-// an extension opens read-only.
+// extensions (decision 263), PostgreSQL roles (decision 265); the other kinds join with their
+// slices. An object that belongs to an extension opens read-only.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
-// A path whose last part has no name is an object to create in the schema / database before it.
+// A path whose last part has no name is an object to create in the schema / database before it
+// (a role: in the Roles group).
 class ObjectEditor
     : public QObject
     , public QQmlParserStatus
@@ -50,7 +51,7 @@ class ObjectEditor
     // checkOption, securityBarrier, securityInvoker, algorithm, definer, replaceView,
     // dropCascade, materializedViews, routines, routineOptions, routineCharacteristics,
     // replaceRoutine, routineRename, routineOverloads, the trigger flags, events, sequences,
-    // sequenceTypes, sequenceOwner, types, extensions).
+    // sequenceTypes, sequenceOwner, types, extensions, roles).
     Q_PROPERTY(QVariantMap features READ features NOTIFY targetChanged FINAL)
     // The object as read, and as edited. Views: { schema, name, kind, query, columnNames,
     // comment, checkOption, securityBarrier, securityInvoker, algorithm, definer, sqlSecurity,
@@ -67,7 +68,10 @@ class ObjectEditor
     // subtypeOpClass, canonical, subtypeDiff }. Extensions: { name and cascade (set only while
     // creating), schema, version, comment, and read-only relocatable, updates (the versions an
     // update reaches), members: [{ kind, name, icon, path }] (`path` empty where the tree has no
-    // node for it) }.
+    // node for it) }. Roles: { name, canLogin, password ("•••" once one is typed, "" else: the
+    // text typed is never given back), validUntil, connectionLimit, superuser, createDb,
+    // createRole, inherit, replication, bypassRls, comment, memberOf and members: [{ role,
+    // admin }] }.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -94,6 +98,11 @@ class ObjectEditor
     // schemas one can go in.
     Q_PROPERTY(QVariantList extensions READ extensions NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList schemas READ schemas NOTIFY definitionChanged FINAL)
+    // Roles: every role of the server, to make memberships with.
+    Q_PROPERTY(QStringList roles READ roles NOTIFY definitionChanged FINAL)
+    // The statements hold a password, masked in `statements` and `ddl`: only Apply sends it
+    // (not Open in Query Tab).
+    Q_PROPERTY(bool secret READ hasSecret NOTIFY editsChanged FINAL)
     // Run…: the call of the routine as it is on the server (SELECT f(:a) / CALL p(:a)); "" for
     // other kinds and a new one.
     Q_PROPERTY(QString callText READ callText NOTIFY definitionChanged FINAL)
@@ -139,7 +148,7 @@ public:
     {
         return m_before.has_value() || m_routineBefore.has_value() || m_triggerBefore.has_value()
             || m_eventBefore.has_value() || m_sequenceBefore.has_value() || m_typeBefore.has_value()
-            || m_extensionBefore.has_value();
+            || m_extensionBefore.has_value() || m_roleBefore.has_value();
     }
     QVariantMap features() const;
     QVariantMap original() const;
@@ -156,6 +165,8 @@ public:
     QStringList triggerFunctions() const { return m_triggerFunctions; }
     QVariantList extensions() const;
     QStringList schemas() const { return m_schemas; }
+    QStringList roles() const { return m_roles; }
+    bool hasSecret() const;
     QString callText() const;
     QVariantList dependencies() const;
     QString dependenciesError() const { return m_dependenciesError; }
@@ -184,13 +195,15 @@ public:
     TypeChange typeChange() const;
     // The staged extension edit as the dialect takes it.
     ExtensionChange extensionChange() const;
+    // The staged role edit as the dialect takes it.
+    RoleChange roleChange() const;
 
     // Reads the object again; staged edits and hand edits are dropped.
     Q_INVOKABLE void reload();
     // Sets a field of `values` (see `original`); false when it isn't one this engine edits, the
     // object is locked, or the DDL is edited by hand. Lists (arguments, returnsTable, config,
-    // events, updateColumns, functionArguments, a type's values, checks and attributes) are set
-    // whole.
+    // events, updateColumns, functionArguments, a type's values, checks and attributes, a
+    // role's memberOf and members) are set whole.
     Q_INVOKABLE bool set(const QString &field, const QVariant &value);
     // A materialized view's indexes (decision 256): a new one (its row), a field of one (name,
     // columns, unique, method, predicate), removing (a new one goes, an existing one is marked
@@ -247,6 +260,8 @@ private:
         QStringList triggerFunctions;
         QList<AvailableExtension> extensions;
         QStringList schemas;
+        Result<RoleDef> role;
+        QStringList roles;
     };
     bool isRoutine() const;
     // What a new object starts as (nothing is read for it but the edit choices).
@@ -292,6 +307,9 @@ private:
     QString m_extensionOf; // the extension the object belongs to: read-only
     QList<AvailableExtension> m_extensions;
     QStringList m_schemas;
+    std::optional<RoleDef> m_roleBefore;
+    RoleDef m_roleAfter;
+    QStringList m_roles;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

@@ -46,6 +46,15 @@ public:
     // Extensions (decision 263): CREATE EXTENSION [SCHEMA] [VERSION] [CASCADE]; ALTER EXTENSION
     // … UPDATE TO, then SET SCHEMA; COMMENT ON EXTENSION; in one transaction.
     Result<DdlPlan> extensionChanges(const ExtensionChange &change) const override;
+    // Roles (decision 265): ALTER ROLE … RENAME TO, one ALTER ROLE with the attributes that
+    // changed (CREATE ROLE with those that aren't the default), COMMENT ON ROLE, then the
+    // memberships revoked and granted, in one transaction. A new password goes as its
+    // SCRAM-SHA-256 verifier (the server stores it as is), shown as PASSWORD '•••'.
+    Result<DdlPlan> roleChanges(const RoleChange &change) const override;
+    // REASSIGN OWNED BY … TO …, DROP OWNED BY …, DROP ROLE, in one transaction; each step
+    // destructive.
+    Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
+                             bool dropOwned) const override;
     // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
@@ -67,5 +76,13 @@ protected:
     bool allowedInTransaction(const QList<QStringView> &leadingWords) const override;
     QString quoteBytes(const QByteArray &bytes) const override;
 };
+
+// The SCRAM-SHA-256 verifier PostgreSQL stores for `password` (decision 265), as psql's
+// \password and libpq's PQencryptPasswordConn() compute it:
+// SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey> (base64). The password is prepared
+// the way the server prepares what a client sends (SASLprep: ASCII as is; otherwise non-ASCII
+// spaces mapped to spaces, ignorable characters dropped, NFKC, and the text as typed when that
+// leaves a prohibited character). A random 16-byte salt when `salt` is empty.
+QString scramSha256Verifier(const QString &password, QByteArray salt = {}, int iterations = 4096);
 
 } // namespace owl::postgres

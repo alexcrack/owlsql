@@ -668,7 +668,7 @@ void ObjectTreeModel::cacheInvalidated(CatalogCache *cache, const ObjectPath &pa
     } else if (Node *s = sessionNode(sessionId)) {
         // A per-database catalog: its database's subtree.
         for (const auto &c : s->children) {
-            if (c->type == Node::Type::Object && session
+            if (c->type == Node::Type::Object && c->object.ref.kind == kind::Database && session
                 && session->catalogFor(c->object.ref.name) == cache)
                 affected << c.get();
         }

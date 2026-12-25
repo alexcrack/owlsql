@@ -171,6 +171,28 @@ Result<QList<ObjectNode>> PgCatalog::children(const ObjectPath &path)
                 n.badges.insert(QStringLiteral("current"), true);
             out.append(n);
         }
+        out.append(groupNode(group::Roles)); // the server's, after its databases
+        return out;
+    }
+
+    if (path.depth() == 1 && path.last().kind == kind::Group && path.last().name == group::Roles) {
+        // The predefined roles (pg_monitor…) aren't listed: they can't be changed.
+        auto rows = query(m_conn,
+                          QStringLiteral("SELECT rolname, oid, rolcanlogin, "
+                                         "pg_catalog.shobj_description(oid, 'pg_authid') "
+                                         "FROM pg_catalog.pg_roles WHERE rolname !~ '^pg_' "
+                                         "ORDER BY rolname COLLATE \"C\""));
+        if (!rows)
+            return fail(rows.error());
+        for (const Row &r : *rows) {
+            const bool login = boolean(r.at(2));
+            ObjectNode n = node(kind::Role, text(r.at(0)), text(r.at(1)), false,
+                                login ? QStringView() : u"group");
+            if (login)
+                n.badges.insert(QStringLiteral("login"), true);
+            addComment(n, r.at(3));
+            out.append(n);
+        }
         return out;
     }
 
@@ -465,6 +487,18 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)
         return fail(ok.error());
+    if (path.find(kind::Group) == group::Roles) {
+        // A role's memberships pick from every role, the predefined ones too.
+        auto roles = query(m_conn,
+                           QStringLiteral("SELECT rolname FROM pg_catalog.pg_roles "
+                                          "ORDER BY rolname ~ '^pg_', rolname COLLATE \"C\""));
+        if (!roles)
+            return fail(roles.error());
+        EditChoices out;
+        for (const Row &r : *roles)
+            out.roles << text(r.at(0));
+        return out;
+    }
     auto types = query(
         m_conn,
         QStringLiteral("SELECT pg_catalog.format_type(t.oid, NULL) FROM pg_catalog.pg_type t "
@@ -1811,6 +1845,20 @@ Result<QString> PgCatalog::ddl(const ObjectPath &path)
                            "WHERE e.oid = $1::oid"),
             e->oid);
     }
+    if (last.kind == kind::Role) {
+        // What creates it as it is (without its password, which can't be read), as the editor
+        // would.
+        Result<RoleDef> role = this->role(path);
+        if (!role)
+            return fail(role.error());
+        Result<DdlPlan> plan = dialect().roleChanges({.before = {}, .after = *role});
+        if (!plan)
+            return fail(plan.error());
+        QString out;
+        for (const DdlStep &step : plan->steps)
+            out += step.shown() + QStringLiteral(";\n");
+        return out;
+    }
     if (last.kind == kind::Database) {
         return single(QStringLiteral("SELECT format('CREATE DATABASE %I WITH OWNER = %I "
                                      "ENCODING = %L TEMPLATE = template0;', datname, "
@@ -1993,6 +2041,60 @@ Result<QString> PgCatalog::extensionOf(const ObjectPath &path)
     if (!rows)
         return fail(rows.error());
     return rows->isEmpty() ? QString() : text(rows->first().at(0));
+}
+
+Result<RoleDef> PgCatalog::role(const ObjectPath &path)
+{
+    if (path.isRoot() || path.last().kind != kind::Role)
+        return fail(badPath(path));
+    // pg_roles: readable by every role (pg_authid isn't); the password never shows.
+    const QString select = QStringLiteral(
+        "SELECT rolname, rolcanlogin, CASE WHEN rolvaliduntil = 'infinity' THEN NULL "
+        "ELSE rolvaliduntil::text END, rolconnlimit, rolsuper, rolcreatedb, rolcreaterole, "
+        "rolinherit, rolreplication, rolbypassrls, "
+        "pg_catalog.shobj_description(oid, 'pg_authid'), oid "
+        "FROM pg_catalog.pg_roles ");
+    // By its OID (a renamed role keeps it); a new one's path (or one typed) by its name.
+    auto head = isOid(path.last().oid)
+        ? query(m_conn, select + QStringLiteral("WHERE oid = $1::oid"),
+                {Value::text(path.last().oid)})
+        : query(m_conn, select + QStringLiteral("WHERE rolname = $1"),
+                {Value::text(path.last().name)});
+    if (!head)
+        return fail(head.error());
+    if (head->isEmpty())
+        return fail(badPath(path));
+    const Row &h = head->first();
+    RoleDef out;
+    out.name = text(h.at(0));
+    out.canLogin = boolean(h.at(1));
+    out.validUntil = text(h.at(2));
+    out.connectionLimit = static_cast<int>(h.at(3).toInt());
+    out.superuser = boolean(h.at(4));
+    out.createDb = boolean(h.at(5));
+    out.createRole = boolean(h.at(6));
+    out.inherit = boolean(h.at(7));
+    out.replication = boolean(h.at(8));
+    out.bypassRls = boolean(h.at(9));
+    out.comment = text(h.at(10));
+    out.oid = text(h.at(11));
+    // Its memberships both ways (PostgreSQL 16 keeps one per grantor: admin if any has it).
+    auto memberships
+        = query(m_conn,
+                QStringLiteral("SELECT m.member = $1::oid, r.rolname, bool_or(m.admin_option) "
+                               "FROM pg_catalog.pg_auth_members m "
+                               "JOIN pg_catalog.pg_roles r ON r.oid = CASE WHEN m.member = $1::oid "
+                               "THEN m.roleid ELSE m.member END "
+                               "WHERE m.member = $1::oid OR m.roleid = $1::oid "
+                               "GROUP BY 1, 2 ORDER BY 1 DESC, r.rolname COLLATE \"C\""),
+                {Value::text(out.oid)});
+    if (!memberships)
+        return fail(memberships.error());
+    for (const Row &r : *memberships) {
+        (boolean(r.at(0)) ? out.memberOf : out.members)
+            << RoleMembership{.role = text(r.at(1)), .admin = boolean(r.at(2))};
+    }
+    return out;
 }
 
 } // namespace owl::postgres

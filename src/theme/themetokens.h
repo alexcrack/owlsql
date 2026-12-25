@@ -30,8 +30,8 @@ class ThemeManager;
     X(gridInteger) X(gridReal) X(gridText) X(gridBinary) X(gridDate) X(gridSpatial) X(gridBoolean)  \
     X(gridJson) X(gridUuid) X(gridNetwork)                                                         \
     X(objectDatabase) X(objectSchema) X(objectTable) X(objectView) X(objectRoutine)                \
-    X(objectSequence) X(objectType) X(objectExtension) X(objectEvent) X(objectColumn) X(objectKey) \
-    X(objectIndex) X(objectTrigger) X(objectConstraint) X(objectQuery)                             \
+    X(objectSequence) X(objectType) X(objectExtension) X(objectEvent) X(objectRole)                \
+    X(objectColumn) X(objectKey) X(objectIndex) X(objectTrigger) X(objectConstraint) X(objectQuery) \
     X(shadow)
 
 #define OWL_THEME_FONT_TOKENS(X) X(ui) X(uiSmall) X(uiTiny) X(title) X(heading) X(code) X(grid)
@@ -124,6 +124,7 @@ class ThemeColors : public QObject
     Q_PROPERTY(QColor objectType READ objectType NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectExtension READ objectExtension NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectEvent READ objectEvent NOTIFY changed FINAL)
+    Q_PROPERTY(QColor objectRole READ objectRole NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectColumn READ objectColumn NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectKey READ objectKey NOTIFY changed FINAL)
     Q_PROPERTY(QColor objectIndex READ objectIndex NOTIFY changed FINAL)

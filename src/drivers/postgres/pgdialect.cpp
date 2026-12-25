@@ -3,6 +3,9 @@
 
 #include "owl/core/completion.h"
 
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -465,7 +468,8 @@ ObjectEditFeatures PgDialect::objectEditFeatures() const
             .sequenceTypes = true,
             .sequenceOwner = true,
             .types = true,
-            .extensions = true};
+            .extensions = true,
+            .roles = true};
 }
 
 namespace {
@@ -1258,6 +1262,222 @@ Result<DdlPlan> PgDialect::extensionChanges(const ExtensionChange &change) const
     if (commented)
         plan.steps << step(
             u"COMMENT ON EXTENSION %1 IS %2"_s.arg(name, commentText(*this, after.comment)));
+    return plan;
+}
+
+namespace {
+
+// SASLprep (RFC 4013) as PostgreSQL's pg_saslprep() applies it to a SCRAM password; "" when
+// the password is better taken as typed.
+QString saslPrep(const QString &password)
+{
+    if (std::ranges::all_of(password, [](QChar c) { return c.unicode() < 0x80; }))
+        return password;
+    // Non-ASCII spaces (RFC 3454 C.1.2) become spaces; "commonly mapped to nothing" (B.1) go.
+    const auto isSpace = [](char32_t c) {
+        return c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200B) || c == 0x202F
+            || c == 0x205F || c == 0x3000;
+    };
+    const auto isIgnorable = [](char32_t c) {
+        return c == 0xAD || c == 0x34F || c == 0x1806 || (c >= 0x180B && c <= 0x180D)
+            || (c >= 0x200B && c <= 0x200D) || c == 0x2060 || (c >= 0xFE00 && c <= 0xFE0F)
+            || c == 0xFEFF;
+    };
+    QString mapped;
+    for (const uint u : password.toUcs4()) {
+        const auto c = static_cast<char32_t>(u);
+        if (isSpace(c))
+            mapped += u' ';
+        else if (!isIgnorable(c))
+            mapped += QString::fromUcs4(&c, 1);
+    }
+    QString normalized = mapped.normalized(QString::NormalizationForm_KC);
+    // Prohibited output (C.2 to C.9, unassigned code points), or mixed directions: the server
+    // then takes the password as typed.
+    bool rtl = false;
+    bool ltr = false;
+    const QList<uint> chars = normalized.toUcs4();
+    for (const uint u : chars) {
+        const auto c = static_cast<char32_t>(u);
+        const QChar::Category category = QChar::category(c);
+        if (category == QChar::Other_Control || category == QChar::Other_PrivateUse
+            || category == QChar::Other_Surrogate || category == QChar::Other_NotAssigned
+            || QChar::isNonCharacter(c) || (c >= 0xFFF9 && c <= 0xFFFD)
+            || (c >= 0x2FF0 && c <= 0x2FFB) || (c >= 0x200E && c <= 0x200F)
+            || (c >= 0x202A && c <= 0x202E) || (c >= 0x206A && c <= 0x206F) || c == 0x340
+            || c == 0x341 || c == 0xE0001 || (c >= 0xE0020 && c <= 0xE007F))
+            return {};
+        const QChar::Direction direction = QChar::direction(c);
+        rtl = rtl || direction == QChar::DirR || direction == QChar::DirAL;
+        ltr = ltr || direction == QChar::DirL;
+    }
+    if (rtl) {
+        const auto isRtl = [](char32_t c) {
+            const QChar::Direction d = QChar::direction(c);
+            return d == QChar::DirR || d == QChar::DirAL;
+        };
+        if (ltr || !isRtl(chars.first()) || !isRtl(chars.last()))
+            return {};
+    }
+    return normalized;
+}
+
+} // namespace
+
+QString scramSha256Verifier(const QString &password, QByteArray salt, int iterations)
+{
+    if (salt.isEmpty()) {
+        salt.resize(16);
+        QRandomGenerator::system()->generate(salt.begin(), salt.end());
+    }
+    const QString prepared = saslPrep(password);
+    const QByteArray key = (prepared.isEmpty() ? password : prepared).toUtf8();
+    // PBKDF2-HMAC-SHA-256 with one block: U1 = HMAC(key, salt + INT(1)), Ui = HMAC(key, Ui-1),
+    // the salted password their XOR.
+    QMessageAuthenticationCode mac(QCryptographicHash::Sha256, key);
+    mac.addData(salt);
+    mac.addData(QByteArrayView("\0\0\0\1", 4));
+    QByteArray u = mac.result();
+    QByteArray salted = u;
+    for (int i = 1; i < iterations; ++i) {
+        mac.reset();
+        mac.addData(u);
+        u = mac.result();
+        for (qsizetype b = 0; b < salted.size(); ++b)
+            salted[b] = static_cast<char>(salted.at(b) ^ u.at(b));
+    }
+    const auto hmac = [&salted](QByteArrayView text) {
+        return QMessageAuthenticationCode::hash(text, salted, QCryptographicHash::Sha256);
+    };
+    const QByteArray storedKey
+        = QCryptographicHash::hash(hmac("Client Key"), QCryptographicHash::Sha256);
+    const QByteArray serverKey = hmac("Server Key");
+    return u"SCRAM-SHA-256$%1:%2$%3:%4"_s.arg(
+        QString::number(iterations), QString::fromLatin1(salt.toBase64()),
+        QString::fromLatin1(storedKey.toBase64()), QString::fromLatin1(serverKey.toBase64()));
+}
+
+Result<DdlPlan> PgDialect::roleChanges(const RoleChange &change) const
+{
+    if (Result<void> ok = checkRoleChange(change); !ok)
+        return fail(ok.error());
+    const RoleDef &after = change.after;
+    // What a new role has without saying (CREATE ROLE's defaults).
+    const RoleDef before = change.creates() ? RoleDef{} : change.before;
+    const QString name = quoteIdentifier(after.name);
+    DdlPlan plan;
+    plan.transactional = true;
+    if (!change.creates() && after.name != before.name)
+        plan.steps << step(u"ALTER ROLE %1 RENAME TO %2"_s.arg(quoteIdentifier(before.name), name));
+
+    // The attributes that differ from `before`, each a keyword or its NO form.
+    QStringList options;
+    const auto flag = [&options](bool now, bool was, const QString &keyword) {
+        if (now != was)
+            options << (now ? keyword : u"NO"_s + keyword);
+    };
+    flag(after.canLogin, before.canLogin, u"LOGIN"_s);
+    flag(after.superuser, before.superuser, u"SUPERUSER"_s);
+    flag(after.createDb, before.createDb, u"CREATEDB"_s);
+    flag(after.createRole, before.createRole, u"CREATEROLE"_s);
+    flag(after.inherit, before.inherit, u"INHERIT"_s);
+    flag(after.replication, before.replication, u"REPLICATION"_s);
+    flag(after.bypassRls, before.bypassRls, u"BYPASSRLS"_s);
+    if (after.connectionLimit != before.connectionLimit)
+        options << u"CONNECTION LIMIT %1"_s.arg(after.connectionLimit);
+    const QString validUntil = after.validUntil.trimmed();
+    if (validUntil != before.validUntil.trimmed())
+        options << u"VALID UNTIL "_s
+                + quoteLiteral(Value::text(validUntil.isEmpty() ? u"infinity"_s : validUntil));
+    QStringList shown = options;
+    if (!after.password.isEmpty()) {
+        options << u"PASSWORD "_s + quoteLiteral(Value::text(scramSha256Verifier(after.password)));
+        shown << u"PASSWORD '%1'"_s.arg(maskedPassword);
+    }
+    const QString head = change.creates() ? u"CREATE ROLE "_s + name : u"ALTER ROLE "_s + name;
+    if (change.creates() || !options.isEmpty()) {
+        DdlStep role = step(options.isEmpty() ? head : head + u" WITH "_s + options.join(u' '));
+        if (!after.password.isEmpty())
+            role.display = head + u" WITH "_s + shown.join(u' ');
+        plan.steps << role;
+    }
+    if (after.comment != before.comment)
+        plan.steps << step(
+            u"COMMENT ON ROLE %1 IS %2"_s.arg(name, commentText(*this, after.comment)));
+
+    // Memberships: what goes first, then what comes. Of `granted` (a role) to `member`.
+    QList<DdlStep> revokes;
+    QList<DdlStep> grants;
+    const auto membership
+        = [&](const QString &granted, const QString &member,
+              const std::optional<RoleMembership> &was, const std::optional<RoleMembership> &now) {
+              const QString what = quoteIdentifier(granted);
+              const QString who = quoteIdentifier(member);
+              if (was && !now)
+                  revokes << step(u"REVOKE %1 FROM %2"_s.arg(what, who));
+              else if (was && now && was->admin && !now->admin)
+                  revokes << step(u"REVOKE ADMIN OPTION FOR %1 FROM %2"_s.arg(what, who));
+              else if (now && (!was || (now->admin && !was->admin)))
+                  grants << step(u"GRANT %1 TO %2%3"_s.arg(
+                      what, who, now->admin ? u" WITH ADMIN OPTION"_s : QString()));
+          };
+    const auto find = [](const QList<RoleMembership> &list,
+                         const QString &role) -> std::optional<RoleMembership> {
+        const auto it = std::ranges::find(list, role, &RoleMembership::role);
+        return it == list.end() ? std::nullopt : std::optional<RoleMembership>(*it);
+    };
+    const auto compare
+        = [&](const QList<RoleMembership> &was, const QList<RoleMembership> &now, bool memberOf) {
+              QStringList roles;
+              for (const RoleMembership &m : was)
+                  roles << m.role;
+              for (const RoleMembership &m : now) {
+                  if (!roles.contains(m.role))
+                      roles << m.role;
+              }
+              for (const QString &role : std::as_const(roles)) {
+                  if (memberOf)
+                      membership(role, after.name, find(was, role), find(now, role));
+                  else
+                      membership(after.name, role, find(was, role), find(now, role));
+              }
+          };
+    compare(before.memberOf, after.memberOf, true);
+    compare(before.members, after.members, false);
+    plan.steps << revokes << grants;
+    return plan;
+}
+
+Result<DdlPlan> PgDialect::dropRole(const QString &name, const QString &reassignTo,
+                                    bool dropOwned) const
+{
+    if (name.trimmed().isEmpty())
+        return fail(DbError::Category::Other, u"Nothing to drop."_s);
+    if (reassignTo == name)
+        return fail(DbError::Category::Other,
+                    u"Give the objects of %1 to another role."_s.arg(name));
+    const QString role = quoteIdentifier(name);
+    DdlPlan plan;
+    plan.transactional = true;
+    if (!reassignTo.isEmpty())
+        plan.steps << DdlStep{
+            .sql = u"REASSIGN OWNED BY %1 TO %2"_s.arg(role, quoteIdentifier(reassignTo)),
+            .destructive = true,
+            .note = u"Gives what %1 owns in this database to %2"_s.arg(name, reassignTo),
+            .failIfRows = false,
+            .display = {}};
+    if (dropOwned)
+        plan.steps << DdlStep{
+            .sql = u"DROP OWNED BY %1"_s.arg(role),
+            .destructive = true,
+            .note = u"Drops what %1 owns in this database and revokes its privileges"_s.arg(name),
+            .failIfRows = false,
+            .display = {}};
+    plan.steps << DdlStep{.sql = u"DROP ROLE %1"_s.arg(role),
+                          .destructive = true,
+                          .note = u"Drops role %1"_s.arg(name),
+                          .failIfRows = false,
+                          .display = {}};
     return plan;
 }
 

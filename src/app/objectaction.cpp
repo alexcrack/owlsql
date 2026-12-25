@@ -56,7 +56,24 @@ bool ObjectAction::isRoutine() const
 bool ObjectAction::canCascade() const
 {
     const IDialect *dia = dialect();
-    return m_action == u"drop" && dia && dia->objectEditFeatures().dropCascade;
+    return m_action == u"drop" && kind() != kind::Role && dia
+        && dia->objectEditFeatures().dropCascade;
+}
+
+void ObjectAction::setReassignTo(const QString &role)
+{
+    if (role == m_reassignTo)
+        return;
+    m_reassignTo = role;
+    replan();
+}
+
+void ObjectAction::setDropOwned(bool dropOwned)
+{
+    if (dropOwned == m_dropOwned)
+        return;
+    m_dropOwned = dropOwned;
+    replan();
 }
 
 void ObjectAction::setCascade(bool cascade)
@@ -133,6 +150,16 @@ QString ObjectAction::lockReason() const
             return tr("Sequences can't be changed on this engine.");
         return {};
     }
+    if (kind() == kind::Role) {
+        const IDialect *dia = dialect();
+        if (!dia || !dia->objectEditFeatures().roles)
+            return tr("Roles can't be changed on this engine.");
+        if (m_action != u"drop" && m_action != u"rename")
+            return tr("Roles are only renamed and dropped.");
+        if (m_loading)
+            return tr("Reading the role…");
+        return m_loadError;
+    }
     if (kind() == kind::Extension) {
         const IDialect *dia = dialect();
         if (!dia || !dia->objectEditFeatures().extensions)
@@ -198,6 +225,10 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_event.reset();
     m_sequence.reset();
     m_type.reset();
+    m_role.reset();
+    m_roles.clear();
+    m_reassignTo.clear();
+    m_dropOwned = false;
     m_value.clear();
     m_loadError.clear();
     m_error.clear();
@@ -205,8 +236,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_loading = false;
     ++m_token;
     emit targetChanged();
-    const bool read
-        = action == u"rename" || action == u"refresh" || (isRoutine() && action == u"drop");
+    const bool read = action == u"rename" || action == u"refresh"
+        || ((isRoutine() || kind() == kind::Role) && action == u"drop");
     if (read && lockReason().isEmpty()) {
         Session *s = session();
         ConnectionWorker *worker = s->workerFor(m_path.find(kind::Database));
@@ -225,7 +256,9 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                             .trigger = fail(offline),
                             .event = fail(offline),
                             .sequence = fail(offline),
-                            .type = fail(offline)};
+                            .type = fail(offline),
+                            .role = fail(offline),
+                            .roles = {}};
                 const QString k = target.last().kind;
                 if (c && (k == kind::Function || k == kind::Procedure))
                     answer.routine = c->catalog().routine(target);
@@ -237,7 +270,11 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                     answer.sequence = c->catalog().sequence(target);
                 else if (c && k == kind::Type)
                     answer.type = c->catalog().type(target);
-                else if (c)
+                else if (c && k == kind::Role) {
+                    answer.role = c->catalog().role(target);
+                    if (Result<EditChoices> choices = c->catalog().editChoices(target); choices)
+                        answer.roles = choices->roles;
+                } else if (c)
                     answer.view = c->catalog().view(target);
                 QMetaObject::invokeMethod(
                     worker,
@@ -283,6 +320,16 @@ void ObjectAction::loaded(quint64 token, const Read &read)
             m_type = *read.type;
         else
             m_loadError = read.type.error().toString();
+    } else if (kind() == kind::Role) {
+        if (read.role)
+            m_role = *read.role;
+        else
+            m_loadError = read.role.error().toString();
+        // What its objects can go to: another role, not a predefined one.
+        for (const QString &role : read.roles) {
+            if (role != name() && !role.startsWith(u"pg_"_s))
+                m_roles << role;
+        }
     } else if (read.view) {
         m_view = *read.view;
     } else {
@@ -306,6 +353,17 @@ void ObjectAction::replan()
             change.after = *m_routine;
             change.after.name = m_newName;
             m_plan = dia->routineChanges(change);
+        }
+    } else if (dia && lockReason().isEmpty() && kind() == kind::Role) {
+        if (m_action == u"drop" && m_role) {
+            m_plan = dia->dropRole(m_role->name, m_reassignTo, m_dropOwned);
+        } else if (m_action == u"rename" && m_role && !m_newName.isEmpty()
+                   && m_newName != m_role->name) {
+            RoleChange change;
+            change.before = *m_role;
+            change.after = *m_role;
+            change.after.name = m_newName;
+            m_plan = dia->roleChanges(change);
         }
     } else if (dia && lockReason().isEmpty()) {
         if (m_action == u"drop") {
@@ -359,7 +417,7 @@ QStringList ObjectAction::statements() const
     QStringList out;
     if (m_plan && m_plan->has_value()) {
         for (const DdlStep &step : (*m_plan)->steps)
-            out << step.sql;
+            out << step.shown();
     }
     return out;
 }
@@ -399,7 +457,7 @@ void ObjectAction::run()
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
         const bool keeps = (isRoutine() && f.routineRename)
             || (kind() == kind::Trigger && f.triggerRename) || kind() == kind::Sequence
-            || kind() == kind::Type;
+            || kind() == kind::Type || kind() == kind::Role;
         if (!keeps)
             newPath.parts.last().oid.clear();
     }

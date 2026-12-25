@@ -1405,6 +1405,133 @@ private slots:
         QCOMPARE(sql(m_dialect.dropObject(path, true)),
                  QStringList{u"DROP EXTENSION \"hstore\" CASCADE"_s});
     }
+
+    // The verifier PostgreSQL stores, as Python's hashlib.pbkdf2_hmac() and hmac compute it
+    // (RFC 7677) for a fixed salt; a non-ASCII password SASLprep'd first.
+    void scramVerifier()
+    {
+        const QByteArray salt = QByteArray::fromHex("000102030405060708090a0b0c0d0e0f");
+        QCOMPARE(owl::postgres::scramSha256Verifier(u"pencil"_s, salt),
+                 u"SCRAM-SHA-256$4096:AAECAwQFBgcICQoLDA0ODw==$"
+                 "zHCdol2044/ZyWzPLi7oxApCkamKw9Z+E4U/QApd/5Y=:"
+                 "dd5peBOitVnLNFu7VmwP+HiDaaw4OUCv396eVCWhYiE="_s);
+        QCOMPARE(owl::postgres::scramSha256Verifier(u"pencil"_s, salt, 10),
+                 u"SCRAM-SHA-256$10:AAECAwQFBgcICQoLDA0ODw==$"
+                 "oe7BQAbAK7cGz6H2Zrrfe6IZO8Uyxul7MemopQsovko=:"
+                 "5XhTygLtlc++bluuOsKoAHvMsNej4caUE84BYGNdkY8="_s);
+        // A no-break space is a space, a soft hyphen goes, NFKC makes Ⅸ "IX": "pä ss IX".
+        QCOMPARE(owl::postgres::scramSha256Verifier(u"pä\u00A0ss\u00AD \u2168"_s, salt),
+                 u"SCRAM-SHA-256$4096:AAECAwQFBgcICQoLDA0ODw==$"
+                 "hLmuXEJTbJaodTGNijzRomYyVBHOpuAxVcENPBpJByU=:"
+                 "yyCey1kFxTFgFoJ88ElfBPuVH6GSk6hQy6lAw9n+CmM="_s);
+        // A random salt each time.
+        const QString a = owl::postgres::scramSha256Verifier(u"pencil"_s);
+        QVERIFY(a.startsWith(u"SCRAM-SHA-256$4096:"_s));
+        QVERIFY(a != owl::postgres::scramSha256Verifier(u"pencil"_s));
+    }
+
+    void roleChanges()
+    {
+        QVERIFY(m_dialect.objectEditFeatures().roles);
+        // A new role: only what isn't CREATE ROLE's default; the password hashed, shown masked.
+        owl::RoleDef r;
+        r.name = u"App"_s;
+        owl::RoleChange change{.before = {}, .after = r};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges(change);
+        QVERIFY(plan && plan->transactional);
+        QCOMPARE(sql(plan), QStringList{u"CREATE ROLE \"App\""_s});
+        change.after.canLogin = true;
+        change.after.createDb = true;
+        change.after.inherit = false;
+        change.after.connectionLimit = 5;
+        change.after.validUntil = u"2030-01-01"_s;
+        change.after.password = u"s3cret"_s;
+        change.after.comment = u"The app's"_s;
+        change.after.memberOf = {{.role = u"readers"_s, .admin = false}};
+        change.after.members = {{.role = u"alice"_s, .admin = true}};
+        plan = m_dialect.roleChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 4);
+        const owl::DdlStep &create = plan->steps.first();
+        QCOMPARE(
+            create.display,
+            u"CREATE ROLE \"App\" WITH LOGIN CREATEDB NOINHERIT CONNECTION LIMIT 5 VALID UNTIL "
+            "'2030-01-01' PASSWORD '•••'"_s);
+        QCOMPARE(create.shown(), create.display);
+        QVERIFY(create.sql.startsWith(u"CREATE ROLE \"App\" WITH LOGIN CREATEDB NOINHERIT "
+                                      "CONNECTION LIMIT 5 VALID UNTIL '2030-01-01' PASSWORD "
+                                      "'SCRAM-SHA-256$4096:"_s));
+        QVERIFY(!create.sql.contains(u"s3cret"_s));
+        QCOMPARE(sql(plan).mid(1),
+                 (QStringList{u"COMMENT ON ROLE \"App\" IS 'The app''s'"_s,
+                              u"GRANT \"readers\" TO \"App\""_s,
+                              u"GRANT \"App\" TO \"alice\" WITH ADMIN OPTION"_s}));
+        QVERIFY(plan->steps.at(1).display.isEmpty());
+
+        // As read: nothing changed; then each attribute and membership change.
+        r.canLogin = true;
+        r.validUntil = u"2030-01-01 00:00:00+00"_s;
+        r.memberOf
+            = {{.role = u"readers"_s, .admin = false}, {.role = u"writers"_s, .admin = true}};
+        r.members = {{.role = u"alice"_s, .admin = true}};
+        r.oid = u"16500"_s;
+        change = {.before = r, .after = r};
+        QVERIFY(sql(m_dialect.roleChanges(change)).isEmpty());
+        change.after.name = u"app"_s;
+        change.after.canLogin = false;
+        change.after.superuser = true;
+        change.after.connectionLimit = 10;
+        change.after.validUntil.clear();
+        change.after.memberOf
+            = {{.role = u"readers"_s, .admin = true}, {.role = u"auditors"_s, .admin = false}};
+        change.after.members
+            = {{.role = u"alice"_s, .admin = false}, {.role = u"bob"_s, .admin = false}};
+        QCOMPARE(
+            sql(m_dialect.roleChanges(change)),
+            (QStringList{u"ALTER ROLE \"App\" RENAME TO \"app\""_s,
+                         u"ALTER ROLE \"app\" WITH NOLOGIN SUPERUSER CONNECTION LIMIT 10 VALID "
+                         "UNTIL 'infinity'"_s,
+                         u"REVOKE \"writers\" FROM \"app\""_s,
+                         u"REVOKE ADMIN OPTION FOR \"app\" FROM \"alice\""_s,
+                         u"GRANT \"readers\" TO \"app\" WITH ADMIN OPTION"_s,
+                         u"GRANT \"auditors\" TO \"app\""_s, u"GRANT \"app\" TO \"bob\""_s}));
+        // Only a new password: masked in what shows.
+        change = {.before = r, .after = r};
+        change.after.password = u"other"_s;
+        plan = m_dialect.roleChanges(change);
+        QVERIFY(plan);
+        QCOMPARE(plan->steps.size(), 1);
+        QCOMPARE(plan->steps.first().shown(), u"ALTER ROLE \"App\" WITH PASSWORD '•••'"_s);
+
+        // Refused: no name, a limit under -1, a member of itself, a role twice, no role picked.
+        const auto refused = [&](const std::function<void(owl::RoleDef &)> &edit) {
+            owl::RoleChange c{.before = r, .after = r};
+            edit(c.after);
+            return !m_dialect.roleChanges(c);
+        };
+        QVERIFY(refused([](owl::RoleDef &x) { x.name = u" "_s; }));
+        QVERIFY(refused([](owl::RoleDef &x) { x.connectionLimit = -2; }));
+        QVERIFY(
+            refused([](owl::RoleDef &x) { x.memberOf << owl::RoleMembership{.role = u"App"_s}; }));
+        QVERIFY(
+            refused([](owl::RoleDef &x) { x.members << owl::RoleMembership{.role = u"alice"_s}; }));
+        QVERIFY(refused([](owl::RoleDef &x) { x.members << owl::RoleMembership{.role = {}}; }));
+    }
+
+    void dropRole()
+    {
+        owl::Result<owl::DdlPlan> plan = m_dialect.dropRole(u"App"_s, {}, false);
+        QVERIFY(plan && plan->transactional);
+        QCOMPARE(sql(plan), QStringList{u"DROP ROLE \"App\""_s});
+        QVERIFY(plan->steps.first().destructive);
+        plan = m_dialect.dropRole(u"App"_s, u"postgres"_s, true);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"REASSIGN OWNED BY \"App\" TO \"postgres\""_s,
+                              u"DROP OWNED BY \"App\""_s, u"DROP ROLE \"App\""_s}));
+        QVERIFY(std::ranges::all_of(plan->steps, &owl::DdlStep::destructive));
+        QVERIFY(!m_dialect.dropRole(u"App"_s, u"App"_s, false));
+        QVERIFY(!m_dialect.dropRole({}, {}, false));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestPgDialect)

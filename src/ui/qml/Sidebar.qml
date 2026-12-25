@@ -24,7 +24,7 @@ Rectangle {
 
     // Objects without rows: activating them opens their editor.
     readonly property var rowlessKinds: ["function", "procedure", "trigger", "event", "sequence",
-        "type", "extension"]
+        "type", "extension", "role"]
     // Objects with an editor (F4, Edit…): a table's structure, the object editor for the rest.
     readonly property var editableKinds: ["table", "view", "matview"].concat(rowlessKinds)
     // Drop… / Rename… of the object at `path`: `action` is "drop" or "rename".
@@ -396,8 +396,8 @@ Rectangle {
         // Kinds Rename… and Drop… are offered for (tables have their structure tab); extensions
         // are only dropped (PostgreSQL can't rename one).
         readonly property bool onRenamable: onObject && ["view", "matview", "function", "procedure",
-                                                         "trigger", "event", "sequence",
-                                                         "type"].includes(row?.kind ?? "")
+                                                         "trigger", "event", "sequence", "type",
+                                                         "role"].includes(row?.kind ?? "")
         readonly property bool onDroppable: onRenamable || (onObject && row?.kind === "extension")
         // Where New Function… / New Procedure… put it: the group itself, or the one holding a
         // function / procedure (only engines that list them have the groups).
@@ -418,6 +418,8 @@ Rectangle {
         readonly property var sequencesPath: routinesPath("sequences", "sequence")
         readonly property var typesPath: routinesPath("types", "type")
         readonly property var extensionsPath: routinesPath("extensions", "extension")
+        // The server's Roles group (PostgreSQL), at the top of the session.
+        readonly property var rolesPath: routinesPath("roles", "role")
         // Where New Trigger… puts it: a Triggers group (a table's, or on MySQL and SQLite the
         // database's), the one holding a trigger, or a table's.
         readonly property var triggersPath: {
@@ -478,7 +480,8 @@ Rectangle {
                        event: qsTr("Edit Event…"),
                        sequence: qsTr("Edit Sequence…"),
                        type: qsTr("Edit Type…"),
-                       extension: qsTr("Edit Extension…")
+                       extension: qsTr("Edit Extension…"),
+                       role: qsTr("Edit Role…")
                    })[contextMenu.row?.kind ?? ""] ?? qsTr("Edit View…")
             onTriggered: {
                 const node = ObjectTree.nodeInfo(contextMenu.index);
@@ -573,6 +576,15 @@ Rectangle {
             text: qsTr("New Extension…")
             onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.extensionsPath,
                                                  "extension")
+        }
+        MenuItem {
+            objectName: "newRoleMenuItem"
+            visible: contextMenu.rolesPath.length > 0
+            height: visible ? implicitHeight : 0
+            enabled: contextMenu.isOpen
+            text: qsTr("New Role…")
+            onTriggered: root.newObjectRequested(contextMenu.sessionId, contextMenu.rolesPath,
+                                                 "role")
         }
         MenuItem {
             objectName: "setSequenceValueMenuItem"

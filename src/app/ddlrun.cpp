@@ -25,10 +25,11 @@ QString run(IConnection *c, const DdlPlan &plan, const QString &begin, const Exe
 {
     QString error;
     // Runs `sql`; `firstValue` gets the first row's first value, `hasRows` whether there was one.
+    // `display`: what the Log shows of it ("" for `sql`).
     const auto exec = [&](const QString &sql, StatementOrigin origin, QString *firstValue = nullptr,
-                          bool *hasRows = nullptr) -> bool {
+                          bool *hasRows = nullptr, const QString &display = {}) -> bool {
         Result<std::unique_ptr<IResultCursor>> r
-            = c->execute({.sql = sql, .params = {}, .origin = origin}, options);
+            = c->execute({.sql = sql, .params = {}, .origin = origin, .display = display}, options);
         if (!r) {
             error = r.error().message;
             return false;
@@ -74,13 +75,14 @@ QString run(IConnection *c, const DdlPlan &plan, const QString &begin, const Exe
     if (ok && (!plan.transactional || exec(begin, StatementOrigin::Internal))) {
         for (const DdlStep &step : plan.steps) {
             bool rows = false;
-            ok = exec(step.sql, StatementOrigin::User, nullptr, step.failIfRows ? &rows : nullptr);
+            ok = exec(step.sql, StatementOrigin::User, nullptr, step.failIfRows ? &rows : nullptr,
+                      step.display);
             if (ok && rows) {
                 error = step.note;
                 ok = false;
             }
             if (!ok) {
-                failedSql = step.sql;
+                failedSql = step.shown();
                 break;
             }
         }

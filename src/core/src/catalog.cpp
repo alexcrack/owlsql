@@ -111,6 +111,8 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
             return QStringLiteral("box-multiple");
         if (detail == group::Columns)
             return QStringLiteral("columns");
+        if (detail == group::Roles)
+            return QStringLiteral("users");
         static const QHash<QString, QLatin1StringView> childKind{
             {group::Tables, kind::Table},
             {group::Views, kind::View},
@@ -146,6 +148,8 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
         return QStringLiteral("puzzle");
     if (kind == kind::Event)
         return QStringLiteral("calendar-event");
+    if (kind == kind::Role) // a role that can't log in is a group of users
+        return detail == u"group" ? QStringLiteral("users") : QStringLiteral("user");
     if (kind == kind::Column)
         return detail == u"primary" ? QStringLiteral("key") : QStringLiteral("table-column");
     if (kind == kind::Index)
@@ -288,6 +292,13 @@ Result<ExtensionDef> ICatalog::extension(const ObjectPath &path)
     (void)path;
     return fail(DbError::Category::Unsupported,
                 QStringLiteral("Extensions are not available for this engine."));
+}
+
+Result<RoleDef> ICatalog::role(const ObjectPath &path)
+{
+    (void)path;
+    return fail(DbError::Category::Unsupported,
+                QStringLiteral("Roles are not available for this engine."));
 }
 
 Result<QList<DependencyDef>> ICatalog::dependencies(const ObjectPath &path)

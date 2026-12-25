@@ -42,7 +42,7 @@ namespace owl {
 // 14: ICatalog::editChoices() (decision 217)
 // 15: ICatalog::search(), FoundObject (decision 221)
 // 16: ConnectionParams::tlsHostName (decision 229)
-inline constexpr int coreApiVersion = 27;
+inline constexpr int coreApiVersion = 28;
 
 struct SslOptions
 {
@@ -123,6 +123,10 @@ struct Statement
     QString sql;
     QList<Value> params; // bound positionally; empty = simple query
     StatementOrigin origin = StatementOrigin::User;
+    // What the Log and history get instead of `sql` when it holds a secret (a password,
+    // decision 265); "" logs `sql`. Initialized so designated initializers may leave it out
+    // (GCC's -Wmissing-field-initializers).
+    QString display{}; // NOLINT(readability-redundant-member-init)
 };
 
 struct ExecOptions

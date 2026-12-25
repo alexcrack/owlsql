@@ -37,6 +37,8 @@ Rectangle {
     // An extension lists its objects (Members) where a view lists its columns.
     readonly property bool isExtension: objectEditor.kind === "extension"
     readonly property var members: isExtension ? objectEditor.values.members ?? [] : []
+    // A role: the server's (no schema); its statements may hold a password, sent only by Apply.
+    readonly property bool isRole: objectEditor.kind === "role"
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
     readonly property int ddlSection: 5
     // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument
@@ -139,6 +141,10 @@ Rectangle {
                                   extension: {
                                       title: qsTr("Extension"),
                                       icon: "puzzle"
+                                  },
+                                  role: {
+                                      title: qsTr("Role"),
+                                      icon: "user"
                                   }
 })
 
@@ -150,7 +156,8 @@ Rectangle {
                                                event: eventFormComponent,
                                                sequence: sequenceFormComponent,
                                                type: typeFormComponent,
-                                               extension: extensionFormComponent
+                                               extension: extensionFormComponent,
+                                               role: roleFormComponent
                                            })
 
                                                function kindTitle(kind: string): string {
@@ -188,6 +195,7 @@ Rectangle {
                                                        (formLoader.item as TypeForm)?.focusName();
                                                        (formLoader.item as ExtensionForm)?.focusName(
                                                            );
+                                                       (formLoader.item as RoleForm)?.focusName();
                                                    }
                                                }
 
@@ -402,9 +410,10 @@ Rectangle {
                                                            objectName:
                                                            "objectEditorDependenciesSection"
                                                            width: visible ? implicitWidth : 0
-                                                           // An event has none.
+                                                           // An event has none; a role's privileges come with the Privileges tab.
                                                            visible: !objectEditor.creating
-                                                                    && objectEditor.kind !== "event"
+                                                                    && objectEditor.kind
+                                                                    !== "event" && !root.isRole
                                                            text: qsTr("Dependencies")
                                                        }
                                                        TabButton {
@@ -917,7 +926,9 @@ Rectangle {
                                                                    "objectEditorDdlOpenInQuery"
                                                                    small: true
                                                                    text: qsTr("Open in Query Tab")
+                                                                   // A password is only sent by Apply.
                                                                    enabled: objectEditor.ddl !== ""
+                                                                            && !objectEditor.secret
                                                                    onClicked: root.openInQuery(
                                                                                   objectEditor.ddl)
                                                                }
@@ -1073,7 +1084,11 @@ Rectangle {
                                                                        text: qsTr(
                                                                                  "Open in Query Tab")
                                                                        enabled: objectEditor.statements.length
-                                                                                > 0
+                                                                                > 0 && !objectEditor.secret
+                                                                       ToolTip.text:
+                                                                       objectEditor.secret ? qsTr(
+                                                                                                 "The password is only sent by Apply") :
+                                                                                             ""
                                                                        onClicked: root.openInQuery(
                                                                                       root.previewSql(
                                                                                           ))
@@ -1225,6 +1240,15 @@ Rectangle {
 
                                                    TypeForm {
                                                        objectName: "typeForm"
+                                                       editor: objectEditor
+                                                   }
+                                               }
+
+                                               Component {
+                                                   id: roleFormComponent
+
+                                                   RoleForm {
+                                                       objectName: "roleForm"
                                                        editor: objectEditor
                                                    }
                                                }

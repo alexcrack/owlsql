@@ -25,7 +25,9 @@ class SessionManager;
 // creates it under the new name); so does a refresh, to know whether CONCURRENTLY can be used,
 // and any action on a function or procedure (decision 257): its arguments name the overload.
 // "restart" sets a sequence's next value (`value`; empty: its start) with ALTER SEQUENCE …
-// RESTART (decision 261).
+// RESTART (decision 261). A role (decision 265) is read first too: its drop can give what it
+// owns to another role (`reassignTo`, from `roles`) and drop the rest (`dropOwned`) before DROP
+// ROLE.
 class ObjectAction : public QObject
 {
     Q_OBJECT
@@ -46,6 +48,11 @@ class ObjectAction : public QObject
     // columns only.
     Q_PROPERTY(bool canConcurrently READ canConcurrently NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool concurrently READ concurrently WRITE setConcurrently NOTIFY planChanged FINAL)
+    // Dropping a role: the roles its objects can go to (not the predefined ones), REASSIGN
+    // OWNED BY … TO `reassignTo` ("" for none) and DROP OWNED BY.
+    Q_PROPERTY(QStringList roles READ roles NOTIFY stateChanged FINAL)
+    Q_PROPERTY(QString reassignTo READ reassignTo WRITE setReassignTo NOTIFY planChanged FINAL)
+    Q_PROPERTY(bool dropOwned READ dropOwned WRITE setDropOwned NOTIFY planChanged FINAL)
     Q_PROPERTY(bool loading READ isLoading NOTIFY stateChanged FINAL)
     // Why it can't be done ("" when it can): read-only session, system object, an engine or
     // kind without it, the object not read.
@@ -78,6 +85,11 @@ public:
     bool canConcurrently() const;
     bool concurrently() const { return m_concurrently; }
     void setConcurrently(bool concurrently);
+    QStringList roles() const { return m_roles; }
+    QString reassignTo() const { return m_reassignTo; }
+    void setReassignTo(const QString &role);
+    bool dropOwned() const { return m_dropOwned; }
+    void setDropOwned(bool dropOwned);
     bool isLoading() const { return m_loading; }
     QString lockReason() const;
     QStringList statements() const;
@@ -115,6 +127,8 @@ private:
         Result<EventDef> event;
         Result<SequenceDef> sequence;
         Result<TypeDef> type;
+        Result<RoleDef> role;
+        QStringList roles;
     };
     void loaded(quint64 token, const Read &read);
     bool isRoutine() const;
@@ -136,6 +150,10 @@ private:
     std::optional<EventDef> m_event;
     std::optional<SequenceDef> m_sequence;
     std::optional<TypeDef> m_type;
+    std::optional<RoleDef> m_role;
+    QStringList m_roles;
+    QString m_reassignTo;
+    bool m_dropOwned = false;
     QString m_value;
     std::optional<Result<DdlPlan>> m_plan;
     bool m_running = false;

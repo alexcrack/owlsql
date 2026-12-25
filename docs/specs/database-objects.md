@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): slices a to d built.
+Status: in progress (§10): slices a to d and e1a (PostgreSQL roles) built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -48,10 +48,14 @@ objects at once and comparing schemas are left out (§9).
   a drop the object's tabs close; after a rename they follow the new name. Materialized views also
   have **Refresh…** (§3.1) and **New Materialized View…** on their group; sequences **Set Value…**
   (§3.4), which the dialog asks the next value for.
-- **Users and roles** appear in the tree: a **Roles** group under a PostgreSQL session, **Users**
-  (and **Roles** on MySQL 8 / MariaDB) under a MySQL one; SQLite has none. They are read on demand
-  like the other groups; without the privilege to read them the group shows the error as its one
-  row.
+- **Users and roles** appear in the tree: a **Roles** group after the databases at the top of a
+  PostgreSQL session (decision 265), **Users** (and **Roles** on MySQL 8 / MariaDB) under a MySQL
+  one (e1b); SQLite has none. They are read on demand like the other groups, on the session's own
+  connection; without the privilege to read them the group shows the error as its one row.
+  PostgreSQL's predefined roles (`pg_monitor`…) aren't listed (they can't be changed), but
+  memberships can name them; login roles and group roles have their own icons. A role opens its
+  editor on double-click, Enter and **Edit Role…**; the group and a role have **New Role…**; a role
+  has **Rename…** (`ALTER ROLE … RENAME TO`) and **Drop…** (§3.6).
 - The command palette finds these objects by name like tables (`ICatalog::search()` extended to
   them) and opens their editors.
 
@@ -79,8 +83,8 @@ workspace like structure tabs (reloaded, staged edits dropped).
 ```
 
 - **Definition**: the kind's form (§3; `ViewForm`, `RoutineForm`, `TriggerForm`, `EventForm`,
-  `SequenceForm`, `TypeForm`, `ExtensionForm`) — typed fields, checkboxes and choices from the
-  engine (`EditChoices`), lists edited like the structure editor's (`StructureList` /
+  `SequenceForm`, `TypeForm`, `ExtensionForm`, `RoleForm`) — typed fields, checkboxes and choices
+  from the engine (`EditChoices`), lists edited like the structure editor's (`StructureList` /
   `StructurePanel`, decision 217) — and, for kinds with a body, the **body editor**: the SQL editor
   (highlighting, completion against the session's catalog, formatting) filling the rest of the tab.
   A body in a language other than SQL or PL/pgSQL (plpython, plv8…) is edited as plain text.
@@ -91,13 +95,14 @@ workspace like structure tabs (reloaded, staged edits dropped).
   **Privileges** (roles, §3.6), **Dependencies** (what uses the object and what it uses: "Uses" /
   "Used by" rows of tables, views and materialized views; read-only, a double-click opens a view's
   editor or a table's data; decision 256) for views, routines, triggers, sequences, types and
-  extensions (not events: they have none). PostgreSQL reads them from `pg_depend` (the views'
-  rewrite rules; a sequence is used by the tables whose defaults call it and by its owner table; a
-  type by the tables, views, composite types, domains, ranges and functions using it, and uses the
-  database's own types and functions it is built on; an extension uses the extensions it requires
-  and is used by those requiring it), MySQL 8.0.13+ from `information_schema.VIEW_TABLE_USAGE`
-  (older MySQL and MariaDB: the tab says it can't list them); SQLite keeps none, so the tab lists
-  the tables and views a view's SQL names and the views whose SQL names the object, and says so.
+  extensions (not events: they have none; not roles: the Privileges tab says what they can do).
+  PostgreSQL reads them from `pg_depend` (the views' rewrite rules; a sequence is used by the tables
+  whose defaults call it and by its owner table; a type by the tables, views, composite types,
+  domains, ranges and functions using it, and uses the database's own types and functions it is
+  built on; an extension uses the extensions it requires and is used by those requiring it), MySQL
+  8.0.13+ from `information_schema.VIEW_TABLE_USAGE` (older MySQL and MariaDB: the tab says it can't
+  list them); SQLite keeps none, so the tab lists the tables and views a view's SQL names and the
+  views whose SQL names the object, and says so.
 - **DDL**: the SQL editor with **what Apply will run** — the statements of the staged change when
   there is one, else the object's `CREATE` text (`ICatalog::ddl()`). It is **editable**. While it
   shows the generated text, it follows the form. Once typed in, it is **edited by hand**: a banner
@@ -320,11 +325,18 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
 
 ### 3.6 Users, roles and privileges
 
-- **PostgreSQL roles**: name, **Can log in**, **Password** (set or change; never shown; sent as
-  `PASSWORD` with the server's encryption, `\password`-style SCRAM hashing client-side when the
-  server supports it), **Valid until**, **Connection limit**, **Superuser**, **Create databases**,
-  **Create roles**, **Inherit**, **Replication**, **Bypass RLS**; **Member of** and **Members**
-  lists (with **Admin option**).
+- **PostgreSQL roles** (decision 265): name, **Can log in** (ticked for a new role), **Password**
+  (a new one, never shown: the field is empty for "unchanged" and empties again once applied or
+  discarded), **Valid until** (empty: always; as the server prints it), **Connection limit**
+  (empty: none), the attributes (**Superuser**, **Create databases**, **Create roles**, **Inherit
+  privileges**, **Replication**, **Bypass RLS**), **Comment**, and the **Member of** and
+  **Members** lists below them, each role with **Admin option** and Remove, and a field adding one
+  (from every role, the predefined ones too). Apply runs `ALTER ROLE … RENAME TO`, one `ALTER
+  ROLE … WITH` the attributes that changed (`CREATE ROLE` with those that aren't the default),
+  `COMMENT ON ROLE`, then the memberships revoked (`REVOKE`, `REVOKE ADMIN OPTION FOR`) and
+  granted (`GRANT … [WITH ADMIN OPTION]`), in one transaction. The password goes as its
+  SCRAM-SHA-256 verifier, computed on the client as psql's `\password` does (the server stores
+  it as is, and it logs in under `md5` authentication too).
 - **MySQL users**: user name and **host** (`'app'@'%'`), **Authentication plugin**, password,
   **Account locked**, **Password expires** (never / default / after n days / now), resource limits
   (queries, updates, connections per hour, user connections), **Roles granted** and the default
@@ -338,10 +350,15 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
   PRIVILEGES`) are a second section. Each changed cell is a `GRANT` / `REVOKE` in the staged
   changes.
 - Applying: `CREATE ROLE` / `ALTER ROLE` / `CREATE USER` / `ALTER USER`, `GRANT` / `REVOKE`. A
-  password is never shown in the DDL tab or in history (`PASSWORD '•••'` there; the real text only
-  in the statement sent), and never stored.
-- Drop: PostgreSQL refuses while the role owns objects; the dialog offers `REASSIGN OWNED BY … TO …`
-  and `DROP OWNED BY` as explicit, destructive steps.
+  password is never shown: the statements, the DDL tab, the preview, the Log and history have
+  `PASSWORD '•••'` (a step's `display` text), the real text goes only to the server, and it isn't
+  stored. **Open in Query Tab** is off while a password is staged, and Apply refuses a DDL typed
+  into by hand that still holds the mask.
+- Drop: PostgreSQL refuses while the role owns objects or holds privileges; the dialog offers
+  **Give what it owns to** a role (`REASSIGN OWNED BY … TO …`) and **Drop what it still owns and
+  revoke its privileges** (`DROP OWNED BY …`), destructive steps before `DROP ROLE`, in one
+  transaction. Both act on the database the session connects to and on shared objects; the dialog
+  says other databases need the same.
 
 ## 4. Engines
 
@@ -386,7 +403,7 @@ the earlier steps done, and the error names the step that failed.
 ## 6. API
 
 - **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1, 24 for
-  c2, 25 for d1, 26 for d2, 27 for d3):
+  c2, 25 for d1, 26 for d2, 27 for d3, 28 for e1a):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
@@ -411,42 +428,52 @@ the earlier steps done, and the error names the step that failed.
     `ICatalog::extensionOf(path)` → the extension an object belongs to ("" by default);
     `EditChoices::extensions` (`AvailableExtension{name, defaultVersion, installedVersion,
     comment, versions, schema}`) and `schemas`, for a path in the Extensions group.
-    Later slices: `role()` → `RoleDef` with
-    `PrivilegeDef` rows; `dependencies()` covering them; `children()` lists Roles / Users;
-    `editChoices()` gains privileges per object kind, authentication plugins.
+    `ICatalog::role(path)` → `RoleDef{name, canLogin, password (write-only), validUntil,
+    connectionLimit, superuser, createDb, createRole, inherit, replication, bypassRls, comment,
+    memberOf, members, oid}` with `RoleMembership{role, admin}` entries; `children()` lists the
+    Roles group at the root and its roles; `EditChoices::roles`, for a path in the Roles group.
+    `DdlStep::display` (and `shown()`) is a step's text with a password masked
+    (`maskedPassword`), `Statement::display` what the Log gets instead of `sql`. Later slices:
+    `PrivilegeDef` rows; MySQL's users; `editChoices()` gains privileges per object kind,
+    authentication plugins.
   - `IDialect::viewChanges(ViewChange)`, `routineChanges(RoutineChange)`,
     `triggerChanges(TriggerChange)`, `eventChanges(EventChange)`, `sequenceChanges(SequenceChange)`,
-    `typeChanges(TypeChange)` and `extensionChanges(ExtensionChange)` → `Result<DdlPlan>` (and per
-    kind later); `checkViewChange()`, `checkRoutineChange()`, `checkTriggerChange(change,
-    features)`, `checkEventChange()`, `checkSequenceChange()`, `checkTypeChange()` and
-    `checkExtensionChange()` hold the checks every engine shares, `sequenceOptions()` the options
+    `typeChanges(TypeChange)`, `extensionChanges(ExtensionChange)` and `roleChanges(RoleChange)`
+    → `Result<DdlPlan>` (and per kind later); `checkViewChange()`, `checkRoutineChange()`,
+    `checkTriggerChange(change, features)`, `checkEventChange()`, `checkSequenceChange()`,
+    `checkTypeChange()`, `checkExtensionChange()` and `checkRoleChange()` hold the checks every
+    engine shares, `sequenceOptions()` the options
     PostgreSQL and MariaDB write alike, `restartSequence(path, value)` is Set Value…'s statement,
     `routineArguments()` writes an argument list. `dropRoutine(def, cascade)` drops a function or
-    procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text.
+    procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text; `dropRole(name,
+    reassignTo, dropOwned)` drops a role, after `REASSIGN OWNED` and `DROP OWNED` when asked.
     `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says which kinds and fields the engine
     edits (views, comments, check option, security barrier / invoker, algorithm, definer, whether
     views are replaced in place, `DROP … CASCADE`, materialized views; routines, PostgreSQL's
     options or MySQL's characteristics, replace in place, rename, overloads; triggers, a function or
     a body, several events, TRUNCATE, statement level, WHEN, `UPDATE OF`, enabling, transition
     tables, comments, order, definer, rename, INSTEAD OF; events; sequences, their data type and
-    owner; types; extensions). `IDialect::dropObject(path, cascade)` → a plan of one destructive
-    `DROP` (views, materialized views, tables, sequences, types, extensions, triggers — `ON` the
-    table on PostgreSQL — and events; more kinds with their slices); `refreshMaterializedView(path,
-    concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an edit of the name through the
-    kind's `*Changes()`.
+    owner; types; extensions; roles). `IDialect::dropObject(path, cascade)` → a plan of one
+    destructive `DROP` (views, materialized views, tables, sequences, types, extensions, triggers —
+    `ON` the table on PostgreSQL — and events; more kinds with their slices);
+    `refreshMaterializedView(path, concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an
+    edit of the name through the kind's `*Changes()`.
 - **App**: `ObjectAction` (Drop… / Rename… / Refresh… / Set Value…: `prepare(sessionId, path, "drop"
   | "rename" | "refresh" | "restart")` — it reads a function or procedure first, for its arguments,
-  and a trigger, event, sequence or type to rename it; an extension is only dropped — `newName`,
-  `value` (restart), `canCascade` / `cascade`, `canConcurrently` / `concurrently`, `lockReason`,
+  and a trigger, event, sequence or type to rename it, and a role to rename or drop it; an extension
+  is only dropped — `newName`, `value` (restart), `canCascade` / `cascade`, `canConcurrently` /
+  `concurrently`, a role's `roles`, `reassignTo` and `dropOwned`, `lockReason`,
   `statements`, `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement`
   and `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
   `creating`, `original` / `values` as maps (a view's, a routine's, a trigger's, an event's, a
-  sequence's, a type's or an extension's fields; a routine's `arguments`, `returnsTable` and
-  `config`, a trigger's `events`, `updateColumns` and `functionArguments`, a type's `values`,
-  `checks` and `attributes` set whole), `changed`, `recreate`, `columns`, `indexes` with
+  sequence's, a type's, an extension's or a role's fields; a routine's `arguments`, `returnsTable`
+  and `config`, a trigger's `events`, `updateColumns` and `functionArguments`, a type's `values`,
+  `checks` and `attributes`, a role's `memberOf` and `members` set whole; a role's `password` only
+  says "•••" once one is typed), `changed`, `recreate`, `columns`, `indexes` with
   `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `types`
   (routines and types) and `languages` (routines), `tables` (triggers, a sequence's owner) and
-  `triggerFunctions` (triggers), `extensions` and `schemas` (extensions), `callText` (Run…),
+  `triggerFunctions` (triggers), `extensions` and `schemas` (extensions), `roles` (roles),
+  `secret` (a password is staged: only Apply sends it), `callText` (Run…),
   `dependencies` / `dependenciesError`, `features`, `lockReason`, `set(field, value)`, `statements`,
   `previewError`, `destructive`, `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`,
   `discard()`, `reload()`, `apply()` with `applying`, `applyError`, `failedStatement` and
@@ -457,7 +484,7 @@ the earlier steps done, and the error names the step that failed.
   editor.
 - **UI**: `ObjectEditorTab.qml` with one form component per kind (`ViewForm.qml`, `RoutineForm.qml`,
   `TriggerForm.qml`, `EventForm.qml`, `SequenceForm.qml`, `TypeForm.qml` with `TypeMembers.qml`,
-  `ExtensionForm.qml`; later `RoleForm.qml`, `PrivilegeGrid.qml`), `ObjectActionDialog.qml`.
+  `ExtensionForm.qml`, `RoleForm.qml`; later `PrivilegeGrid.qml`), `ObjectActionDialog.qml`.
   `Main.qml` opens editors (`openObjectEditor()`, `newObject()`; `openStructure()` sends views
   there) and moves or closes tabs after Apply, a rename or a drop (`objectMoved()`,
   `objectDropped()`).
@@ -466,8 +493,9 @@ the earlier steps done, and the error names the step that failed.
 
 - Production sessions always preview (decision 194); destructive steps are confirmed as in the
   structure editor (decision 213); a read-only session opens every editor read-only.
-- Passwords: typed into a password field, kept only in the staged change until Apply, masked in the
-  DDL tab, previews, the log and history.
+- Passwords: typed into a password field, kept only in the staged change until Apply (then
+  cleared: later changes don't send it again), sent hashed (PostgreSQL: SCRAM-SHA-256), masked in
+  the statements, the DDL tab, previews, the Log and history (decision 265).
 - Drop dialogs say what goes with the object (Cascade's dependents, a role's owned objects).
 
 ## 8. Testing
@@ -534,8 +562,19 @@ the earlier steps done, and the error names the step that failed.
   member function's tree path and owner, its DDL, updated, moved and commented, earthdistance
   created with CASCADE and the two extensions' dependencies, cube's drop refused without CASCADE);
   `tst_session_servers::editsExtensionPostgres`: citext created at 1.4 and updated, a member
-  function's editor locked, Rename… refused, Drop…. Later: a role
-  created with a password logs in, grants seen in the Privileges grid.
+  function's editor locked, Rename… refused, Drop…. Roles (decision 265): the dialect tests plan one
+  created with every attribute, a password (hashed, shown masked), a comment and memberships both
+  ways, then renamed and changed (`VALID UNTIL 'infinity'`, admin options given and taken, a
+  membership revoked), the checks, and its drop with `REASSIGN OWNED` and `DROP OWNED`;
+  `tst_pg_dialect::scramVerifier` compares verifiers with Python's `hashlib` for a fixed salt (a
+  non-ASCII password SASLprep'd); `tst_pg_catalog::roles` (PostgreSQL 13 and 18): the Roles group
+  after the databases, a group role and a login role created, read back with their memberships,
+  the choices and the DDL (no password), the role logging in with its password and not with
+  another, renamed by its OID, refused a drop while it owns a table and dropped after
+  `REASSIGN OWNED`; `tst_session_servers::editsRolePostgres`: New Role… through `ObjectEditor`
+  with a password that logs in, the Log holding only `PASSWORD '•••'`, a later change without the
+  password, a hand-typed DDL with the mask refused, Rename… and Drop… after a refused one. Later:
+  grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
   to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View…
@@ -558,7 +597,10 @@ the earlier steps done, and the error names the step that failed.
   fields, an enum applied with its Values tab, an existing value's Remove off, a value added after
   it, Drop…; `extensionEditor` (PostgreSQL): New Extension… with the extension field focused,
   ltree at 1.1 applied, the title without a schema, the Members tab, an update offered, no
-  Rename…, Drop…; light and dark screenshots. Later kinds add theirs.
+  Rename…, Drop…; `roleEditor` (PostgreSQL): New Role… with its name focused and Can log in
+  ticked, a password masked in the statements with Open in Query Tab off, a membership, applied
+  with the password field emptied and no Dependencies tab, Drop… offering to give its objects
+  away; light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
 
@@ -604,5 +646,10 @@ directly; ownership changes beyond `OWNER TO` in the form.
     extension form and its Members tab, New Extension… / Edit…, members read-only (decision 263).
     Built.
 - **e.** Users and roles:
-  - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords.
+  - **e1.** Roles / Users in the tree; the role and user forms with membership; passwords:
+    - **e1a.** PostgreSQL roles: the Roles group, `RoleDef`, `ICatalog::role()`, `roleChanges()`
+      and `dropRole()`, SCRAM-SHA-256 passwords masked everywhere (`DdlStep::display`), the role
+      form with memberships, New Role… / Edit… / Rename… / Drop… with REASSIGN / DROP OWNED
+      (decision 265). Built.
+    - **e1b.** MySQL and MariaDB users (and roles on MySQL 8 / MariaDB).
   - **e2.** The Privileges grid with GRANT / REVOKE; PostgreSQL default privileges.
