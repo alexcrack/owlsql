@@ -228,7 +228,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       - [x] e2b. MySQL / MariaDB privileges on the same grid: server, databases, tables and
         views, routines; GRANT OPTION per object (decision 269) — #105.
 - [x] Licensing: the OwlSql Plugin Exception, `PLUGIN-INTERFACE`, the CLA and
-  `CONTRIBUTING.md` (decision 267).
+  `CONTRIBUTING.md` (decision 267) — #103.
 - [ ] Feature plugins: OwlCore and the app layer as shared libraries; a feature plugin interface
   (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
   API version, added to `PLUGIN-INTERFACE` (decision 267).
