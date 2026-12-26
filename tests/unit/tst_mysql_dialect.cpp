@@ -801,7 +801,7 @@ private slots:
     {
         const owl::ObjectEditFeatures f = m_dialect.objectEditFeatures();
         QVERIFY(f.sequences && !f.sequenceTypes && !f.sequenceOwner && !f.types && !f.extensions
-                && !f.roles);
+                && f.roles && f.users);
         owl::SequenceDef q;
         q.schema = u"shop"_s;
         q.name = u"order_no"_s;
@@ -850,6 +850,226 @@ private slots:
         QCOMPARE(sql(m_dialect.dropObject(path, false)),
                  QStringList{u"DROP SEQUENCE `shop`.`order_no`"_s});
         QVERIFY(!m_dialect.dropObject(path, true));
+    }
+
+    static owl::AccountFeatures mysql8()
+    {
+        return {.hosts = true,
+                .roles = true,
+                .roleHosts = true,
+                .defaultRoles = true,
+                .singleDefaultRole = false,
+                .comments = true,
+                .pluginVia = false,
+                .revokeAdmin = false,
+                .passwordLifetime = true};
+    }
+
+    static owl::AccountFeatures mariadb()
+    {
+        return {.hosts = true,
+                .roles = true,
+                .roleHosts = false,
+                .defaultRoles = true,
+                .singleDefaultRole = true,
+                .comments = false,
+                .pluginVia = true,
+                .revokeAdmin = true,
+                .passwordLifetime = true};
+    }
+
+    static owl::RoleDef account(const QString &name, const QString &host)
+    {
+        owl::RoleDef r;
+        r.name = name;
+        r.host = host;
+        return r;
+    }
+
+    // MySQL users (decision 266): CREATE USER with every clause, the password as typed but
+    // shown masked; ALTER USER with what changed, RENAME USER, PASSWORD EXPIRE, roles revoked
+    // and granted (admin taken away by revoking and granting again, the default roles set
+    // again), SET DEFAULT ROLE … TO; DROP USER.
+    void userChangesMySql()
+    {
+        owl::RoleDef u = account(u"app"_s, u"%"_s);
+        u.password = u"s'cret"_s;
+        u.authPlugin = u"caching_sha2_password"_s;
+        u.locked = true;
+        u.passwordLifetime = 90;
+        u.maxQueries = 100;
+        u.maxUserConnections = 5;
+        u.comment = u"The app"_s;
+        u.memberOf = {{.role = u"reader@%"_s, .admin = true}};
+        u.defaultRoles = {u"reader@%"_s};
+        owl::RoleChange change{.before = {}, .after = u, .user = true, .features = mysql8()};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges(change);
+        QVERIFY2(plan, plan ? "" : qPrintable(plan.error().message));
+        QVERIFY(!plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE USER 'app'@'%' IDENTIFIED WITH caching_sha2_password BY "
+                              "'s''cret' WITH MAX_QUERIES_PER_HOUR 100 MAX_USER_CONNECTIONS 5 "
+                              "ACCOUNT LOCK PASSWORD EXPIRE INTERVAL 90 DAY COMMENT 'The app'"_s,
+                              u"GRANT 'reader'@'%' TO 'app'@'%' WITH ADMIN OPTION"_s,
+                              u"SET DEFAULT ROLE 'reader'@'%' TO 'app'@'%'"_s}));
+        QCOMPARE(plan->steps.first().display,
+                 u"CREATE USER 'app'@'%' IDENTIFIED WITH caching_sha2_password BY '•••' WITH "
+                 "MAX_QUERIES_PER_HOUR 100 MAX_USER_CONNECTIONS 5 ACCOUNT LOCK PASSWORD EXPIRE "
+                 "INTERVAL 90 DAY COMMENT 'The app'"_s);
+        QVERIFY(plan->steps.at(1).display.isEmpty());
+
+        // Renamed and moved to localhost, unlocked, never expiring, expired now, a new
+        // password; the admin option taken away; a second role.
+        owl::RoleDef before = u;
+        before.password.clear();
+        owl::RoleDef after = before;
+        after.name = u"web"_s;
+        after.host = u"localhost"_s;
+        after.password = u"new"_s;
+        after.locked = false;
+        after.passwordLifetime = 0;
+        after.passwordExpired = true;
+        after.maxQueries = 0;
+        after.memberOf
+            = {{.role = u"reader@%"_s, .admin = false}, {.role = u"writer@%"_s, .admin = false}};
+        change = {.before = before, .after = after, .user = true, .features = mysql8()};
+        plan = m_dialect.roleChanges(change);
+        QVERIFY2(plan, plan ? "" : qPrintable(plan.error().message));
+        QCOMPARE(sql(plan),
+                 (QStringList{u"RENAME USER 'app'@'%' TO 'web'@'localhost'"_s,
+                              u"ALTER USER 'web'@'localhost' IDENTIFIED BY 'new' WITH "
+                              "MAX_QUERIES_PER_HOUR 0 ACCOUNT UNLOCK PASSWORD EXPIRE NEVER"_s,
+                              u"ALTER USER 'web'@'localhost' PASSWORD EXPIRE"_s,
+                              u"REVOKE 'reader'@'%' FROM 'web'@'localhost'"_s,
+                              u"GRANT 'reader'@'%' TO 'web'@'localhost'"_s,
+                              u"GRANT 'writer'@'%' TO 'web'@'localhost'"_s,
+                              u"SET DEFAULT ROLE 'reader'@'%' TO 'web'@'localhost'"_s}));
+        QCOMPARE(plan->steps.at(1).display,
+                 u"ALTER USER 'web'@'localhost' IDENTIFIED BY '•••' WITH MAX_QUERIES_PER_HOUR 0 "
+                 "ACCOUNT UNLOCK PASSWORD EXPIRE NEVER"_s);
+
+        // Nothing changed: nothing to run. No default roles: NONE.
+        QVERIFY(sql(m_dialect.roleChanges(
+                        {.before = before, .after = before, .user = true, .features = mysql8()}))
+                    .isEmpty());
+        after = before;
+        after.defaultRoles.clear();
+        QCOMPARE(sql(m_dialect.roleChanges(
+                     {.before = before, .after = after, .user = true, .features = mysql8()})),
+                 QStringList{u"SET DEFAULT ROLE NONE TO 'app'@'%'"_s});
+
+        // A plugin without a password would empty it (but a socket one), an expiry ends only
+        // with a new password, a default role must be granted, a user needs a host.
+        const auto refused = [&](auto &&edit) {
+            owl::RoleDef a = before;
+            edit(a);
+            return !m_dialect.roleChanges(
+                {.before = before, .after = a, .user = true, .features = mysql8()});
+        };
+        QVERIFY(refused([](owl::RoleDef &a) { a.authPlugin = u"sha256_password"_s; }));
+        QVERIFY(!refused([](owl::RoleDef &a) { a.authPlugin = u"auth_socket"_s; }));
+        QVERIFY(refused([](owl::RoleDef &a) { a.defaultRoles = {u"writer@%"_s}; }));
+        QVERIFY(refused([](owl::RoleDef &a) { a.host.clear(); }));
+        QVERIFY(refused([](owl::RoleDef &a) { a.maxUpdates = -1; }));
+        owl::RoleDef expired = before;
+        expired.passwordExpired = true;
+        owl::RoleDef unexpired = expired;
+        unexpired.passwordExpired = false;
+        QVERIFY(!m_dialect.roleChanges(
+            {.before = expired, .after = unexpired, .user = true, .features = mysql8()}));
+
+        QCOMPARE(sql(m_dialect.dropRole(before, true, mysql8(), {}, false)),
+                 QStringList{u"DROP USER 'app'@'%'"_s});
+        QVERIFY(m_dialect.dropRole(before, true, mysql8(), {}, false)->steps.first().destructive);
+        QVERIFY(!m_dialect.dropRole(before, true, mysql8(), u"root@%"_s, false));
+    }
+
+    // MySQL 8 roles: CREATE ROLE 'r'@'%', a comment through ALTER USER, members granted; no
+    // rename. MySQL 5.7: no roles, no comment, no default roles.
+    void roleChangesMySql()
+    {
+        owl::RoleDef r = account(u"reader"_s, u"%"_s);
+        r.comment = u"Reads"_s;
+        r.memberOf = {{.role = u"base@%"_s, .admin = false}};
+        r.members = {{.role = u"app@localhost"_s, .admin = true}};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges(
+            {.before = {}, .after = r, .user = false, .features = mysql8()});
+        QVERIFY2(plan, plan ? "" : qPrintable(plan.error().message));
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE ROLE 'reader'@'%'"_s,
+                              u"ALTER USER 'reader'@'%' COMMENT 'Reads'"_s,
+                              u"GRANT 'base'@'%' TO 'reader'@'%'"_s,
+                              u"GRANT 'reader'@'%' TO 'app'@'localhost' WITH ADMIN "
+                              "OPTION"_s}));
+        owl::RoleDef renamed = r;
+        renamed.name = u"readers"_s;
+        QVERIFY(!m_dialect.roleChanges(
+            {.before = r, .after = renamed, .user = false, .features = mysql8()}));
+        QCOMPARE(sql(m_dialect.dropRole(r, false, mysql8(), {}, false)),
+                 QStringList{u"DROP ROLE 'reader'@'%'"_s});
+
+        owl::AccountFeatures mysql57 = mysql8();
+        mysql57.roles = mysql57.roleHosts = mysql57.defaultRoles = mysql57.comments = false;
+        owl::RoleDef u = account(u"app"_s, u"%"_s);
+        u.comment = u"x"_s;
+        QVERIFY(
+            !m_dialect.roleChanges({.before = {}, .after = u, .user = true, .features = mysql57}));
+        u.comment.clear();
+        u.memberOf = {{.role = u"reader@%"_s, .admin = false}};
+        u.defaultRoles = {u"reader@%"_s};
+        QVERIFY(
+            !m_dialect.roleChanges({.before = {}, .after = u, .user = true, .features = mysql57}));
+    }
+
+    // MariaDB: IDENTIFIED VIA plugin USING PASSWORD(…), roles without a host, REVOKE ADMIN
+    // OPTION FOR, one default role SET … FOR the user; a role's member may be a role.
+    void accountChangesMariaDb()
+    {
+        owl::RoleDef u = account(u"app"_s, u"%"_s);
+        u.password = u"pw"_s;
+        u.authPlugin = u"ed25519"_s;
+        u.memberOf = {{.role = u"reader"_s, .admin = true}};
+        u.defaultRoles = {u"reader"_s};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges(
+            {.before = {}, .after = u, .user = true, .features = mariadb()});
+        QVERIFY2(plan, plan ? "" : qPrintable(plan.error().message));
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE USER 'app'@'%' IDENTIFIED VIA ed25519 USING "
+                              "PASSWORD('pw')"_s,
+                              u"GRANT 'reader' TO 'app'@'%' WITH ADMIN OPTION"_s,
+                              u"SET DEFAULT ROLE 'reader' FOR 'app'@'%'"_s}));
+        QCOMPARE(plan->steps.first().display,
+                 u"CREATE USER 'app'@'%' IDENTIFIED VIA ed25519 USING PASSWORD('•••')"_s);
+        owl::RoleDef before = u;
+        before.password.clear();
+        owl::RoleDef after = before;
+        after.memberOf = {{.role = u"reader"_s, .admin = false}};
+        after.defaultRoles.clear();
+        QCOMPARE(sql(m_dialect.roleChanges(
+                     {.before = before, .after = after, .user = true, .features = mariadb()})),
+                 (QStringList{u"REVOKE ADMIN OPTION FOR 'reader' FROM 'app'@'%'"_s,
+                              u"SET DEFAULT ROLE NONE FOR 'app'@'%'"_s}));
+        after.memberOf << owl::RoleMembership{.role = u"writer"_s, .admin = false};
+        after.defaultRoles = {u"reader"_s, u"writer"_s};
+        QVERIFY(!m_dialect.roleChanges(
+            {.before = before, .after = after, .user = true, .features = mariadb()}));
+        owl::RoleDef comment = before;
+        comment.comment = u"x"_s;
+        QVERIFY(!m_dialect.roleChanges(
+            {.before = before, .after = comment, .user = true, .features = mariadb()}));
+
+        owl::RoleDef r = account(u"reader"_s, {});
+        r.members = {{.role = u"app@%"_s, .admin = false}, {.role = u"auditor"_s, .admin = false}};
+        QCOMPARE(sql(m_dialect.roleChanges(
+                     {.before = {}, .after = r, .user = false, .features = mariadb()})),
+                 (QStringList{u"CREATE ROLE 'reader'"_s, u"GRANT 'reader' TO 'app'@'%'"_s,
+                              u"GRANT 'reader' TO 'auditor'"_s}));
+        owl::RoleDef hosted = r;
+        hosted.host = u"%"_s;
+        QVERIFY(!m_dialect.roleChanges(
+            {.before = {}, .after = hosted, .user = false, .features = mariadb()}));
+        QCOMPARE(sql(m_dialect.dropRole(r, false, mariadb(), {}, false)),
+                 QStringList{u"DROP ROLE 'reader'"_s});
     }
 };
 

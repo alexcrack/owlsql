@@ -13,6 +13,8 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <utility>
+
 // Catalog: what a database contains, for the object tree, object tabs and DDL
 // (docs/specs/driver-api.md §4). Every driver implements ICatalog on its connection; the UI renders
 // the nodes generically and never branches on the engine.
@@ -34,6 +36,7 @@ inline constexpr QLatin1StringView Type("type");
 inline constexpr QLatin1StringView Extension("extension");
 inline constexpr QLatin1StringView Event("event");
 inline constexpr QLatin1StringView Role("role");
+inline constexpr QLatin1StringView User("user"); // MySQL / MariaDB: an account, user@host
 inline constexpr QLatin1StringView Column("column");
 inline constexpr QLatin1StringView Index("index");
 inline constexpr QLatin1StringView Constraint("constraint");
@@ -52,6 +55,7 @@ inline constexpr QLatin1StringView Types("types");
 inline constexpr QLatin1StringView Extensions("extensions");
 inline constexpr QLatin1StringView Events("events");
 inline constexpr QLatin1StringView Roles("roles"); // the server's: at the root of the tree
+inline constexpr QLatin1StringView Users("users"); // MySQL / MariaDB: at the root of the tree
 inline constexpr QLatin1StringView Columns("columns");
 inline constexpr QLatin1StringView Indexes("indexes");
 inline constexpr QLatin1StringView Constraints("constraints");
@@ -426,6 +430,23 @@ struct AvailableExtension
     bool operator==(const AvailableExtension &) const = default;
 };
 
+// How the server's accounts work (decision 266), for the dialect's plans and the role form: from
+// ICatalog::editChoices() for a path in the Users or Roles group. All false: PostgreSQL's roles.
+struct AccountFeatures
+{
+    bool hosts = false; // users are 'name'@'host' (MySQL, MariaDB)
+    bool roles = false; // the server has roles (MySQL 8, MariaDB)
+    bool roleHosts = false; // MySQL 8: roles are accounts too, 'name'@'host'
+    bool defaultRoles = false; // roles a user's sessions start with (MySQL 8, MariaDB)
+    bool singleDefaultRole = false; // MariaDB: one, SET DEFAULT ROLE … FOR
+    bool comments = false; // MySQL 8.0.21+: COMMENT, kept in the account's attributes
+    bool pluginVia = false; // MariaDB: IDENTIFIED VIA plugin USING PASSWORD('…')
+    bool revokeAdmin = false; // MariaDB: REVOKE ADMIN OPTION FOR (MySQL: revoke, grant again)
+    bool passwordLifetime = false; // PASSWORD EXPIRE INTERVAL / NEVER / DEFAULT
+
+    bool operator==(const AccountFeatures &) const = default;
+};
+
 // What a table's structure editor offers to pick from (decision 217), for the database (or
 // schema) a table is in: column types and index methods. The editor still takes what is typed.
 struct EditChoices
@@ -446,9 +467,16 @@ struct EditChoices
     // and the schemas one can be created in (not the system ones).
     QList<AvailableExtension> extensions;
     QStringList schemas;
-    // PostgreSQL, for a path in the Roles group: every role, the predefined ones (pg_*) too, for
-    // memberships and REASSIGN OWNED (decision 265).
+    // For a path in the Roles group (PostgreSQL: every role, the predefined ones (pg_*) too, for
+    // memberships and REASSIGN OWNED, decision 265) or the Users group (MySQL, MariaDB: the
+    // roles, as accounts are named, decision 266).
     QStringList roles;
+    // MySQL, MariaDB, for a path in the Users or Roles group (decision 266): the users (as
+    // accounts are named: name@host), for a role's members; the authentication plugins the
+    // server has; and how its accounts work.
+    QStringList users;
+    QStringList authPlugins;
+    AccountFeatures accounts;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -517,10 +545,15 @@ struct RoleMembership
     bool operator==(const RoleMembership &) const = default;
 };
 
-// A PostgreSQL role for its object editor (decision 265): the attributes CREATE / ALTER ROLE set.
+// A PostgreSQL role (decision 265), or a MySQL / MariaDB user or role (decision 266), for its
+// object editor: what CREATE / ALTER ROLE or USER set. Fields an engine lacks stay at their
+// defaults.
 struct RoleDef
 {
     QString name;
+    // MySQL, MariaDB: the host part of the account ('%': any); "" for PostgreSQL and MariaDB's
+    // roles. The tree names the account name@host (accountName()).
+    QString host;
     bool canLogin = false;
     // Write-only: a new password, "" to leave it as it is. Never read from the server, never
     // stored; the dialect sends it hashed (SCRAM-SHA-256) and shows it masked.
@@ -540,9 +573,28 @@ struct RoleDef
     QList<RoleMembership> members;
     // Read-only: the pg_authid OID it was read by ("" for a new one).
     QString oid;
+    // MySQL, MariaDB (decision 266): the authentication plugin ("" for the server's default),
+    // whether the account is locked, the password's lifetime in days (-1: the server's
+    // default, 0: never expires), whether it has expired (to be changed at the next login),
+    // the hourly limits and simultaneous connections (0: none), and the roles its sessions
+    // start with, as `memberOf` names them.
+    QString authPlugin;
+    bool locked = false;
+    int passwordLifetime = -1;
+    bool passwordExpired = false;
+    int maxQueries = 0;
+    int maxUpdates = 0;
+    int maxConnections = 0;
+    int maxUserConnections = 0;
+    QStringList defaultRoles;
 
     bool operator==(const RoleDef &) const = default;
 };
+
+// How the tree and memberships name an account: name@host, or the name when it has no host.
+QString accountName(const RoleDef &role);
+// The inverse: "app@%" → {app, %} (at the last @), "app" → {app, ""}.
+std::pair<QString, QString> splitAccountName(const QString &account);
 
 // A column Find in database can search (decision 239). Binary columns are never listed.
 struct SearchColumn
@@ -648,7 +700,8 @@ public:
         (void)path;
         return QString();
     }
-    // A role of the server's Roles group (decision 265), by the path's OID or else its name.
+    // A role of the server's Roles group (decision 265), by the path's OID or else its name;
+    // MySQL, MariaDB: a user of the Users group or a role, by its account name (decision 266).
     // Unsupported by default.
     virtual Result<RoleDef> role(const ObjectPath &path);
 };

@@ -2200,6 +2200,157 @@ private slots:
         exec(*admin, u"DROP TABLE IF EXISTS owl_ses_owned"_s);
     }
 
+    // A MySQL user (decision 266) through ObjectEditor and ObjectAction: New User… from any host
+    // with a password (sent as typed, logged masked), a role granted and made its default, which
+    // goes with the role taken away; what runs as it listed for its drop; a role's rename
+    // refused; renamed (RENAME USER) and dropped.
+    void editsUserMySql()
+    {
+        need(m_mysql);
+        auto driver = std::make_shared<mysql::MySqlDriver>();
+        std::unique_ptr<IConnection> admin = driver->createConnection();
+        QVERIFY(admin->open(m_mysql.params));
+        if (admin->serverInfo().versionNumber < 80000)
+            QSKIP("Roles need MySQL 8");
+        const QString db = m_mysql.params.database;
+        exec(*admin, u"DROP VIEW IF EXISTS `%1`.owl_ses_as_app"_s.arg(db));
+        exec(*admin, u"DROP USER IF EXISTS 'owl_ses_app'@'%', 'owl_ses_app2'@'%'"_s);
+        exec(*admin, u"DROP ROLE IF EXISTS 'owl_ses_reader'@'%'"_s);
+        exec(*admin, u"CREATE ROLE 'owl_ses_reader'@'%'"_s);
+        QTemporaryDir dir;
+        AppDatabase appDb(u"user-servers"_s);
+        QString error;
+        QVERIFY(appDb.open(dir.filePath(u"owlsql.db"_s), dir.filePath(u"backups"_s), &error));
+        SessionStore store(appDb.database());
+        DriverRegistry drivers;
+        QVERIFY(drivers.add(driver));
+        SessionManager manager(&store, &drivers, &m_secrets);
+        QStringList logged;
+        connect(&manager, &SessionManager::statementLogged, this,
+                [&logged](const QString &, const QString &, const LogEvent &event) {
+                    logged << event.sql;
+                });
+        const SessionInfo info = sessionFor(m_mysql, {});
+        m_secrets.write(info.id, secret::Password, m_mysql.params.password);
+        QVERIFY(store.saveSession(info));
+        manager.open(info.id);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(info.id), u"connected"_s, 15000);
+        const ObjectPath users
+            = ObjectPath{}.child({.kind = kind::Group, .name = group::Users, .oid = {}});
+        const QString password = u"Owl-0wl secret"_s;
+
+        ObjectEditor editor(&manager);
+        editor.setSessionId(info.id);
+        editor.setPath(
+            users.child({.kind = kind::User, .name = {}, .oid = u"new-1"_s}).toVariant());
+        editor.componentComplete();
+        QTRY_VERIFY(editor.isLoaded());
+        QVERIFY(editor.isCreating());
+        QCOMPARE(editor.lockReason(), QString());
+        QCOMPARE(editor.values().value(u"host"_s).toString(), u"%"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.roles().contains(u"owl_ses_reader@%"_s), 15000);
+        QVERIFY(editor.accounts().value(u"hosts"_s).toBool());
+        QVERIFY(!editor.authPlugins().isEmpty());
+        QVERIFY(editor.set(u"name"_s, u"owl_ses_app"_s));
+        QVERIFY(editor.set(u"password"_s, password));
+        QVERIFY(editor.set(u"maxUserConnections"_s, 2));
+        QVERIFY(editor.set(
+            u"memberOf"_s,
+            QVariantList{QVariantMap{{u"role"_s, u"owl_ses_reader@%"_s}, {u"admin"_s, false}}}));
+        QVERIFY(editor.set(u"defaultRoles"_s, QStringList{u"owl_ses_reader@%"_s}));
+        QVERIFY(editor.hasSecret());
+        QCOMPARE(editor.statements(),
+                 (QStringList{u"CREATE USER 'owl_ses_app'@'%' IDENTIFIED BY '•••' WITH "
+                              "MAX_USER_CONNECTIONS 2"_s,
+                              u"GRANT 'owl_ses_reader'@'%' TO 'owl_ses_app'@'%'"_s,
+                              u"SET DEFAULT ROLE 'owl_ses_reader'@'%' TO 'owl_ses_app'@'%'"_s}));
+        QVERIFY(!editor.ddl().contains(password));
+        QSignalSpy applied(&editor, &ObjectEditor::applied);
+        editor.apply();
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 15000);
+        QVERIFY2(editor.applyError().isEmpty(), qPrintable(editor.applyError()));
+        QVERIFY(!editor.isCreating());
+        QCOMPARE(ObjectPath::fromVariant(editor.path()).last().name, u"owl_ses_app@%"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !editor.original().value(u"defaultRoles"_s).toStringList().isEmpty(), 15000);
+        QCOMPARE(editor.values().value(u"password"_s).toString(), QString());
+        QCOMPARE(editor.changeCount(), 0);
+        QTRY_VERIFY(logged.contains(u"CREATE USER 'owl_ses_app'@'%' IDENTIFIED BY '•••' WITH "
+                                    "MAX_USER_CONNECTIONS 2"_s));
+        QVERIFY(std::ranges::none_of(
+            logged, [&password](const QString &sql) { return sql.contains(password); }));
+        {
+            ConnectionParams params = m_mysql.params;
+            params.user = u"owl_ses_app"_s;
+            params.password = password;
+            params.database.clear();
+            std::unique_ptr<IConnection> as = driver->createConnection();
+            const Result<void> opened = as->open(params);
+            QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().toString()));
+        }
+
+        // The role taken away takes its default status with it.
+        QVERIFY(editor.set(u"memberOf"_s, QVariantList{}));
+        QVERIFY(editor.values().value(u"defaultRoles"_s).toStringList().isEmpty());
+        QCOMPARE(editor.statements(),
+                 (QStringList{u"REVOKE 'owl_ses_reader'@'%' FROM 'owl_ses_app'@'%'"_s,
+                              u"SET DEFAULT ROLE NONE TO 'owl_ses_app'@'%'"_s}));
+        editor.discard();
+
+        // What runs as it: its Dependencies, and the drop dialog's warning.
+        exec(*admin,
+             u"CREATE DEFINER = 'owl_ses_app'@'%' VIEW `%1`.owl_ses_as_app AS SELECT 1 AS "
+             "one"_s.arg(db));
+        editor.reload();
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.dependencies().isEmpty(), 15000);
+        ObjectAction check(&manager);
+        check.prepare(info.id, editor.path(), u"drop"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!check.isLoading(), 15000);
+        QCOMPARE(check.lockReason(), QString());
+        QVERIFY(!check.canReassign() && !check.canCascade());
+        QCOMPARE(check.definedObjects(), QStringList{u"%1.owl_ses_as_app (view)"_s.arg(db)});
+        QCOMPARE(check.statements(), QStringList{u"DROP USER 'owl_ses_app'@'%'"_s});
+
+        // Roles keep their names.
+        ObjectAction roleRename(&manager);
+        roleRename.prepare(
+            info.id,
+            ObjectPath{}
+                .child({.kind = kind::Group, .name = group::Roles, .oid = {}})
+                .child({.kind = kind::Role, .name = u"owl_ses_reader@%"_s, .oid = {}})
+                .toVariant(),
+            u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!roleRename.isLoading(), 15000);
+        QVERIFY(roleRename.lockReason().contains(u"can't rename"_s));
+
+        // Renamed, then dropped.
+        ObjectAction rename(&manager);
+        rename.prepare(info.id, editor.path(), u"rename"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!rename.isLoading(), 15000);
+        QCOMPARE(rename.lockReason(), QString());
+        rename.setNewName(u"owl_ses_app2@%"_s);
+        QCOMPARE(rename.statements(),
+                 QStringList{u"RENAME USER 'owl_ses_app'@'%' TO 'owl_ses_app2'@'%'"_s});
+        QSignalSpy renamed(&rename, &ObjectAction::done);
+        rename.run();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.count(), 1, 15000);
+        QCOMPARE(rename.error(), QString());
+        const QVariantList renamedPath = renamed.first().first().toList();
+        QCOMPARE(ObjectPath::fromVariant(renamedPath).last().name, u"owl_ses_app2@%"_s);
+
+        ObjectAction drop(&manager);
+        drop.prepare(info.id, renamedPath, u"drop"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!drop.isLoading(), 15000);
+        QCOMPARE(drop.statements(), QStringList{u"DROP USER 'owl_ses_app2'@'%'"_s});
+        QSignalSpy dropped(&drop, &ObjectAction::done);
+        drop.run();
+        QTRY_COMPARE_WITH_TIMEOUT(dropped.count(), 1, 15000);
+        QCOMPARE(drop.error(), QString());
+        manager.close(info.id);
+        exec(*admin, u"DROP VIEW IF EXISTS `%1`.owl_ses_as_app"_s.arg(db));
+        exec(*admin, u"DROP ROLE IF EXISTS 'owl_ses_reader'@'%'"_s);
+    }
+
     void importsPostgres()
     {
         need(m_pg);

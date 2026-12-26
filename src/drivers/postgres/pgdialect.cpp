@@ -1448,9 +1448,11 @@ Result<DdlPlan> PgDialect::roleChanges(const RoleChange &change) const
     return plan;
 }
 
-Result<DdlPlan> PgDialect::dropRole(const QString &name, const QString &reassignTo,
+Result<DdlPlan> PgDialect::dropRole(const RoleDef &def, bool /*user*/,
+                                    const AccountFeatures & /*features*/, const QString &reassignTo,
                                     bool dropOwned) const
 {
+    const QString &name = def.name;
     if (name.trimmed().isEmpty())
         return fail(DbError::Category::Other, u"Nothing to drop."_s);
     if (reassignTo == name)

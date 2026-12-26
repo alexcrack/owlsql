@@ -535,7 +535,9 @@ private slots:
         QVERIFY(!m_dialect.extensionChanges({.before = {}, .after = {}}));
         QVERIFY(!f.roles);
         QVERIFY(!m_dialect.roleChanges({.before = {}, .after = {}}));
-        QVERIFY(!m_dialect.dropRole(u"app"_s, {}, false));
+        owl::RoleDef app;
+        app.name = u"app"_s;
+        QVERIFY(!m_dialect.dropRole(app, false, {}, {}, false));
         QVERIFY(!f.triggerFunction && !f.triggerEvents && !f.triggerStatements && !f.events);
         owl::TriggerDef t;
         t.schema = u"main"_s;

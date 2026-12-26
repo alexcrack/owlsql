@@ -604,6 +604,142 @@ private slots:
         QVERIFY(cat().children(sequences)->isEmpty());
     }
 
+    // Users and roles (decision 266): the Users and Roles groups after the databases, a role
+    // and a user created with the dialect's plans and read back, the user logging in with its
+    // password once unlocked, what runs as it, its DDL without a password, the admin option
+    // taken away with its default role kept, renamed, dropped.
+    void accounts()
+    {
+        const ServerInfo info = m_conn->serverInfo();
+        const bool roles = m_mariaDb || info.versionNumber >= 80000;
+        const auto account = [](QLatin1StringView k, const QString &name) {
+            return ObjectPath{}
+                .child(ref(kind::Group, k == kind::User ? group::Users : group::Roles))
+                .child(ref(k, name));
+        };
+        exec(u"DROP USER IF EXISTS 'owl_cat_app'@'%', 'owl_cat_app2'@'%'"_s);
+        if (roles)
+            exec(m_mariaDb ? u"DROP ROLE IF EXISTS owl_cat_reader"_s
+                           : u"DROP ROLE IF EXISTS 'owl_cat_reader'@'%'"_s);
+
+        const Result<QList<ObjectNode>> top = cat().children({});
+        QVERIFY(top);
+        QCOMPARE(top->at(top->size() - (roles ? 2 : 1)).ref.name, QString(group::Users));
+        if (roles)
+            QCOMPARE(top->last().ref.name, QString(group::Roles));
+        const Result<EditChoices> choices
+            = cat().editChoices(ObjectPath{}.child(ref(kind::Group, group::Users)));
+        QVERIFY2(choices, qPrintable(choices ? QString() : choices.error().toString()));
+        const AccountFeatures f = choices->accounts;
+        QVERIFY(f.hosts);
+        QCOMPARE(f.roles, roles);
+        QCOMPARE(f.pluginVia, m_mariaDb);
+        QVERIFY(!choices->authPlugins.isEmpty());
+        QVERIFY(choices->users.contains(m_server.params.user + u"@%"_s));
+        QVERIFY(!choices->users.contains(u"mysql.sys@localhost"_s)); // the server's own
+
+        const QString reader = m_mariaDb ? u"owl_cat_reader"_s : u"owl_cat_reader@%"_s;
+        const auto &dialect = m_driver.dialect();
+        if (roles) {
+            RoleDef r;
+            r.name = u"owl_cat_reader"_s;
+            r.host = f.roleHosts ? u"%"_s : QString();
+            runPlan(dialect.roleChanges({.before = {}, .after = r, .user = false, .features = f}));
+            QVERIFY(names(*cat().children(ObjectPath{}.child(ref(kind::Group, group::Roles))))
+                        .contains(reader));
+        }
+        RoleDef u;
+        u.name = u"owl_cat_app"_s;
+        u.host = u"%"_s;
+        u.password = u"Secret#1"_s;
+        u.locked = true;
+        u.maxQueries = 1000;
+        u.maxUserConnections = 3;
+        if (f.passwordLifetime)
+            u.passwordLifetime = 30;
+        if (f.comments)
+            u.comment = u"The app"_s;
+        if (roles) {
+            u.memberOf = {{.role = reader, .admin = true}};
+            u.defaultRoles = {reader};
+        }
+        runPlan(dialect.roleChanges({.before = {}, .after = u, .user = true, .features = f}));
+        const ObjectPath userPath = account(kind::User, u"owl_cat_app@%"_s);
+        const Result<QList<ObjectNode>> users
+            = cat().children(ObjectPath{}.child(ref(kind::Group, group::Users)));
+        QVERIFY(users);
+        QVERIFY(byName(*users, u"owl_cat_app@%"_s));
+        QVERIFY(byName(*users, u"owl_cat_app@%"_s)->badges.value(u"locked"_s).toBool());
+        QVERIFY(!byName(*users, reader)); // roles aren't users
+        Result<RoleDef> read = cat().role(userPath);
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QVERIFY(!read->authPlugin.isEmpty()); // the server's default
+        RoleDef expected = u;
+        expected.password.clear();
+        expected.authPlugin = read->authPlugin;
+        QCOMPARE(*read, expected);
+        if (roles) {
+            Result<RoleDef> role = cat().role(account(kind::Role, reader));
+            QVERIFY2(role, qPrintable(role ? QString() : role.error().toString()));
+            // MariaDB makes the role's creator an admin member of it too.
+            QVERIFY(
+                role->members.contains(RoleMembership{.role = u"owl_cat_app@%"_s, .admin = true}));
+        }
+
+        // Locked, it can't log in; unlocked, it can with its password.
+        ConnectionParams login = m_server.params;
+        login.user = u"owl_cat_app"_s;
+        login.password = u"Secret#1"_s;
+        login.database.clear(); // it has no privileges on any
+        std::unique_ptr<IConnection> other = m_driver.createConnection();
+        QVERIFY(!other->open(login));
+        RoleDef unlocked = expected;
+        unlocked.locked = false;
+        runPlan(dialect.roleChanges(
+            {.before = expected, .after = unlocked, .user = true, .features = f}));
+        const Result<void> opened = other->open(login);
+        QVERIFY2(opened, qPrintable(opened ? QString() : opened.error().toString()));
+        other->close();
+        login.password = u"wrong"_s;
+        QVERIFY(!other->open(login));
+
+        // What runs as it; its DDL without the password.
+        exec(
+            u"CREATE DEFINER = 'owl_cat_app'@'%' VIEW owl_cat.owl_cat_as_app AS SELECT 1 AS one"_s);
+        const Result<QList<DependencyDef>> used = cat().dependencies(userPath);
+        QVERIFY2(used, qPrintable(used ? QString() : used.error().toString()));
+        QCOMPARE(used->size(), 1);
+        QCOMPARE(used->first().object.path, viewPath(u"owl_cat_as_app"_s));
+        exec(u"DROP VIEW owl_cat.owl_cat_as_app"_s);
+        const Result<QString> ddl = cat().ddl(userPath);
+        QVERIFY(ddl);
+        QVERIFY2(ddl->startsWith(u"CREATE USER 'owl_cat_app'@'%'"_s), qPrintable(*ddl));
+        QVERIFY(!ddl->contains(u"Secret"_s));
+
+        // The admin option taken away (MySQL: revoked and granted again), the default role
+        // kept; renamed.
+        RoleDef after = unlocked;
+        after.name = u"owl_cat_app2"_s;
+        if (roles)
+            after.memberOf = {{.role = reader, .admin = false}};
+        runPlan(
+            dialect.roleChanges({.before = unlocked, .after = after, .user = true, .features = f}));
+        QVERIFY(!cat().role(userPath));
+        read = cat().role(account(kind::User, u"owl_cat_app2@%"_s));
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QCOMPARE(*read, after);
+
+        runPlan(dialect.dropRole(after, true, f, {}, false));
+        QVERIFY(!cat().role(account(kind::User, u"owl_cat_app2@%"_s)));
+        if (roles) {
+            RoleDef r;
+            r.name = u"owl_cat_reader"_s;
+            r.host = f.roleHosts ? u"%"_s : QString();
+            runPlan(dialect.dropRole(r, false, f, {}, false));
+            QVERIFY(!cat().role(account(kind::Role, reader)));
+        }
+    }
+
     void triggersAndEvents()
     {
         const IDialect &dialect = m_driver.dialect();

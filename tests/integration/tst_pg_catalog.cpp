@@ -13,6 +13,13 @@ using namespace owl;
 
 namespace {
 
+RoleDef roleNamed(const QString &name)
+{
+    RoleDef role;
+    role.name = name;
+    return role;
+}
+
 ObjectRef ref(QLatin1StringView k, const QString &name)
 {
     return {.kind = k, .name = name, .oid = {}};
@@ -1018,13 +1025,15 @@ private slots:
         // Owning a table, it can't be dropped; given away first, it can.
         exec(u"CREATE TABLE owl_cat_owned (id int)"_s);
         exec(u"ALTER TABLE owl_cat_owned OWNER TO owl_cat_role2"_s);
-        Result<DdlPlan> drop = m_driver.dialect().dropRole(u"owl_cat_role2"_s, {}, false);
+        Result<DdlPlan> drop
+            = m_driver.dialect().dropRole(roleNamed(u"owl_cat_role2"_s), false, {}, {}, false);
         QVERIFY(drop);
         QVERIFY(!m_conn->execute(
             {.sql = drop->steps.first().sql, .params = {}, .origin = StatementOrigin::User}, {}));
-        runPlan(m_driver.dialect().dropRole(u"owl_cat_role2"_s, m_server.params.user, true));
+        runPlan(m_driver.dialect().dropRole(roleNamed(u"owl_cat_role2"_s), false, {},
+                                            m_server.params.user, true));
         QVERIFY(!cat().role(rolePath));
-        runPlan(m_driver.dialect().dropRole(u"owl_cat_group"_s, {}, false));
+        runPlan(m_driver.dialect().dropRole(roleNamed(u"owl_cat_group"_s), false, {}, {}, false));
         exec(u"DROP TABLE owl_cat_owned"_s);
     }
 

@@ -377,7 +377,10 @@ Result<EditChoices> SqliteCatalog::editChoices(const ObjectPath &path)
                        .triggerFunctions = {},
                        .extensions = {},
                        .schemas = {},
-                       .roles = {}};
+                       .roles = {},
+                       .users = {},
+                       .authPlugins = {},
+                       .accounts = {}};
 }
 
 Result<TableDef> SqliteCatalog::table(const ObjectPath &path)

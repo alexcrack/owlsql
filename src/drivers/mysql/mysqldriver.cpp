@@ -578,6 +578,7 @@ Result<void> MySqlConnection::open(const ConnectionParams &params)
         : QStringLiteral("MySQL");
     m_info.version = version.section(u'-', 0, 0);
     m_info.versionNumber = static_cast<int>(mysql_get_server_version(m_mysql));
+    m_info.encrypted = mysql_get_ssl_cipher(m_mysql) != nullptr;
     m_messages.clear();
 
     QMutexLocker lock(&m_cancel->mutex);

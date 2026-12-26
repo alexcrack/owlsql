@@ -1,6 +1,6 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): slices a to d and e1a (PostgreSQL roles) built.
+Status: in progress (§10): slices a to d and e1 (roles and users) built.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -49,13 +49,19 @@ objects at once and comparing schemas are left out (§9).
   have **Refresh…** (§3.1) and **New Materialized View…** on their group; sequences **Set Value…**
   (§3.4), which the dialog asks the next value for.
 - **Users and roles** appear in the tree: a **Roles** group after the databases at the top of a
-  PostgreSQL session (decision 265), **Users** (and **Roles** on MySQL 8 / MariaDB) under a MySQL
-  one (e1b); SQLite has none. They are read on demand like the other groups, on the session's own
-  connection; without the privilege to read them the group shows the error as its one row.
-  PostgreSQL's predefined roles (`pg_monitor`…) aren't listed (they can't be changed), but
-  memberships can name them; login roles and group roles have their own icons. A role opens its
-  editor on double-click, Enter and **Edit Role…**; the group and a role have **New Role…**; a role
-  has **Rename…** (`ALTER ROLE … RENAME TO`) and **Drop…** (§3.6).
+  PostgreSQL session (decision 265), **Users** (and **Roles** on MySQL 8 / MariaDB) after the
+  databases of a MySQL one (decision 266); SQLite has none. They are read on demand like the other
+  groups, on the session's own connection; without the privilege to read them (MySQL: SELECT on
+  the `mysql` schema) the group shows the error as its one row. PostgreSQL's predefined roles
+  (`pg_monitor`…) aren't listed (they can't be changed), but memberships can name them; login
+  roles and group roles have their own icons. A MySQL account is listed as `name@host` (MariaDB's
+  roles by name), with a "locked" badge; MySQL 8 has no role flag, so an account is a role when it
+  is locked with an expired, empty password (as `CREATE ROLE` makes it) or granted to another; the
+  server's own accounts (`mysql.sys`, `mariadb.sys`…) are system ones. A role or user opens its
+  editor on double-click, Enter and **Edit Role…** / **Edit User…**; the groups and their entries
+  have **New Role…** / **New User…**; a role or user has **Rename…** (`ALTER ROLE … RENAME TO`,
+  `RENAME USER`, which can change the host too; MySQL and MariaDB don't rename roles) and
+  **Drop…** (§3.6).
 - The command palette finds these objects by name like tables (`ICatalog::search()` extended to
   them) and opens their editors.
 
@@ -95,7 +101,9 @@ workspace like structure tabs (reloaded, staged edits dropped).
   **Privileges** (roles, §3.6), **Dependencies** (what uses the object and what it uses: "Uses" /
   "Used by" rows of tables, views and materialized views; read-only, a double-click opens a view's
   editor or a table's data; decision 256) for views, routines, triggers, sequences, types and
-  extensions (not events: they have none; not roles: the Privileges tab says what they can do).
+  extensions (not events: they have none; not PostgreSQL's roles: the Privileges tab says what they
+  can do), and MySQL users and roles: the views, routines, triggers and events whose DEFINER they
+  are, which stop working without them.
   PostgreSQL reads them from `pg_depend` (the views' rewrite rules; a sequence is used by the tables
   whose defaults call it and by its owner table; a type by the tables, views, composite types,
   domains, ranges and functions using it, and uses the database's own types and functions it is
@@ -337,10 +345,23 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
   granted (`GRANT … [WITH ADMIN OPTION]`), in one transaction. The password goes as its
   SCRAM-SHA-256 verifier, computed on the client as psql's `\password` does (the server stores
   it as is, and it logs in under `md5` authentication too).
-- **MySQL users**: user name and **host** (`'app'@'%'`), **Authentication plugin**, password,
-  **Account locked**, **Password expires** (never / default / after n days / now), resource limits
-  (queries, updates, connections per hour, user connections), **Roles granted** and the default
-  roles (MySQL 8, MariaDB).
+- **MySQL and MariaDB users** (decision 266): name and **host** (`%` for a new one: any),
+  **Password** (sent as typed, as the server takes it; the note warns when the connection is
+  neither encrypted, nor through an SSH tunnel, nor to this computer), **Authentication** (the
+  server's default, or one of its active plugins), **Locked**, **Password expired** (to be changed
+  at the next login; ended only by a new password), **Password lifetime** (the server's default,
+  never, or after n days; MariaDB 10.4.3+), the hourly **Limits** on queries, updates and
+  connections and the **Simultaneous connections** (empty: none / the server's), **Comment**
+  (MySQL 8.0.21+), and the **Roles** granted (MySQL 8, MariaDB), each with **Default** (active
+  when it logs in; one on MariaDB) and **Admin option**. A role there has a name (and a host on
+  MySQL), its roles and **Members** (users and roles). Apply runs `RENAME USER`, then `CREATE
+  USER` / `CREATE ROLE` or one `ALTER USER` with what changed (`IDENTIFIED [WITH plugin] BY` or
+  MariaDB's `IDENTIFIED VIA plugin USING PASSWORD()`, `WITH` limits, `ACCOUNT LOCK` / `UNLOCK`,
+  `PASSWORD EXPIRE` with the lifetime, `COMMENT`), `PASSWORD EXPIRE`, the roles revoked and
+  granted, and `SET DEFAULT ROLE … TO` (MariaDB: `… FOR`); each statement commits on its own.
+  MySQL can't take the admin option away: the role is revoked and granted again, and the default
+  roles set again. A plugin changed without a password is refused (it would leave the password
+  empty), but for socket plugins. MySQL 5.7 has users only.
 - The **Privileges** tab: a grid of objects × privileges with a checkbox per cell and a **Grant
   option** mark — rows are the server (MySQL global), databases, schemas, tables / views (and
   columns on request), sequences, functions; columns are the privileges that apply to that row's
@@ -354,7 +375,10 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
   `PASSWORD '•••'` (a step's `display` text), the real text goes only to the server, and it isn't
   stored. **Open in Query Tab** is off while a password is staged, and Apply refuses a DDL typed
   into by hand that still holds the mask.
-- Drop: PostgreSQL refuses while the role owns objects or holds privileges; the dialog offers
+- Drop (MySQL, MariaDB): `DROP USER` / `DROP ROLE`; the dialog names the views, routines,
+  triggers and events that run as the account (its DEFINER), which fail once it is gone.
+- Drop (PostgreSQL): the server refuses while the role owns objects or holds privileges; the
+  dialog offers
   **Give what it owns to** a role (`REASSIGN OWNED BY … TO …`) and **Drop what it still owns and
   revoke its privileges** (`DROP OWNED BY …`), destructive steps before `DROP ROLE`, in one
   transaction. Both act on the database the session connects to and on shared objects; the dialog
@@ -403,7 +427,7 @@ the earlier steps done, and the error names the step that failed.
 ## 6. API
 
 - **Core** (`coreApiVersion` bumps per slice; 20 for a1, 21 for a3, 22 for b1, 23 for c1, 24 for
-  c2, 25 for d1, 26 for d2, 27 for d3, 28 for e1a):
+  c2, 25 for d1, 26 for d2, 27 for d3, 28 for e1a, 29 for e1b):
   - `ICatalog::view(path)` → `ViewDef{schema, name, kind, query, columnNames, comment, checkOption,
     securityBarrier, securityInvoker, algorithm, definer, sqlSecurity, columns, triggers, withData,
     tablespace, accessMethod, indexes}` (unsupported by default). `ICatalog::dependencies(path)` →
@@ -434,26 +458,33 @@ the earlier steps done, and the error names the step that failed.
     Roles group at the root and its roles; `EditChoices::roles`, for a path in the Roles group.
     `DdlStep::display` (and `shown()`) is a step's text with a password masked
     (`maskedPassword`), `Statement::display` what the Log gets instead of `sql`. Later slices:
-    `PrivilegeDef` rows; MySQL's users; `editChoices()` gains privileges per object kind,
-    authentication plugins.
+    `PrivilegeDef` rows; `editChoices()` gains privileges per object kind. MySQL and MariaDB
+    (decision 266): `kind::User` in the Users group (and `kind::Role`), named `name@host`
+    (`accountName()`, `splitAccountName()`); `RoleDef` adds `host`, `authPlugin`, `locked`,
+    `passwordLifetime`, `passwordExpired`, `maxQueries`, `maxUpdates`, `maxConnections`,
+    `maxUserConnections` and `defaultRoles`; `EditChoices::users`, `authPlugins` and `accounts`
+    (`AccountFeatures{hosts, roles, roleHosts, defaultRoles, singleDefaultRole, comments,
+    pluginVia, revokeAdmin, passwordLifetime}`); `dependencies()` of an account lists what it is
+    the DEFINER of; `ServerInfo::encrypted` says whether the connection uses TLS.
   - `IDialect::viewChanges(ViewChange)`, `routineChanges(RoutineChange)`,
     `triggerChanges(TriggerChange)`, `eventChanges(EventChange)`, `sequenceChanges(SequenceChange)`,
-    `typeChanges(TypeChange)`, `extensionChanges(ExtensionChange)` and `roleChanges(RoleChange)`
-    → `Result<DdlPlan>` (and per kind later); `checkViewChange()`, `checkRoutineChange()`,
+    `typeChanges(TypeChange)`, `extensionChanges(ExtensionChange)` and `roleChanges(RoleChange)` →
+    `Result<DdlPlan>` (and per kind later); `checkViewChange()`, `checkRoutineChange()`,
     `checkTriggerChange(change, features)`, `checkEventChange()`, `checkSequenceChange()`,
-    `checkTypeChange()`, `checkExtensionChange()` and `checkRoleChange()` hold the checks every
-    engine shares, `sequenceOptions()` the options
-    PostgreSQL and MariaDB write alike, `restartSequence(path, value)` is Set Value…'s statement,
-    `routineArguments()` writes an argument list. `dropRoutine(def, cascade)` drops a function or
-    procedure (PostgreSQL by its arguments); `routineCall(def)` is Run…'s text; `dropRole(name,
-    reassignTo, dropOwned)` drops a role, after `REASSIGN OWNED` and `DROP OWNED` when asked.
+    `checkTypeChange()`, `checkExtensionChange()` and `checkRoleChange()` (with a `RoleChange`'s
+    `user` and `features` for MySQL's accounts) hold the checks every engine shares,
+    `sequenceOptions()` the options PostgreSQL and MariaDB write alike, `restartSequence(path,
+    value)` is Set Value…'s statement, `routineArguments()` writes an argument list.
+    `dropRoutine(def, cascade)` drops a function or procedure (PostgreSQL by its arguments);
+    `routineCall(def)` is Run…'s text; `dropRole(role, user, features, reassignTo, dropOwned)` drops
+    a role or user, after `REASSIGN OWNED` and `DROP OWNED` when asked (PostgreSQL).
     `IDialect::objectEditFeatures()` → `ObjectEditFeatures` says which kinds and fields the engine
     edits (views, comments, check option, security barrier / invoker, algorithm, definer, whether
     views are replaced in place, `DROP … CASCADE`, materialized views; routines, PostgreSQL's
     options or MySQL's characteristics, replace in place, rename, overloads; triggers, a function or
     a body, several events, TRUNCATE, statement level, WHEN, `UPDATE OF`, enabling, transition
     tables, comments, order, definer, rename, INSTEAD OF; events; sequences, their data type and
-    owner; types; extensions; roles). `IDialect::dropObject(path, cascade)` → a plan of one
+    owner; types; extensions; roles; users). `IDialect::dropObject(path, cascade)` → a plan of one
     destructive `DROP` (views, materialized views, tables, sequences, types, extensions, triggers —
     `ON` the table on PostgreSQL — and events; more kinds with their slices);
     `refreshMaterializedView(path, concurrently)` → one `REFRESH MATERIALIZED VIEW`. A rename is an
@@ -462,7 +493,8 @@ the earlier steps done, and the error names the step that failed.
   | "rename" | "refresh" | "restart")` — it reads a function or procedure first, for its arguments,
   and a trigger, event, sequence or type to rename it, and a role to rename or drop it; an extension
   is only dropped — `newName`, `value` (restart), `canCascade` / `cascade`, `canConcurrently` /
-  `concurrently`, a role's `roles`, `reassignTo` and `dropOwned`, `lockReason`,
+  `concurrently`, a role's `roles`, `canReassign`, `reassignTo` and `dropOwned`, an account's
+  `definedObjects` (MySQL), `lockReason`,
   `statements`, `destructive`, `previewError`, `run()` with `running`, `error`, `failedStatement`
   and `done(path)`). `ObjectEditor` (QML element, one per tab): `sessionId`, `path`, `kind`,
   `creating`, `original` / `values` as maps (a view's, a routine's, a trigger's, an event's, a
@@ -472,7 +504,9 @@ the earlier steps done, and the error names the step that failed.
   says "•••" once one is typed), `changed`, `recreate`, `columns`, `indexes` with
   `addIndex()`, `setIndexValue()`, `removeIndex()`, `revertIndex()` and `indexMethods`, `types`
   (routines and types) and `languages` (routines), `tables` (triggers, a sequence's owner) and
-  `triggerFunctions` (triggers), `extensions` and `schemas` (extensions), `roles` (roles),
+  `triggerFunctions` (triggers), `extensions` and `schemas` (extensions), `roles`, `users`,
+  `authPlugins` and `accounts` (roles and users; `accounts.plainPassword`: the password would go
+  unencrypted),
   `secret` (a password is staged: only Apply sends it), `callText` (Run…),
   `dependencies` / `dependenciesError`, `features`, `lockReason`, `set(field, value)`, `statements`,
   `previewError`, `destructive`, `transactional`, `ddl`, `setDdl()` / `handEdited` / `backToForm()`,
@@ -573,8 +607,16 @@ the earlier steps done, and the error names the step that failed.
   another, renamed by its OID, refused a drop while it owns a table and dropped after
   `REASSIGN OWNED`; `tst_session_servers::editsRolePostgres`: New Role… through `ObjectEditor`
   with a password that logs in, the Log holding only `PASSWORD '•••'`, a later change without the
-  password, a hand-typed DDL with the mask refused, Rename… and Drop… after a refused one. Later:
-  grants seen in the Privileges grid.
+  password, a hand-typed DDL with the mask refused, Rename… and Drop… after a refused one. MySQL
+  accounts (decision 266): `tst_mysql_dialect` plans users and roles for MySQL 8, MariaDB and
+  MySQL 5.7 (every clause, the masked display, rename, the admin option taken away with the
+  default roles set again, `SET DEFAULT ROLE` both ways, the checks, drops);
+  `tst_mysql_catalog::accounts` (MySQL 8.4 and 5.7, MariaDB 11.8 and 10.6): the groups, a role
+  and a user created and read back equal, the locked user refused and, unlocked, logging in with
+  its password, what runs as it, its DDL without the password, renamed and dropped;
+  `tst_session_servers::editsUserMySql`: New User… through `ObjectEditor` with a password logged
+  masked that logs in, a default role going with its role, the drop listing a view running as
+  it, a role's rename refused, Rename… and Drop…. Later: grants seen in the Privileges grid.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
   to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View…
@@ -600,7 +642,9 @@ the earlier steps done, and the error names the step that failed.
   Rename…, Drop…; `roleEditor` (PostgreSQL): New Role… with its name focused and Can log in
   ticked, a password masked in the statements with Open in Query Tab off, a membership, applied
   with the password field emptied and no Dependencies tab, Drop… offering to give its objects
-  away; light and dark screenshots. Later kinds add theirs.
+  away; `userEditor` (MySQL 8): New User… with the MySQL fields only, a password masked, a
+  default role, applied, Drop… naming the view running as it; light and dark screenshots. Later
+  kinds add theirs.
 
 ## 9. Not in v1
 
@@ -651,5 +695,8 @@ directly; ownership changes beyond `OWNER TO` in the form.
       and `dropRole()`, SCRAM-SHA-256 passwords masked everywhere (`DdlStep::display`), the role
       form with memberships, New Role… / Edit… / Rename… / Drop… with REASSIGN / DROP OWNED
       (decision 265). Built.
-    - **e1b.** MySQL and MariaDB users (and roles on MySQL 8 / MariaDB).
+    - **e1b.** MySQL and MariaDB users (and roles on MySQL 8 / MariaDB): the Users and Roles
+      groups, `AccountFeatures`, the user form (host, plugin, lock, expiry, lifetime, limits,
+      default roles), passwords sent as typed and masked, Drop… naming what runs as it (decision
+      266). Built.
   - **e2.** The Privileges grid with GRANT / REVOKE; PostgreSQL default privileges.

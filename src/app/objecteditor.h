@@ -26,11 +26,12 @@ bool isSystemSchema(const QString &driverId, const QString &schema);
 // statements once something is, or what was typed into it by hand (which then takes over until
 // backToForm()). Views and materialized views, functions and procedures (decision 257),
 // triggers and MySQL events (decision 259), sequences (decision 261), types (decision 262),
-// extensions (decision 263), PostgreSQL roles (decision 265); the other kinds join with their
-// slices. An object that belongs to an extension opens read-only.
+// extensions (decision 263), PostgreSQL roles (decision 265), MySQL / MariaDB users and roles
+// (decision 266); the other kinds join with their slices. An object that belongs to an
+// extension opens read-only.
 //   ObjectEditor { sessionId: tab.sessionId; path: tab.path }
 // A path whose last part has no name is an object to create in the schema / database before it
-// (a role: in the Roles group).
+// (a role or user: in the Roles or Users group).
 class ObjectEditor
     : public QObject
     , public QQmlParserStatus
@@ -71,7 +72,9 @@ class ObjectEditor
     // node for it) }. Roles: { name, canLogin, password ("•••" once one is typed, "" else: the
     // text typed is never given back), validUntil, connectionLimit, superuser, createDb,
     // createRole, inherit, replication, bypassRls, comment, memberOf and members: [{ role,
-    // admin }] }.
+    // admin }] }; MySQL / MariaDB users and roles add host, authPlugin ("" for the server's
+    // default), locked, passwordLifetime (-1: the server's default, 0: never), passwordExpired,
+    // maxQueries, maxUpdates, maxConnections, maxUserConnections (0: none) and defaultRoles.
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -98,8 +101,15 @@ class ObjectEditor
     // schemas one can go in.
     Q_PROPERTY(QVariantList extensions READ extensions NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList schemas READ schemas NOTIFY definitionChanged FINAL)
-    // Roles: every role of the server, to make memberships with.
+    // Roles and users: every role of the server, to make memberships with; MySQL / MariaDB: its
+    // users (a role's members) and authentication plugins, and how its accounts work: { hosts,
+    // roles, roleHosts, defaultRoles, singleDefaultRole, comments, passwordLifetime } as
+    // AccountFeatures has them, and `plainPassword`: a password goes as typed over a connection
+    // that is neither encrypted, nor through an SSH tunnel, nor to this computer.
     Q_PROPERTY(QStringList roles READ roles NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QStringList users READ users NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QStringList authPlugins READ authPlugins NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QVariantMap accounts READ accounts NOTIFY definitionChanged FINAL)
     // The statements hold a password, masked in `statements` and `ddl`: only Apply sends it
     // (not Open in Query Tab).
     Q_PROPERTY(bool secret READ hasSecret NOTIFY editsChanged FINAL)
@@ -166,6 +176,9 @@ public:
     QVariantList extensions() const;
     QStringList schemas() const { return m_schemas; }
     QStringList roles() const { return m_roles; }
+    QStringList users() const { return m_users; }
+    QStringList authPlugins() const { return m_authPlugins; }
+    QVariantMap accounts() const;
     bool hasSecret() const;
     QString callText() const;
     QVariantList dependencies() const;
@@ -262,7 +275,14 @@ private:
         QStringList schemas;
         Result<RoleDef> role;
         QStringList roles;
+        QStringList users;
+        QStringList authPlugins;
+        AccountFeatures accounts;
     };
+    // A role (PostgreSQL, MySQL, MariaDB) or a user (MySQL, MariaDB).
+    bool isAccount() const;
+    // The edit choices for accounts.
+    void setAccountChoices(const EditChoices &choices);
     bool isRoutine() const;
     // What a new object starts as (nothing is read for it but the edit choices).
     void startCreating();
@@ -310,6 +330,9 @@ private:
     std::optional<RoleDef> m_roleBefore;
     RoleDef m_roleAfter;
     QStringList m_roles;
+    QStringList m_users;
+    QStringList m_authPlugins;
+    AccountFeatures m_accounts;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

@@ -284,7 +284,8 @@ public:
     {
         return {.product = QStringLiteral("SQLite"),
                 .version = QString::fromLatin1(sqlite3_libversion()),
-                .versionNumber = sqlite3_libversion_number()};
+                .versionNumber = sqlite3_libversion_number(),
+                .encrypted = false};
     }
 
     std::shared_ptr<ICancelHandle> cancelHandle() override

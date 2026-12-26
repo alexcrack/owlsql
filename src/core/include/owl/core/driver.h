@@ -42,7 +42,7 @@ namespace owl {
 // 14: ICatalog::editChoices() (decision 217)
 // 15: ICatalog::search(), FoundObject (decision 221)
 // 16: ConnectionParams::tlsHostName (decision 229)
-inline constexpr int coreApiVersion = 28;
+inline constexpr int coreApiVersion = 29;
 
 struct SslOptions
 {
@@ -88,6 +88,8 @@ struct ServerInfo
     QString product; // "PostgreSQL", "MariaDB", "MySQL", "SQLite"
     QString version; // as reported, e.g. "17.2"
     int versionNumber = 0; // comparable number, e.g. 170002
+    // The connection to the server is encrypted (TLS); false for a local file (decision 266).
+    bool encrypted = false;
 };
 
 enum class Capability : quint8 {
