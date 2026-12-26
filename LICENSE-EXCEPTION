@@ -1,0 +1,42 @@
+OwlSql Plugin Exception, version 1.0
+
+Additional permission under section 7 of the GNU General Public License, version 3
+
+This exception applies to OwlSql, a program its copyright holders distribute under the GNU
+General Public License, version 3 or (at your option) any later version (the "GPL"), with a
+notice that this exception applies to it.
+
+1. Definitions
+
+"OwlSql" means the program covered by this exception, in source or object form, and any
+modified version of it.
+
+"Plugin Interface" means the files listed in the file PLUGIN-INTERFACE of an OwlSql release
+published by the OwlSql project, as that release publishes them, and the functions they declare
+that OwlSql's own libraries define. Files added to that list, or changed, in a modified version
+of OwlSql are not part of the Plugin Interface.
+
+"Plugin" means a separate work that:
+
+  a) OwlSql loads at run time as a shared library (a "plugin");
+  b) communicates with OwlSql only through the Plugin Interface; and
+  c) contains no material from OwlSql other than material from the Plugin Interface, such as
+     declarations, macros, inline functions and templates, and is not linked statically with
+     any part of OwlSql.
+
+A modified version of OwlSql, or a work containing one, is not a Plugin.
+
+2. Permission
+
+You may convey a Plugin under terms of your choice, and convey OwlSql combined with Plugins,
+provided that OwlSql itself is conveyed under the terms of the GPL with this exception. Loading,
+linking or otherwise combining a Plugin with OwlSql does not, by itself, require you to license
+the Plugin under the GPL or to convey its Corresponding Source.
+
+This exception does not change the terms of the GPL for OwlSql itself: every part of OwlSql,
+the Plugin Interface included, and every modified version of it, stays under the GPL.
+
+3. Modified versions
+
+If you modify OwlSql, you may extend this exception to your version, but you are not obliged
+to do so. If you do not wish to, delete this exception from your version.
