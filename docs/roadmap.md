@@ -223,7 +223,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
         as typed and masked, Drop… naming what runs as it (decision 266) — #102.
     - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.
 - [x] Licensing: the OwlSql Plugin Exception, `PLUGIN-INTERFACE`, the CLA and
-  `CONTRIBUTING.md` (decision 267).
+  `CONTRIBUTING.md` (decision 267) — #103.
 - [ ] Feature plugins: OwlCore and the app layer as shared libraries; a feature plugin interface
   (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
   API version, added to `PLUGIN-INTERFACE` (decision 267).
