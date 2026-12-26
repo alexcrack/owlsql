@@ -37,7 +37,8 @@ Rectangle {
     // An extension lists its objects (Members) where a view lists its columns.
     readonly property bool isExtension: objectEditor.kind === "extension"
     readonly property var members: isExtension ? objectEditor.values.members ?? [] : []
-    // A role: the server's (no schema); its statements may hold a password, sent only by Apply.
+    // A role or user: the server's (no schema); its statements may hold a password, sent only by
+    // Apply.
     readonly property bool isRole: objectEditor.kind === "role"
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
     readonly property int ddlSection: 5
@@ -45,7 +46,8 @@ Rectangle {
     // types, as overloads share a name.
     readonly property string tabTitle: {
         const values = objectEditor.loaded ? objectEditor.original : {};
-        let name = values.name ?? root.objectLabel;
+        // A MySQL account by its path's name@host.
+        let name = values.host ? root.objectLabel : values.name ?? root.objectLabel;
         if (root.isRoutine && (objectEditor.features.routineOverloads ?? false) && values.name)
             name += "(" + (values.arguments ?? []).filter(a => a.mode !== "OUT").map(a
                                                                                      => a.type).join(
@@ -145,6 +147,10 @@ Rectangle {
                                   role: {
                                       title: qsTr("Role"),
                                       icon: "user"
+                                  },
+                                  user: {
+                                      title: qsTr("User"),
+                                      icon: "user"
                                   }
 })
 
@@ -157,7 +163,8 @@ Rectangle {
                                                sequence: sequenceFormComponent,
                                                type: typeFormComponent,
                                                extension: extensionFormComponent,
-                                               role: roleFormComponent
+                                               role: roleFormComponent,
+                                               user: roleFormComponent
                                            })
 
                                                function kindTitle(kind: string): string {
@@ -410,7 +417,8 @@ Rectangle {
                                                            objectName:
                                                            "objectEditorDependenciesSection"
                                                            width: visible ? implicitWidth : 0
-                                                           // An event has none; a role's privileges come with the Privileges tab.
+                                                           // An event has none; a role's privileges come with the Privileges tab
+                                                           // (a MySQL user's lists what runs as it).
                                                            visible: !objectEditor.creating
                                                                     && objectEditor.kind
                                                                     !== "event" && !root.isRole

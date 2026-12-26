@@ -53,11 +53,23 @@ bool ObjectAction::isRoutine() const
     return kind() == kind::Function || kind() == kind::Procedure;
 }
 
+bool ObjectAction::isAccount() const
+{
+    return kind() == kind::Role || kind() == kind::User;
+}
+
 bool ObjectAction::canCascade() const
 {
     const IDialect *dia = dialect();
-    return m_action == u"drop" && kind() != kind::Role && dia
-        && dia->objectEditFeatures().dropCascade;
+    return m_action == u"drop" && !isAccount() && dia && dia->objectEditFeatures().dropCascade;
+}
+
+bool ObjectAction::canReassign() const
+{
+    // PostgreSQL's roles own objects; MySQL's accounts (engines with users) don't.
+    const IDialect *dia = dialect();
+    return m_action == u"drop" && kind() == kind::Role && dia && dia->objectEditFeatures().roles
+        && !dia->objectEditFeatures().users;
 }
 
 void ObjectAction::setReassignTo(const QString &role)
@@ -150,14 +162,20 @@ QString ObjectAction::lockReason() const
             return tr("Sequences can't be changed on this engine.");
         return {};
     }
-    if (kind() == kind::Role) {
+    if (isAccount()) {
         const IDialect *dia = dialect();
-        if (!dia || !dia->objectEditFeatures().roles)
-            return tr("Roles can't be changed on this engine.");
+        const bool user = kind() == kind::User;
+        const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+        if (user ? !f.users : !f.roles)
+            return user ? tr("Users can't be changed on this engine.")
+                        : tr("Roles can't be changed on this engine.");
         if (m_action != u"drop" && m_action != u"rename")
-            return tr("Roles are only renamed and dropped.");
+            return user ? tr("Users are only renamed and dropped.")
+                        : tr("Roles are only renamed and dropped.");
         if (m_loading)
-            return tr("Reading the role…");
+            return user ? tr("Reading the user…") : tr("Reading the role…");
+        if (!user && m_action == u"rename" && m_accounts.hosts)
+            return tr("MySQL and MariaDB can't rename a role.");
         return m_loadError;
     }
     if (kind() == kind::Extension) {
@@ -227,6 +245,8 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     m_type.reset();
     m_role.reset();
     m_roles.clear();
+    m_accounts = {};
+    m_definedObjects.clear();
     m_reassignTo.clear();
     m_dropOwned = false;
     m_value.clear();
@@ -237,7 +257,7 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
     ++m_token;
     emit targetChanged();
     const bool read = action == u"rename" || action == u"refresh"
-        || ((isRoutine() || kind() == kind::Role) && action == u"drop");
+        || ((isRoutine() || isAccount()) && action == u"drop");
     if (read && lockReason().isEmpty()) {
         Session *s = session();
         ConnectionWorker *worker = s->workerFor(m_path.find(kind::Database));
@@ -258,7 +278,9 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                             .sequence = fail(offline),
                             .type = fail(offline),
                             .role = fail(offline),
-                            .roles = {}};
+                            .roles = {},
+                            .accounts = {},
+                            .definedObjects = {}};
                 const QString k = target.last().kind;
                 if (c && (k == kind::Function || k == kind::Procedure))
                     answer.routine = c->catalog().routine(target);
@@ -270,10 +292,21 @@ void ObjectAction::prepare(const QString &sessionId, const QVariantList &path,
                     answer.sequence = c->catalog().sequence(target);
                 else if (c && k == kind::Type)
                     answer.type = c->catalog().type(target);
-                else if (c && k == kind::Role) {
+                else if (c && (k == kind::Role || k == kind::User)) {
                     answer.role = c->catalog().role(target);
-                    if (Result<EditChoices> choices = c->catalog().editChoices(target); choices)
+                    if (Result<EditChoices> choices = c->catalog().editChoices(target); choices) {
                         answer.roles = choices->roles;
+                        answer.accounts = choices->accounts;
+                    }
+                    // MySQL: what runs as the account (PostgreSQL lists nothing).
+                    if (Result<QList<DependencyDef>> used = c->catalog().dependencies(target);
+                        used) {
+                        for (const DependencyDef &d : *used) {
+                            const ObjectPath &p = d.object.path;
+                            answer.definedObjects << u"%1.%2 (%3)"_s.arg(
+                                p.find(kind::Database), p.last().name, p.last().kind);
+                        }
+                    }
                 } else if (c)
                     answer.view = c->catalog().view(target);
                 QMetaObject::invokeMethod(
@@ -320,11 +353,13 @@ void ObjectAction::loaded(quint64 token, const Read &read)
             m_type = *read.type;
         else
             m_loadError = read.type.error().toString();
-    } else if (kind() == kind::Role) {
+    } else if (isAccount()) {
         if (read.role)
             m_role = *read.role;
         else
             m_loadError = read.role.error().toString();
+        m_accounts = read.accounts;
+        m_definedObjects = read.definedObjects;
         // What its objects can go to: another role, not a predefined one.
         for (const QString &role : read.roles) {
             if (role != name() && !role.startsWith(u"pg_"_s))
@@ -354,15 +389,25 @@ void ObjectAction::replan()
             change.after.name = m_newName;
             m_plan = dia->routineChanges(change);
         }
-    } else if (dia && lockReason().isEmpty() && kind() == kind::Role) {
+    } else if (dia && lockReason().isEmpty() && isAccount()) {
+        const bool user = kind() == kind::User;
         if (m_action == u"drop" && m_role) {
-            m_plan = dia->dropRole(m_role->name, m_reassignTo, m_dropOwned);
+            m_plan = dia->dropRole(*m_role, user, m_accounts, m_reassignTo, m_dropOwned);
         } else if (m_action == u"rename" && m_role && !m_newName.isEmpty()
-                   && m_newName != m_role->name) {
+                   && m_newName != accountName(*m_role)) {
             RoleChange change;
             change.before = *m_role;
             change.after = *m_role;
-            change.after.name = m_newName;
+            change.user = user;
+            change.features = m_accounts;
+            // A MySQL account is renamed as name@host (its host can change too).
+            if (user ? m_accounts.hosts : m_accounts.roleHosts) {
+                const auto [newName, newHost] = splitAccountName(m_newName);
+                change.after.name = newName;
+                change.after.host = newHost;
+            } else {
+                change.after.name = m_newName;
+            }
             m_plan = dia->roleChanges(change);
         }
     } else if (dia && lockReason().isEmpty()) {
@@ -457,7 +502,7 @@ void ObjectAction::run()
         const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
         const bool keeps = (isRoutine() && f.routineRename)
             || (kind() == kind::Trigger && f.triggerRename) || kind() == kind::Sequence
-            || kind() == kind::Type || kind() == kind::Role;
+            || kind() == kind::Type || isAccount();
         if (!keeps)
             newPath.parts.last().oid.clear();
     }

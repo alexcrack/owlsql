@@ -1518,19 +1518,27 @@ private slots:
         QVERIFY(refused([](owl::RoleDef &x) { x.members << owl::RoleMembership{.role = {}}; }));
     }
 
+    static owl::RoleDef roleNamed(const QString &name)
+    {
+        owl::RoleDef role;
+        role.name = name;
+        return role;
+    }
+
     void dropRole()
     {
-        owl::Result<owl::DdlPlan> plan = m_dialect.dropRole(u"App"_s, {}, false);
+        owl::Result<owl::DdlPlan> plan
+            = m_dialect.dropRole(roleNamed(u"App"_s), false, {}, {}, false);
         QVERIFY(plan && plan->transactional);
         QCOMPARE(sql(plan), QStringList{u"DROP ROLE \"App\""_s});
         QVERIFY(plan->steps.first().destructive);
-        plan = m_dialect.dropRole(u"App"_s, u"postgres"_s, true);
+        plan = m_dialect.dropRole(roleNamed(u"App"_s), false, {}, u"postgres"_s, true);
         QCOMPARE(sql(plan),
                  (QStringList{u"REASSIGN OWNED BY \"App\" TO \"postgres\""_s,
                               u"DROP OWNED BY \"App\""_s, u"DROP ROLE \"App\""_s}));
         QVERIFY(std::ranges::all_of(plan->steps, &owl::DdlStep::destructive));
-        QVERIFY(!m_dialect.dropRole(u"App"_s, u"App"_s, false));
-        QVERIFY(!m_dialect.dropRole({}, {}, false));
+        QVERIFY(!m_dialect.dropRole(roleNamed(u"App"_s), false, {}, u"App"_s, false));
+        QVERIFY(!m_dialect.dropRole(roleNamed({}), false, {}, {}, false));
     }
 };
 

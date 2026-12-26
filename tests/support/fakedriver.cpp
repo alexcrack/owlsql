@@ -146,7 +146,10 @@ public:
                            .triggerFunctions = {},
                            .extensions = {},
                            .schemas = {},
-                           .roles = {}};
+                           .roles = {},
+                           .users = {},
+                           .authPlugins = {},
+                           .accounts = {}};
     }
 
     // Tables "a" and "b" of database "fake" whose name contains the text; "fail" fails.
@@ -205,7 +208,8 @@ public:
     {
         return {.product = QStringLiteral("Fake"),
                 .version = QStringLiteral("1.0"),
-                .versionNumber = 10000};
+                .versionNumber = 10000,
+                .encrypted = false};
     }
     std::shared_ptr<ICancelHandle> cancelHandle() override
     {

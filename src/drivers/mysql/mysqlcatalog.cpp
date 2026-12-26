@@ -186,6 +186,189 @@ bool MySqlCatalog::isMariaDb() const
     return m_conn.serverInfo().product == u"MariaDB";
 }
 
+AccountFeatures MySqlCatalog::accountFeatures() const
+{
+    const int version = m_conn.serverInfo().versionNumber;
+    if (isMariaDb())
+        return {.hosts = true,
+                .roles = true,
+                .roleHosts = false,
+                .defaultRoles = true,
+                .singleDefaultRole = true,
+                .comments = false,
+                .pluginVia = true,
+                .revokeAdmin = true,
+                .passwordLifetime = version >= 100403};
+    const bool roles = version >= 80000;
+    return {.hosts = true,
+            .roles = roles,
+            .roleHosts = roles,
+            .defaultRoles = roles,
+            .singleDefaultRole = false,
+            .comments = version >= 80021,
+            .pluginVia = false,
+            .revokeAdmin = false,
+            .passwordLifetime = true};
+}
+
+namespace {
+
+// MySQL 8 keeps roles as accounts: one made by CREATE ROLE is locked, its password expired and
+// empty; one granted to another account is a role however it was made (decision 266).
+const QString mysqlIsRole = u"((u.account_locked = 'Y' AND u.password_expired = 'Y' "
+                            "AND u.authentication_string = '') OR EXISTS (SELECT 1 FROM "
+                            "mysql.role_edges e WHERE e.FROM_USER = u.User "
+                            "AND e.FROM_HOST = u.Host))"_s;
+
+// The accounts the server makes for itself.
+bool isSystemAccount(const QString &user)
+{
+    return user == u"mysql.sys" || user == u"mysql.session" || user == u"mysql.infoschema"
+        || user == u"mariadb.sys";
+}
+
+QString accountOf(const Value &user, const Value &host)
+{
+    RoleDef def;
+    def.name = text(user);
+    def.host = text(host);
+    return accountName(def);
+}
+
+} // namespace
+
+Result<QList<ObjectNode>> MySqlCatalog::accounts(bool roles)
+{
+    const AccountFeatures f = accountFeatures();
+    QString sql;
+    if (isMariaDb())
+        sql = u"SELECT u.User, u.Host, IFNULL(JSON_VALUE(g.Priv, '$.account_locked'), 0) "
+              "FROM mysql.user u LEFT JOIN mysql.global_priv g "
+              "ON g.User = u.User AND g.Host = u.Host WHERE u.is_role = '%1' "
+              "ORDER BY u.User, u.Host"_s.arg(roles ? u"Y"_s : u"N"_s);
+    else if (f.roles)
+        sql = u"SELECT u.User, u.Host, u.account_locked = 'Y' FROM mysql.user u WHERE %1%2 "
+              "ORDER BY u.User, u.Host"_s.arg(roles ? QString() : u"NOT "_s, mysqlIsRole);
+    else if (roles)
+        return QList<ObjectNode>{};
+    else
+        sql = u"SELECT u.User, u.Host, u.account_locked = 'Y' FROM mysql.user u "
+              "ORDER BY u.User, u.Host"_s;
+    auto rows = query(m_conn, sql);
+    if (!rows)
+        return fail(rows.error());
+    QList<ObjectNode> out;
+    for (const Row &r : *rows) {
+        const QString account = roles && !f.roleHosts ? text(r.at(0)) : accountOf(r.at(0), r.at(1));
+        ObjectNode n
+            = node(roles ? kind::Role : kind::User, account, false, roles ? u"group" : u"");
+        n.isSystem = isSystemAccount(text(r.at(0)));
+        if (!roles && integer(r.at(2)) == 1)
+            n.badges.insert(u"locked"_s, true);
+        out.append(n);
+    }
+    return out;
+}
+
+Result<RoleDef> MySqlCatalog::role(const ObjectPath &path)
+{
+    if (path.isRoot() || (path.last().kind != kind::User && path.last().kind != kind::Role))
+        return fail(badPath(path));
+    const AccountFeatures f = accountFeatures();
+    const bool user = path.last().kind == kind::User;
+    const bool hosted = user || f.roleHosts;
+    auto [name, host]
+        = hosted ? splitAccountName(path.last().name) : std::pair{path.last().name, QString()};
+    const QList<Value> params{Value::text(name), Value::text(host)};
+    const bool mariadb = isMariaDb();
+    const QString comment = f.comments
+        ? u"JSON_UNQUOTE(JSON_EXTRACT(u.User_attributes, '$.metadata.comment'))"_s
+        : u"NULL"_s;
+    auto rows = query(
+        m_conn,
+        mariadb ? u"SELECT u.User, u.Host, u.plugin, "
+                  "IFNULL(JSON_VALUE(g.Priv, '$.account_locked'), 0), u.password_expired = 'Y', "
+                  "IFNULL(JSON_VALUE(g.Priv, '$.password_lifetime'), -1), u.max_questions, "
+                  "u.max_updates, u.max_connections, u.max_user_connections, NULL, "
+                  "u.default_role FROM mysql.user u LEFT JOIN mysql.global_priv g "
+                  "ON g.User = u.User AND g.Host = u.Host WHERE u.User = ? AND u.Host = ?"_s
+                : u"SELECT u.User, u.Host, u.plugin, u.account_locked = 'Y', "
+                  "u.password_expired = 'Y', IFNULL(u.password_lifetime, -1), u.max_questions, "
+                  "u.max_updates, u.max_connections, u.max_user_connections, %1, NULL "
+                  "FROM mysql.user u WHERE u.User = ? AND u.Host = ?"_s.arg(comment),
+        params);
+    if (!rows)
+        return fail(rows.error());
+    if (rows->isEmpty())
+        return fail(DbError::Category::Other,
+                    u"%1 %2 doesn't exist."_s.arg(user ? u"User"_s : u"Role"_s, path.last().name));
+    const Row &r = rows->first();
+    RoleDef def;
+    def.name = text(r.at(0));
+    def.host = hosted ? text(r.at(1)) : QString();
+    def.authPlugin = user ? text(r.at(2)) : QString();
+    def.locked = integer(r.at(3)) == 1;
+    def.passwordExpired = integer(r.at(4)) == 1;
+    def.passwordLifetime = static_cast<int>(integer(r.at(5)));
+    if (r.at(5).isNull())
+        def.passwordLifetime = -1;
+    def.maxQueries = static_cast<int>(integer(r.at(6)));
+    def.maxUpdates = static_cast<int>(integer(r.at(7)));
+    def.maxConnections = static_cast<int>(integer(r.at(8)));
+    def.maxUserConnections = static_cast<int>(integer(r.at(9)));
+    def.comment = text(r.at(10));
+    if (!user) { // a role's login settings aren't its own to change
+        def.locked = false;
+        def.passwordExpired = false;
+        def.passwordLifetime = -1;
+    }
+    if (!f.roles)
+        return def;
+
+    // The roles it has and the accounts having it; on MariaDB a role's member may be a role
+    // (no host), and its default role is in mysql.user.
+    QString memberOf;
+    QString members;
+    QString defaults;
+    if (mariadb) {
+        memberOf = u"SELECT Role, '', Admin_option = 'Y' FROM mysql.roles_mapping "
+                   "WHERE User = ? AND Host = ? ORDER BY 1"_s;
+        members = u"SELECT User, Host, Admin_option = 'Y' FROM mysql.roles_mapping "
+                  "WHERE Role = ? AND ? = '' ORDER BY 1, 2"_s;
+        if (const QString role = text(r.at(11)); !role.isEmpty())
+            def.defaultRoles << role;
+    } else {
+        memberOf = u"SELECT FROM_USER, FROM_HOST, WITH_ADMIN_OPTION = 'Y' FROM mysql.role_edges "
+                   "WHERE TO_USER = ? AND TO_HOST = ? ORDER BY 1, 2"_s;
+        members = u"SELECT TO_USER, TO_HOST, WITH_ADMIN_OPTION = 'Y' FROM mysql.role_edges "
+                  "WHERE FROM_USER = ? AND FROM_HOST = ? ORDER BY 1, 2"_s;
+        defaults = u"SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles "
+                   "WHERE USER = ? AND HOST = ? ORDER BY 1, 2"_s;
+    }
+    auto granted = query(m_conn, memberOf, params);
+    if (!granted)
+        return fail(granted.error());
+    for (const Row &m : *granted)
+        def.memberOf << RoleMembership{.role = accountOf(m.at(0), m.at(1)),
+                                       .admin = integer(m.at(2)) == 1};
+    if (!user) {
+        auto having = query(m_conn, members, params);
+        if (!having)
+            return fail(having.error());
+        for (const Row &m : *having)
+            def.members << RoleMembership{.role = accountOf(m.at(0), m.at(1)),
+                                          .admin = integer(m.at(2)) == 1};
+    }
+    if (!defaults.isEmpty()) {
+        auto rows2 = query(m_conn, defaults, params);
+        if (!rows2)
+            return fail(rows2.error());
+        for (const Row &d : *rows2)
+            def.defaultRoles << accountOf(d.at(0), d.at(1));
+    }
+    return def;
+}
+
 // Tables and views of every database but the system ones (decision 221). Names are lowercased
 // for the comparison: information_schema's collation depends on lower_case_table_names.
 Result<QList<FoundObject>> MySqlCatalog::search(const QString &typed, int limit)
@@ -289,8 +472,16 @@ Result<QList<ObjectNode>> MySqlCatalog::children(const ObjectPath &path)
                 n.badges.insert(QStringLiteral("current"), true);
             out.append(n);
         }
+        // The server's accounts (decision 266): read when opened, as reading them needs SELECT
+        // on the mysql schema.
+        out << groupNode(group::Users);
+        if (accountFeatures().roles)
+            out << groupNode(group::Roles);
         return out;
     }
+    if (path.depth() == 1 && path.last().kind == kind::Group
+        && (path.last().name == group::Users || path.last().name == group::Roles))
+        return accounts(path.last().name == group::Roles);
 
     const ObjectRef &last = path.last();
     const QString db = path.find(kind::Database);
@@ -503,6 +694,31 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
         u"multipolygon"_s,
         u"geometrycollection"_s,
     };
+    if (path.depth() >= 1 && path.parts.first().kind == kind::Group
+        && (path.parts.first().name == group::Users || path.parts.first().name == group::Roles)) {
+        // Accounts (decision 266): the roles and users to grant, the plugins to log in with.
+        EditChoices choices;
+        choices.accounts = accountFeatures();
+        auto plugins = query(m_conn,
+                             u"SELECT PLUGIN_NAME FROM information_schema.PLUGINS "
+                             "WHERE PLUGIN_TYPE = 'AUTHENTICATION' "
+                             "AND PLUGIN_STATUS = 'ACTIVE' "
+                             "AND PLUGIN_NAME <> 'mysql_old_password' ORDER BY 1"_s);
+        if (!plugins)
+            return fail(plugins.error());
+        for (const Row &r : *plugins)
+            choices.authPlugins << text(r.at(0));
+        for (const bool roles : {true, false}) {
+            Result<QList<ObjectNode>> nodes = accounts(roles);
+            if (!nodes)
+                return fail(nodes.error());
+            for (const ObjectNode &n : *nodes) {
+                if (!n.isSystem)
+                    (roles ? choices.roles : choices.users) << n.ref.name;
+            }
+        }
+        return choices;
+    }
     // A trigger's table to pick: the database's base tables (MySQL has no triggers on views).
     QStringList tables;
     const QString db = path.find(kind::Database);
@@ -524,11 +740,49 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .triggerFunctions = {},
                        .extensions = {},
                        .schemas = {},
-                       .roles = {}};
+                       .roles = {},
+                       .users = {},
+                       .authPlugins = {},
+                       .accounts = {}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)
 {
+    if (!path.isRoot() && (path.last().kind == kind::User || path.last().kind == kind::Role)) {
+        // The views, routines, triggers and events running as the account (their DEFINER):
+        // they fail once it is dropped (decision 266).
+        if (path.last().kind == kind::Role && !accountFeatures().roleHosts)
+            return QList<DependencyDef>{};
+        const Value definer = Value::text(path.last().name);
+        auto rows = query(
+            m_conn,
+            u"SELECT TABLE_SCHEMA, 'view', TABLE_NAME FROM information_schema.VIEWS "
+            "WHERE DEFINER = ? UNION ALL SELECT ROUTINE_SCHEMA, LOWER(ROUTINE_TYPE), ROUTINE_NAME "
+            "FROM information_schema.ROUTINES WHERE DEFINER = ? UNION ALL "
+            "SELECT TRIGGER_SCHEMA, 'trigger', TRIGGER_NAME FROM information_schema.TRIGGERS "
+            "WHERE DEFINER = ? UNION ALL SELECT EVENT_SCHEMA, 'event', EVENT_NAME "
+            "FROM information_schema.EVENTS WHERE DEFINER = ? ORDER BY 1, 2, 3"_s,
+            {definer, definer, definer, definer});
+        if (!rows)
+            return fail(rows.error());
+        QList<DependencyDef> out;
+        for (const Row &r : *rows) {
+            static const QHash<QString, std::pair<QLatin1StringView, QLatin1StringView>> kinds{
+                {u"view"_s, {kind::View, group::Views}},
+                {u"function"_s, {kind::Function, group::Functions}},
+                {u"procedure"_s, {kind::Procedure, group::Procedures}},
+                {u"trigger"_s, {kind::Trigger, group::Triggers}},
+                {u"event"_s, {kind::Event, group::Events}}};
+            const auto [kindName, groupName] = kinds.value(text(r.at(1)));
+            const ObjectPath found
+                = ObjectPath{}
+                      .child({.kind = kind::Database, .name = text(r.at(0)), .oid = {}})
+                      .child({.kind = kind::Group, .name = groupName, .oid = {}})
+                      .child({.kind = kindName, .name = text(r.at(2)), .oid = {}});
+            out.append({.usedBy = true, .object = {.path = found, .icon = iconFor(kindName)}});
+        }
+        return out;
+    }
     if (!path.isRoot() && path.last().kind == kind::Function) {
         // The views calling a stored function (VIEW_ROUTINE_USAGE, MySQL 8.0.13+); what a
         // routine's body uses isn't recorded.
@@ -1038,6 +1292,22 @@ Result<QString> MySqlCatalog::ddl(const ObjectPath &path)
     if (path.isRoot())
         return fail(badPath(path));
     const ObjectRef &last = path.last();
+    if (last.kind == kind::User || last.kind == kind::Role) {
+        // As the dialect would create it (no password: SHOW CREATE USER would show its hash).
+        Result<RoleDef> def = role(path);
+        if (!def)
+            return fail(def.error());
+        Result<DdlPlan> plan = dialect().roleChanges({.before = {},
+                                                      .after = *def,
+                                                      .user = last.kind == kind::User,
+                                                      .features = accountFeatures()});
+        if (!plan)
+            return fail(plan.error());
+        QStringList statements;
+        for (const DdlStep &step : plan->steps)
+            statements << step.shown();
+        return statements.join(u";\n"_s) + u";\n"_s;
+    }
     const QString db = path.find(kind::Database);
     const QString name = qualified(db, last.name);
 

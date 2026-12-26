@@ -7,6 +7,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -644,7 +645,11 @@ ObjectEditFeatures MySqlDialect::objectEditFeatures() const
             .triggerInsteadOf = false,
             .sequences = true,
             .sequenceTypes = false,
-            .sequenceOwner = false};
+            .sequenceOwner = false,
+            .types = false,
+            .extensions = false,
+            .roles = true,
+            .users = true};
 }
 
 namespace {
@@ -1005,6 +1010,218 @@ Result<DdlPlan> MySqlDialect::sequenceChanges(const SequenceChange &change) cons
         plan.steps << step(u"RENAME TABLE %1 TO %2"_s.arg(old, name));
     if (after.comment != before.comment)
         plan.steps << step(u"ALTER TABLE %1 %2"_s.arg(name, comment));
+    return plan;
+}
+
+namespace {
+
+// An account as GRANT and ALTER USER take it: 'name'@'host', or 'name' for one without a host
+// (MariaDB's roles). `account` as the tree names it (name@host).
+QString accountSql(const MySqlDialect &dialect, const QString &account, bool hosted)
+{
+    const auto [name, host] = hosted ? splitAccountName(account) : std::pair{account, QString()};
+    QString sql = dialect.quoteLiteral(Value::text(name));
+    if (hosted)
+        sql += u'@' + dialect.quoteLiteral(Value::text(host));
+    return sql;
+}
+
+// IDENTIFIED … for a new password and / or plugin; `password` is what the statement carries
+// (the real one, or the mask for its display text).
+QString identified(const MySqlDialect &dialect, const RoleDef &after, bool pluginChanged,
+                   const QString &password, bool via)
+{
+    const QString plugin = after.authPlugin;
+    const QString pw = dialect.quoteLiteral(Value::text(password));
+    if (plugin.isEmpty() || !pluginChanged)
+        return password.isEmpty() && !pluginChanged ? QString() : u"IDENTIFIED BY "_s + pw;
+    if (via)
+        return password.isEmpty() ? u"IDENTIFIED VIA "_s + plugin
+                                  : u"IDENTIFIED VIA %1 USING PASSWORD(%2)"_s.arg(plugin, pw);
+    return password.isEmpty() ? u"IDENTIFIED WITH "_s + plugin
+                              : u"IDENTIFIED WITH %1 BY %2"_s.arg(plugin, pw);
+}
+
+QString passwordLifetime(int days)
+{
+    if (days < 0)
+        return u"PASSWORD EXPIRE DEFAULT"_s;
+    if (days == 0)
+        return u"PASSWORD EXPIRE NEVER"_s;
+    return u"PASSWORD EXPIRE INTERVAL %1 DAY"_s.arg(days);
+}
+
+QStringList sorted(QStringList list)
+{
+    list.sort();
+    return list;
+}
+
+} // namespace
+
+Result<DdlPlan> MySqlDialect::roleChanges(const RoleChange &change) const
+{
+    if (Result<void> ok = checkRoleChange(change); !ok)
+        return fail(ok.error());
+    const AccountFeatures &f = change.features;
+    const bool user = change.user;
+    const bool hosted = user ? f.hosts : f.roleHosts;
+    const RoleDef &after = change.after;
+    // What a new account has without saying.
+    const RoleDef before = change.creates() ? RoleDef{} : change.before;
+    const QString self = accountSql(*this, accountName(after), hosted);
+    const QString what = user ? u"USER"_s : u"ROLE"_s;
+    DdlPlan plan;
+    plan.transactional = false;
+    if (!change.creates() && accountName(after) != accountName(change.before)) {
+        if (!user) // MySQL 8.4: "Renaming of a role identifier is forbidden"
+            return fail(DbError::Category::Unsupported,
+                        u"MySQL and MariaDB can't rename a role."_s);
+        plan.steps << step(u"RENAME USER %1 TO %2"_s.arg(
+            accountSql(*this, accountName(change.before), hosted), self));
+    }
+
+    // One CREATE / ALTER with the clauses that changed: identification, limits, lock, the
+    // password's lifetime and the comment, in the order both servers take them.
+    QStringList clauses;
+    QStringList shown;
+    if (user) {
+        const bool pluginChanged = after.authPlugin != before.authPlugin;
+        const QString real = identified(*this, after, pluginChanged, after.password, f.pluginVia);
+        if (!real.isEmpty()) {
+            clauses << real;
+            shown << identified(*this, after, pluginChanged,
+                                after.password.isEmpty() ? QString() : maskedPassword.toString(),
+                                f.pluginVia);
+        }
+        QStringList limits;
+        const auto limit = [&limits](int now, int was, const QString &keyword) {
+            if (now != was)
+                limits << u"%1 %2"_s.arg(keyword).arg(now);
+        };
+        limit(after.maxQueries, before.maxQueries, u"MAX_QUERIES_PER_HOUR"_s);
+        limit(after.maxUpdates, before.maxUpdates, u"MAX_UPDATES_PER_HOUR"_s);
+        limit(after.maxConnections, before.maxConnections, u"MAX_CONNECTIONS_PER_HOUR"_s);
+        limit(after.maxUserConnections, before.maxUserConnections, u"MAX_USER_CONNECTIONS"_s);
+        QStringList rest;
+        if (!limits.isEmpty())
+            rest << u"WITH "_s + limits.join(u' ');
+        if (after.locked != before.locked)
+            rest << (after.locked ? u"ACCOUNT LOCK"_s : u"ACCOUNT UNLOCK"_s);
+        if (after.passwordLifetime != before.passwordLifetime)
+            rest << passwordLifetime(after.passwordLifetime);
+        clauses << rest;
+        shown << rest;
+    }
+    if (after.comment != before.comment && f.comments) {
+        const QString comment = u"COMMENT "_s + quoteLiteral(Value::text(after.comment));
+        if (user || !change.creates()) {
+            clauses << comment;
+            shown << comment;
+        }
+    }
+    if (change.creates()) {
+        const QString head = u"CREATE %1 %2"_s.arg(what, self);
+        DdlStep create = step(clauses.isEmpty() || !user ? head : head + u' ' + clauses.join(u' '));
+        if (user && !after.password.isEmpty())
+            create.display = head + u' ' + shown.join(u' ');
+        plan.steps << create;
+        if (!user && after.comment != before.comment && f.comments)
+            plan.steps << step(
+                u"ALTER USER %1 COMMENT %2"_s.arg(self, quoteLiteral(Value::text(after.comment))));
+    } else if (!clauses.isEmpty()) {
+        const QString head = u"ALTER USER "_s + self;
+        DdlStep alter = step(head + u' ' + clauses.join(u' '));
+        if (!after.password.isEmpty())
+            alter.display = head + u' ' + shown.join(u' ');
+        plan.steps << alter;
+    }
+    // A new password ends an expiry, so it is asked for again after it.
+    if (user && after.passwordExpired && (!before.passwordExpired || !after.password.isEmpty()))
+        plan.steps << step(u"ALTER USER %1 PASSWORD EXPIRE"_s.arg(self));
+
+    // Roles: what goes first, then what comes. Of `granted` (a role) to `member`. MySQL has no
+    // REVOKE ADMIN OPTION FOR: the role is revoked and granted again without it.
+    QList<DdlStep> revokes;
+    QList<DdlStep> grants;
+    bool regranted = false; // MySQL forgets a revoked role's default: set them again
+    const auto membership
+        = [&](const QString &granted, const QString &member, bool memberHosted,
+              const std::optional<RoleMembership> &was, const std::optional<RoleMembership> &now) {
+              const QString role = accountSql(*this, granted, f.roleHosts);
+              const QString who = accountSql(*this, member, memberHosted);
+              const QString grant = u"GRANT %1 TO %2"_s.arg(role, who);
+              if (was && !now) {
+                  revokes << step(u"REVOKE %1 FROM %2"_s.arg(role, who));
+              } else if (was && now && was->admin && !now->admin) {
+                  if (f.revokeAdmin) { // MariaDB
+                      revokes << step(u"REVOKE ADMIN OPTION FOR %1 FROM %2"_s.arg(role, who));
+                  } else {
+                      revokes << step(u"REVOKE %1 FROM %2"_s.arg(role, who));
+                      grants << step(grant);
+                      regranted = true;
+                  }
+              } else if (now && (!was || (now->admin && !was->admin))) {
+                  grants << step(grant + (now->admin ? u" WITH ADMIN OPTION"_s : QString()));
+              }
+          };
+    const auto find = [](const QList<RoleMembership> &list,
+                         const QString &role) -> std::optional<RoleMembership> {
+        const auto it = std::ranges::find(list, role, &RoleMembership::role);
+        return it == list.end() ? std::nullopt : std::optional<RoleMembership>(*it);
+    };
+    const auto names = [](const QList<RoleMembership> &was, const QList<RoleMembership> &now) {
+        QStringList roles;
+        for (const QList<RoleMembership> *list : {&was, &now}) {
+            for (const RoleMembership &m : *list) {
+                if (!roles.contains(m.role))
+                    roles << m.role;
+            }
+        }
+        return roles;
+    };
+    const QString me = accountName(after);
+    for (const QString &role : names(before.memberOf, after.memberOf))
+        membership(role, me, hosted, find(before.memberOf, role), find(after.memberOf, role));
+    // A role's members: users (name@host) or, on MariaDB, roles (a name).
+    for (const QString &member : names(before.members, after.members))
+        membership(me, member, f.hosts && member.contains(u'@'), find(before.members, member),
+                   find(after.members, member));
+    plan.steps << revokes << grants;
+
+    if (user && f.defaultRoles
+        && (sorted(after.defaultRoles) != sorted(before.defaultRoles)
+            || (regranted && !after.defaultRoles.isEmpty()))) {
+        QStringList roles;
+        for (const QString &role : after.defaultRoles)
+            roles << accountSql(*this, role, f.roleHosts);
+        plan.steps << step(
+            u"SET DEFAULT ROLE %1 %2 %3"_s.arg(roles.isEmpty() ? u"NONE"_s : roles.join(u", "_s),
+                                               f.singleDefaultRole ? u"FOR"_s : u"TO"_s, self));
+    }
+    return plan;
+}
+
+Result<DdlPlan> MySqlDialect::dropRole(const RoleDef &role, bool user,
+                                       const AccountFeatures &features, const QString &reassignTo,
+                                       bool dropOwned) const
+{
+    if (role.name.isEmpty())
+        return fail(DbError::Category::Other, u"Nothing to drop."_s);
+    if (!reassignTo.isEmpty() || dropOwned)
+        return fail(DbError::Category::Unsupported,
+                    u"MySQL accounts own nothing to give away or drop."_s);
+    const QString name = accountName(role);
+    const QString what = user ? u"USER"_s : u"ROLE"_s;
+    DdlPlan plan;
+    plan.transactional = false;
+    plan.steps << DdlStep{
+        .sql = u"DROP %1 %2"_s.arg(
+            what, accountSql(*this, name, user ? features.hosts : features.roleHosts)),
+        .destructive = true,
+        .note = u"Drops %1 %2"_s.arg(user ? u"user"_s : u"role"_s, name),
+        .failIfRows = false,
+        .display = {}};
     return plan;
 }
 

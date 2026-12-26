@@ -373,6 +373,7 @@ Result<void> PgConnection::open(const ConnectionParams &params)
     m_info.version
         = QString::fromUtf8(PQparameterStatus(m_conn, "server_version")).section(u' ', 0, 0);
     m_info.versionNumber = PQserverVersion(m_conn);
+    m_info.encrypted = PQsslInUse(m_conn) == 1;
 
     QMutexLocker lock(&m_cancel->mutex);
     m_cancel->cancel = PQcancelCreate(m_conn);

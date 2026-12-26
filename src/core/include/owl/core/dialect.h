@@ -317,12 +317,19 @@ struct RoleChange
 {
     RoleDef before;
     RoleDef after;
+    // MySQL, MariaDB (decision 266): a user (CREATE / ALTER / DROP USER) rather than a role,
+    // and how the server's accounts work (from its edit choices).
+    bool user = false;
+    AccountFeatures features{};
 
     bool creates() const { return before.name.isEmpty(); }
 };
 
 // Checks a role edit: a name, a connection limit of -1 or more, and memberships naming other
-// roles, each once.
+// roles, each once; MySQL and MariaDB's accounts (decision 266): a host for a user (and a
+// MySQL 8 role), limits of 0 or more, a lifetime of -1 or more, default roles among the roles
+// granted (one on MariaDB), a password to end an expiry or to change the plugin with (but to a
+// socket plugin), no comment where the server keeps none.
 Result<void> checkRoleChange(const RoleChange &change);
 
 // Which object edits an engine's dialect can express (specs/database-objects.md §4); grows
@@ -385,9 +392,12 @@ struct ObjectEditFeatures
     // Extensions (PostgreSQL) are created, updated, moved to another schema, commented and
     // dropped (decision 263).
     bool extensions = false;
-    // Roles (PostgreSQL) are created, changed, renamed, given members and dropped (decision
-    // 265).
+    // Roles (PostgreSQL; MySQL 8, MariaDB) are created, changed, renamed, given members and
+    // dropped (decisions 265, 266).
     bool roles = false;
+    // Users (MySQL, MariaDB: accounts, name@host) are created, changed, renamed, granted roles
+    // and dropped (decision 266).
+    bool users = false;
 };
 
 // SQL knowledge of one engine. Pure and thread-safe: no I/O, callable from any thread
@@ -455,12 +465,14 @@ public:
     // Extensions (decision 263); only where objectEditFeatures().extensions. Dropped through
     // dropObject().
     virtual Result<DdlPlan> extensionChanges(const ExtensionChange &change) const = 0;
-    // Roles (decision 265); only where objectEditFeatures().roles. A new password is sent hashed
-    // and shown masked (the step's `display`). dropRole(): DROP ROLE, after REASSIGN OWNED BY …
-    // TO `reassignTo` (unless "") and DROP OWNED BY (when `dropOwned`), which act on the
-    // connection's database (and the server's shared objects).
+    // Roles (decision 265) and users (decision 266); only where objectEditFeatures().roles /
+    // .users. A new password is shown masked (the step's `display`); PostgreSQL sends it
+    // hashed. dropRole(): DROP ROLE (or USER), after REASSIGN OWNED BY … TO `reassignTo`
+    // (unless "") and DROP OWNED BY (when `dropOwned`), which act on the connection's database
+    // (and the server's shared objects; PostgreSQL only).
     virtual Result<DdlPlan> roleChanges(const RoleChange &change) const = 0;
-    virtual Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
+    virtual Result<DdlPlan> dropRole(const RoleDef &role, bool user,
+                                     const AccountFeatures &features, const QString &reassignTo,
                                      bool dropOwned) const
         = 0;
     // Completion (sql-editor.md §4): whether a name must be quoted to be read as written — not a
@@ -523,7 +535,8 @@ public:
     Result<DdlPlan> typeChanges(const TypeChange &change) const override; // unsupported
     Result<DdlPlan> extensionChanges(const ExtensionChange &change) const override; // unsupported
     Result<DdlPlan> roleChanges(const RoleChange &change) const override; // unsupported
-    Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
+    Result<DdlPlan> dropRole(const RoleDef &role, bool user, const AccountFeatures &features,
+                             const QString &reassignTo,
                              bool dropOwned) const override; // unsupported
     // Not a letter or '_' followed by letters, digits, '_' and '$', or a reserved word.
     bool needsQuoting(QStringView name) const override;

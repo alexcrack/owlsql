@@ -113,6 +113,8 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
             return QStringLiteral("columns");
         if (detail == group::Roles)
             return QStringLiteral("users");
+        if (detail == group::Users)
+            return QStringLiteral("user");
         static const QHash<QString, QLatin1StringView> childKind{
             {group::Tables, kind::Table},
             {group::Views, kind::View},
@@ -150,6 +152,8 @@ QString iconFor(QAnyStringView kind, QAnyStringView detail)
         return QStringLiteral("calendar-event");
     if (kind == kind::Role) // a role that can't log in is a group of users
         return detail == u"group" ? QStringLiteral("users") : QStringLiteral("user");
+    if (kind == kind::User)
+        return QStringLiteral("user");
     if (kind == kind::Column)
         return detail == u"primary" ? QStringLiteral("key") : QStringLiteral("table-column");
     if (kind == kind::Index)
@@ -292,6 +296,19 @@ Result<ExtensionDef> ICatalog::extension(const ObjectPath &path)
     (void)path;
     return fail(DbError::Category::Unsupported,
                 QStringLiteral("Extensions are not available for this engine."));
+}
+
+QString accountName(const RoleDef &role)
+{
+    return role.host.isEmpty() ? role.name : role.name + u'@' + role.host;
+}
+
+std::pair<QString, QString> splitAccountName(const QString &account)
+{
+    const qsizetype at = account.lastIndexOf(u'@');
+    if (at < 0)
+        return {account, QString()};
+    return {account.left(at), account.mid(at + 1)};
 }
 
 Result<RoleDef> ICatalog::role(const ObjectPath &path)

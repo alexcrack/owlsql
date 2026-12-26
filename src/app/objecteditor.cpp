@@ -193,6 +193,16 @@ QVariantList membershipList(const QList<RoleMembership> &list)
 QVariantMap roleMap(const RoleDef &r)
 {
     return {{u"name"_s, r.name},
+            {u"host"_s, r.host},
+            {u"authPlugin"_s, r.authPlugin},
+            {u"locked"_s, r.locked},
+            {u"passwordLifetime"_s, r.passwordLifetime},
+            {u"passwordExpired"_s, r.passwordExpired},
+            {u"maxQueries"_s, r.maxQueries},
+            {u"maxUpdates"_s, r.maxUpdates},
+            {u"maxConnections"_s, r.maxConnections},
+            {u"maxUserConnections"_s, r.maxUserConnections},
+            {u"defaultRoles"_s, r.defaultRoles},
             {u"canLogin"_s, r.canLogin},
             {u"password"_s, r.password.isEmpty() ? QString() : maskedPassword.toString()},
             {u"validUntil"_s, r.validUntil},
@@ -474,14 +484,14 @@ void ObjectEditor::start()
     }
     if (kind() != kind::View && kind() != kind::MaterializedView && !isRoutine()
         && kind() != kind::Trigger && kind() != kind::Event && kind() != kind::Sequence
-        && kind() != kind::Type && kind() != kind::Extension && kind() != kind::Role) {
+        && kind() != kind::Type && kind() != kind::Extension && !isAccount()) {
         setError(tr("Objects of this kind can't be opened here yet."));
         return;
     }
     watch();
     if (isCreating()
         && (kind() == kind::Trigger || kind() == kind::Event || kind() == kind::Sequence
-            || kind() == kind::Type || kind() == kind::Extension || kind() == kind::Role)) {
+            || kind() == kind::Type || kind() == kind::Extension || isAccount())) {
         setLoading(false);
         setError({});
         if (!m_triggerBefore && !m_eventBefore && !m_sequenceBefore && !m_typeBefore
@@ -578,7 +588,10 @@ void ObjectEditor::start()
                       .extensions = {},
                       .schemas = {},
                       .role = fail(offline),
-                      .roles = {}};
+                      .roles = {},
+                      .users = {},
+                      .authPlugins = {},
+                      .accounts = {}};
         if (c) {
             const QString k = path.last().kind;
             const bool routine = k == kind::Function || k == kind::Procedure;
@@ -612,14 +625,17 @@ void ObjectEditor::start()
                     read.parts.last().oid = result.extension->oid;
                 result.ddl = c->catalog().ddl(read);
                 result.dependencies = c->catalog().dependencies(read);
-            } else if (k == kind::Role) {
-                // The server's: nothing depends on it in the editor's sense (privileges come
-                // with the Privileges tab).
+            } else if (k == kind::Role || k == kind::User) {
+                // The server's: on PostgreSQL nothing depends on it in the editor's sense
+                // (privileges come with the Privileges tab); on MySQL, what runs as it.
                 result.role = c->catalog().role(path);
                 if (result.role && !result.role->oid.isEmpty())
                     read.parts.last().oid = result.role->oid;
                 result.ddl = c->catalog().ddl(read);
-                result.dependencies = QList<DependencyDef>();
+                result.dependencies = c->catalog().dependencies(read);
+                if (!result.dependencies
+                    && result.dependencies.error().category == DbError::Category::Unsupported)
+                    result.dependencies = QList<DependencyDef>();
             } else if (routine) {
                 result.routine = c->catalog().routine(path);
                 if (result.routine && !result.routine->oid.isEmpty())
@@ -632,12 +648,12 @@ void ObjectEditor::start()
                 result.dependencies = c->catalog().dependencies(read);
             }
             // An extension's own objects open read-only.
-            if (k != kind::Extension && k != kind::Role) {
+            if (k != kind::Extension && k != kind::Role && k != kind::User) {
                 if (Result<QString> owner = c->catalog().extensionOf(read); owner)
                     result.extensionOf = *owner;
             }
             if (routine || k == kind::MaterializedView || k == kind::Trigger || k == kind::Sequence
-                || k == kind::Type || k == kind::Extension || k == kind::Role) {
+                || k == kind::Type || k == kind::Extension || k == kind::Role || k == kind::User) {
                 if (Result<EditChoices> choices = c->catalog().editChoices(path); choices) {
                     result.indexMethods = choices->indexMethods;
                     result.types = choices->types;
@@ -647,6 +663,9 @@ void ObjectEditor::start()
                     result.extensions = choices->extensions;
                     result.schemas = choices->schemas;
                     result.roles = choices->roles;
+                    result.users = choices->users;
+                    result.authPlugins = choices->authPlugins;
+                    result.accounts = choices->accounts;
                 }
             }
         }
@@ -706,7 +725,7 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_extensionAfter = *result.extension;
         m_extensions = result.extensions;
         m_schemas = result.schemas;
-    } else if (kind() == kind::Role) {
+    } else if (isAccount()) {
         if (!result.role) {
             setError(result.role.error().toString());
             return;
@@ -714,6 +733,9 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_roleBefore = *result.role;
         m_roleAfter = *result.role;
         m_roles = result.roles;
+        m_users = result.users;
+        m_authPlugins = result.authPlugins;
+        m_accounts = result.accounts;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -770,6 +792,8 @@ void ObjectEditor::loadChoices()
                 self->m_extensions = choices.extensions;
                 self->m_schemas = choices.schemas;
                 self->m_roles = choices.roles;
+                if (self->isAccount())
+                    self->setAccountChoices(choices);
                 emit self->definitionChanged();
             },
             Qt::QueuedConnection);
@@ -812,11 +836,14 @@ void ObjectEditor::startCreating()
         // Picked in the form from what the server has; the default version and schema.
         m_extensionBefore = ExtensionDef{};
         m_extensionAfter = ExtensionDef{};
-    } else if (kind() == kind::Role) {
-        // A role that logs in, as most new ones are; the rest as CREATE ROLE has it.
+    } else if (isAccount()) {
+        // A role that logs in, as most new ones are; the rest as CREATE ROLE has it. A MySQL
+        // user from any host ('%'; a MySQL 8 role too, once the choices say roles have one).
         m_roleBefore = RoleDef{};
         m_roleAfter = RoleDef{};
         m_roleAfter.canLogin = true;
+        if (kind() == kind::User)
+            m_roleAfter.host = u"%"_s;
     } else {
         // Every day from now, kept enabled.
         EventDef def;
@@ -833,8 +860,8 @@ void ObjectEditor::startCreating()
     m_dependenciesError.clear();
     emit definitionChanged();
     editsUpdated();
-    if (kind() == kind::Trigger || kind() == kind::Type || kind() == kind::Extension
-        || kind() == kind::Role || (kind() == kind::Sequence && f.sequenceOwner))
+    if (kind() == kind::Trigger || kind() == kind::Type || kind() == kind::Extension || isAccount()
+        || (kind() == kind::Sequence && f.sequenceOwner))
         loadChoices();
 }
 
@@ -1074,7 +1101,8 @@ QVariantMap ObjectEditor::features() const
             {u"sequenceOwner"_s, f.sequenceOwner},
             {u"types"_s, f.types},
             {u"extensions"_s, f.extensions},
-            {u"roles"_s, f.roles}};
+            {u"roles"_s, f.roles},
+            {u"users"_s, f.users}};
 }
 
 QVariantMap ObjectEditor::original() const
@@ -1180,8 +1208,10 @@ QString ObjectEditor::lockReason() const
         return {};
     }
     if (m_roleBefore) {
-        if (!dia || !dia->objectEditFeatures().roles)
-            return tr("Editing roles is not available for this engine.");
+        const ObjectEditFeatures f = dia ? dia->objectEditFeatures() : ObjectEditFeatures{};
+        if (kind() == kind::User ? !f.users : !f.roles)
+            return kind() == kind::User ? tr("Editing users is not available for this engine.")
+                                        : tr("Editing roles is not available for this engine.");
         return {};
     }
     if (const std::optional<TriggerDef> &trigger = m_triggerBefore; trigger) {
@@ -1263,10 +1293,35 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
             r.bypassRls = value.toBool();
         else if (field == u"comment")
             r.comment = value.toString();
-        else if (field == u"memberOf")
+        else if (field == u"memberOf") {
             r.memberOf = membershipsOf(value);
-        else if (field == u"members")
+            // A role no longer granted can't be a default one.
+            r.defaultRoles.removeIf([&r](const QString &role) {
+                return std::ranges::none_of(
+                    r.memberOf, [&role](const RoleMembership &m) { return m.role == role; });
+            });
+        } else if (field == u"members")
             r.members = membershipsOf(value);
+        else if (field == u"host")
+            r.host = value.toString().trimmed();
+        else if (field == u"authPlugin")
+            r.authPlugin = value.toString().trimmed();
+        else if (field == u"locked")
+            r.locked = value.toBool();
+        else if (field == u"passwordLifetime")
+            r.passwordLifetime = value.toString().trimmed().isEmpty() ? -1 : value.toInt();
+        else if (field == u"passwordExpired")
+            r.passwordExpired = value.toBool();
+        else if (field == u"maxQueries")
+            r.maxQueries = value.toInt();
+        else if (field == u"maxUpdates")
+            r.maxUpdates = value.toInt();
+        else if (field == u"maxConnections")
+            r.maxConnections = value.toInt();
+        else if (field == u"maxUserConnections")
+            r.maxUserConnections = value.toInt();
+        else if (field == u"defaultRoles")
+            r.defaultRoles = stringsOf(value);
         else
             return false;
         editsUpdated();
@@ -1598,7 +1653,49 @@ RoleChange ObjectEditor::roleChange() const
     if (isCreating())
         change.before.name.clear();
     change.after = m_roleAfter;
+    change.user = kind() == kind::User;
+    change.features = m_accounts;
     return change;
+}
+
+bool ObjectEditor::isAccount() const
+{
+    return kind() == kind::Role || kind() == kind::User;
+}
+
+void ObjectEditor::setAccountChoices(const EditChoices &choices)
+{
+    m_users = choices.users;
+    m_authPlugins = choices.authPlugins;
+    m_accounts = choices.accounts;
+    // A new MySQL 8 role is an account too: from any host.
+    if (isCreating() && kind() == kind::Role && m_accounts.roleHosts
+        && m_roleAfter.host.isEmpty()) {
+        m_roleAfter.host = u"%"_s;
+        if (m_roleBefore)
+            editsUpdated();
+    }
+}
+
+QVariantMap ObjectEditor::accounts() const
+{
+    const Session *s = session();
+    bool plain = false;
+    if (s) {
+        const QString host = s->info().params.host.trimmed().toLower();
+        const bool local = host.isEmpty() || host == u"localhost" || host == u"127.0.0.1"
+            || host == u"::1" || !s->info().params.socketPath.isEmpty();
+        plain = !s->serverInfo().encrypted && !Session::usesTunnel(s->info()) && !local;
+    }
+    const AccountFeatures &f = m_accounts;
+    return {{u"hosts"_s, f.hosts},
+            {u"roles"_s, f.roles},
+            {u"roleHosts"_s, f.roleHosts},
+            {u"defaultRoles"_s, f.defaultRoles},
+            {u"singleDefaultRole"_s, f.singleDefaultRole},
+            {u"comments"_s, f.comments},
+            {u"passwordLifetime"_s, f.passwordLifetime},
+            {u"plainPassword"_s, plain}};
 }
 
 bool ObjectEditor::hasSecret() const
@@ -1825,8 +1922,9 @@ void ObjectEditor::apply()
                 newPath.parts.last().oid.clear();
             }
         } else if (m_roleBefore) {
-            // ALTER ROLE … RENAME TO keeps the OID; a new role is found by its name.
-            newPath.parts.last().name = m_roleAfter.name;
+            // ALTER ROLE … RENAME TO keeps the OID; a new role is found by its name (a MySQL
+            // account by name@host).
+            newPath.parts.last().name = accountName(m_roleAfter);
             if (isCreating())
                 newPath.parts.last().oid.clear();
         } else if (m_routineBefore) {

@@ -44,6 +44,16 @@ public:
     // TABLE … COMMENT, each committing; CREATE SEQUENCE with what isn't the default. No data
     // type or owner column.
     Result<DdlPlan> sequenceChanges(const SequenceChange &change) const override;
+    // Users and roles (decision 266): RENAME USER, then CREATE USER / ROLE or one ALTER USER
+    // with what changed (IDENTIFIED [WITH | VIA plugin] BY the password as typed, shown as
+    // '•••'; the limits; ACCOUNT LOCK / UNLOCK; PASSWORD EXPIRE …; COMMENT), PASSWORD EXPIRE,
+    // the roles revoked and granted, then SET DEFAULT ROLE; each statement commits on its own.
+    // MariaDB names roles without a host and has one default role (… FOR the user). Neither
+    // renames roles.
+    Result<DdlPlan> roleChanges(const RoleChange &change) const override;
+    // DROP USER / DROP ROLE; MySQL has nothing like REASSIGN OWNED.
+    Result<DdlPlan> dropRole(const RoleDef &role, bool user, const AccountFeatures &features,
+                             const QString &reassignTo, bool dropOwned) const override;
     QStringList completionKeywords(QStringView where) const override;
     QList<CompletionFunction> completionFunctions() const override;
     // The column converted to utf8mb4 with a collation that ignores case (utf8mb4_general_ci)

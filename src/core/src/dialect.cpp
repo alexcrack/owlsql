@@ -1292,22 +1292,62 @@ Result<void> checkRoleChange(const RoleChange &change)
     const auto invalid = [](const QString &message) {
         return fail(DbError::Category::Other, message);
     };
+    const RoleDef &before = change.before;
     const RoleDef &after = change.after;
+    const AccountFeatures &f = change.features;
+    const QString what = change.user ? u"user"_s : u"role"_s;
     if (after.name.trimmed().isEmpty())
-        return invalid(u"The role needs a name."_s);
+        return invalid(u"The %1 needs a name."_s.arg(what));
     if (after.connectionLimit < -1)
         return invalid(u"The connection limit is -1 (none) or more."_s);
+    const bool hosted = change.user ? f.hosts : f.roleHosts;
+    if (hosted && after.host.trimmed().isEmpty())
+        return invalid(u"The %1 needs a host (%: any)."_s.arg(what));
+    if (!hosted && !after.host.isEmpty())
+        return invalid(u"A role on this server has no host."_s);
+    if (after.maxQueries < 0 || after.maxUpdates < 0 || after.maxConnections < 0
+        || after.maxUserConnections < 0)
+        return invalid(u"Limits are 0 (none) or more."_s);
+    if (after.passwordLifetime < -1)
+        return invalid(u"The password lifetime is a number of days, 0 for never."_s);
+    const QString self = accountName(after);
+    const QString was = accountName(before);
     for (const QList<RoleMembership> *list : {&after.memberOf, &after.members}) {
         QStringList seen;
         for (const RoleMembership &m : *list) {
             if (m.role.trimmed().isEmpty())
                 return invalid(u"Pick the role of each membership."_s);
-            if (m.role == after.name || (!change.creates() && m.role == change.before.name))
+            if (m.role == self || (!change.creates() && m.role == was))
                 return invalid(u"A role can't be a member of itself."_s);
             if (seen.contains(m.role))
                 return invalid(u"Role %1 is listed twice."_s.arg(m.role));
             seen << m.role;
         }
+    }
+    if (!after.defaultRoles.isEmpty()) {
+        if (!f.defaultRoles)
+            return invalid(u"This server has no default roles."_s);
+        if (f.singleDefaultRole && after.defaultRoles.size() > 1)
+            return invalid(u"MariaDB starts sessions with one default role."_s);
+        for (const QString &role : after.defaultRoles) {
+            const bool granted = std::ranges::any_of(
+                after.memberOf, [&role](const RoleMembership &m) { return m.role == role; });
+            if (!granted)
+                return invalid(u"Default role %1 isn't granted."_s.arg(role));
+        }
+    }
+    if (f.hosts) {
+        if (after.comment != before.comment && !f.comments)
+            return invalid(u"This server keeps no comments on accounts."_s);
+        if (!change.creates() && before.passwordExpired && !after.passwordExpired
+            && after.password.isEmpty())
+            return invalid(u"Type a new password to end its expiry."_s);
+        const bool socket = after.authPlugin.contains(u"socket"_s);
+        if (!change.creates() && after.authPlugin != before.authPlugin && !socket
+            && after.password.isEmpty())
+            return invalid(u"Type a password for the new authentication plugin."_s);
+        if (after.passwordLifetime != before.passwordLifetime && !f.passwordLifetime)
+            return invalid(u"This server has no password lifetimes."_s);
     }
     return {};
 }
@@ -1317,7 +1357,8 @@ Result<DdlPlan> SqlDialect::roleChanges(const RoleChange &) const
     return fail(DbError::Category::Unsupported, u"Roles are not available for this engine."_s);
 }
 
-Result<DdlPlan> SqlDialect::dropRole(const QString &, const QString &, bool) const
+Result<DdlPlan> SqlDialect::dropRole(const RoleDef &, bool, const AccountFeatures &,
+                                     const QString &, bool) const
 {
     return fail(DbError::Category::Unsupported, u"Roles are not available for this engine."_s);
 }

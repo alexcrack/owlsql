@@ -190,7 +190,7 @@ public:
     virtual Result<void> open(const ConnectionParams&) = 0;
     virtual void close() = 0;
     virtual bool ping() = 0;                               // cheap liveness check
-    virtual ServerInfo serverInfo() const = 0;             // product, version, flavor (MySQL/MariaDB)
+    virtual ServerInfo serverInfo() const = 0;             // product, version, TLS in use (29)
 
     virtual std::shared_ptr<ICancelHandle> cancelHandle() = 0;   // thread-safe object
 

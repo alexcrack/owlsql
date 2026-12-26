@@ -20,7 +20,7 @@ Dialog {
     readonly property bool dropping: objectAction.action === "drop"
     readonly property bool renaming: objectAction.action === "rename"
     readonly property bool restarting: objectAction.action === "restart"
-    readonly property bool droppingRole: dropping && objectAction.kind === "role"
+    readonly property bool droppingRole: dropping && objectAction.canReassign
     readonly property bool needsTick: (dropping || restarting) && isProd
     readonly property bool ready: objectAction.lockReason === "" && objectAction.statements.length
                                   > 0 && !objectAction.running
@@ -46,7 +46,8 @@ Dialog {
                     sequence: qsTr("sequence"),
                     type: qsTr("type"),
                     extension: qsTr("extension"),
-                    role: qsTr("role")
+                    role: qsTr("role"),
+                    user: qsTr("user")
                 })[kind] ?? qsTr("view");
     }
 
@@ -149,6 +150,18 @@ Dialog {
             text: qsTr("Cascade: also drop what depends on it (views, constraints…)")
             checked: objectAction.cascade
             onToggled: objectAction.cascade = checked
+        }
+
+        // A MySQL account: what runs as it (its DEFINER) stops working once it is gone.
+        Label {
+            objectName: "objectActionDefinedObjects"
+            Layout.fillWidth: true
+            visible: root.dropping && objectAction.definedObjects.length > 0
+            text: qsTr("These run as it and stop working once it is dropped: %1").arg(
+                      objectAction.definedObjects.join(", "))
+            color: Theme.color.warning
+            font: Theme.font.uiSmall
+            wrapMode: Text.Wrap
         }
 
         // A role that owns objects or holds privileges can't be dropped as it is.

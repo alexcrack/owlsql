@@ -11,6 +11,7 @@ namespace owl::mysql {
 QStringList enumMembers(QStringView columnType);
 
 // MySQL / MariaDB catalog over information_schema and SHOW CREATE (decision 163). Tree:
+//   databases, then Users and Roles (MySQL 8, MariaDB; decision 266)
 //   database → tables / views / sequences (MariaDB) / functions / procedures / triggers / events
 //     table → columns / indexes / constraints / triggers;  view → columns
 // All databases are browsable from one connection (no USE needed). Column defaults are reported
@@ -35,6 +36,9 @@ public:
     Result<EventDef> event(const ObjectPath &path) override;
     // MariaDB's sequences (decision 261): the sequence's own row and its table comment.
     Result<SequenceDef> sequence(const ObjectPath &path) override;
+    // A user or role (decision 266) from mysql.user (MariaDB: and mysql.global_priv), its roles
+    // from mysql.role_edges and mysql.default_roles (MariaDB: mysql.roles_mapping).
+    Result<RoleDef> role(const ObjectPath &path) override;
     Result<EditChoices> editChoices(const ObjectPath &path) override;
     Result<QList<FoundObject>> search(const QString &typed, int limit) override;
     // One information_schema query: a database's tables and views, or every non-system
@@ -43,6 +47,10 @@ public:
 
 private:
     bool isMariaDb() const;
+    // How this server's accounts work (decision 266).
+    AccountFeatures accountFeatures() const;
+    // The accounts of the Users or Roles group, as the tree names them, and their nodes.
+    Result<QList<ObjectNode>> accounts(bool roles);
     Result<QString> showCreate(const QString &what, const QString &name, int column);
 
     IConnection &m_conn;

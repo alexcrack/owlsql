@@ -4011,6 +4011,151 @@ private slots:
         sessions->remove(id);
     }
 
+    void userEditor_data()
+    {
+        QTest::addColumn<ThemeManager::Mode>("mode");
+        QTest::addRow("light") << ThemeManager::Mode::Light;
+        QTest::addRow("dark") << ThemeManager::Mode::Dark;
+    }
+
+    // A MySQL user (decision 266): New User… with its name focused and host '%', the MySQL
+    // fields (no Can log in, attributes or Valid until), a password masked in the statements, a
+    // role granted and made its default, applied; Drop… listing a view that runs as it, without
+    // PostgreSQL's options; the tab closing. Needs OWL_TEST_MYSQL_URL (MySQL 8).
+    void userEditor()
+    {
+        QFETCH(ThemeManager::Mode, mode);
+        const owl::test::TestServer server
+            = owl::test::testServer("OWL_TEST_MYSQL_URL", u"mysql"_s);
+        if (!server.error.isEmpty())
+            QFAIL(qPrintable(server.error));
+        if (!server.skipReason.isEmpty())
+            QSKIP(qPrintable(server.skipReason));
+        ThemeManager::instance()->setMode(mode);
+        const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
+        const QString db = server.params.database;
+        QCOMPARE(execOn(server, u"mysql"_s,
+                        {u"DROP VIEW IF EXISTS `%1`.owl_ui_as_app"_s.arg(db),
+                         u"DROP USER IF EXISTS 'owl_ui_app'@'%'"_s,
+                         u"DROP ROLE IF EXISTS 'owl_ui_reader'@'%'"_s,
+                         u"CREATE ROLE 'owl_ui_reader'@'%'"_s}),
+                 QString());
+
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        const QString id = saveServerSession(server, u"mysql-users"_s);
+        QVERIFY(!id.isEmpty());
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        sessions->open(id);
+        QTRY_COMPARE_WITH_TIMEOUT(sessions->state(id), u"connected"_s, 15000);
+        disconnect(sessions, &owl::app::SessionManager::passwordRequested, this, nullptr);
+        if (auto *passwordDialog = window->findChild<QObject *>(u"passwordDialog"_s))
+            QVERIFY(QMetaObject::invokeMethod(passwordDialog, "close"));
+        const int tabs = window->property("tabCount").toInt();
+
+        // New User… in the server's Users group.
+        const QVariantList users{QVariantMap{{u"kind"_s, u"group"_s}, {u"name"_s, u"users"_s}}};
+        QVERIFY(QMetaObject::invokeMethod(window, "newObject", Q_ARG(QString, id),
+                                          Q_ARG(QVariant, QVariant(users)),
+                                          Q_ARG(QString, u"user"_s)));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs + 1);
+        QList<QQuickItem *> editorTabs;
+        QTRY_VERIFY((editorTabs.clear(),
+                     findItems(window->contentItem(), u"objectEditorTab"_s, editorTabs),
+                     !editorTabs.isEmpty()));
+        QQuickItem *editorTab = editorTabs.constLast();
+        auto *editor = editorTab->findChild<owl::app::ObjectEditor *>();
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->isCreating() && editor->isLoaded());
+        QCOMPARE(window->property("title").toString(), u"New User — OwlSql"_s);
+        QTRY_VERIFY(findItem(editorTab, u"roleNameField"_s)->hasActiveFocus());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->roles().contains(u"owl_ui_reader@%"_s), 15000);
+        QTRY_VERIFY(findItem(editorTab, u"roleHostField"_s)->isVisible());
+        QCOMPARE(findItem(editorTab, u"roleHostField"_s)->property("text").toString(), u"%"_s);
+        QVERIFY(findItem(editorTab, u"roleAuthPlugin"_s)->isVisible());
+        QVERIFY(findItem(editorTab, u"roleLocked"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"roleCanLogin"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"roleValidUntil"_s)->isVisible());
+        QVERIFY(!findItem(editorTab, u"roleMembers"_s)->isVisible());
+        QVERIFY(editor->set(u"name"_s, u"owl_ui_app"_s));
+        QVERIFY(editor->set(u"password"_s, u"secret"_s));
+        QVERIFY(editor->set(u"maxQueries"_s, 500));
+        QVERIFY(editor->set(
+            u"memberOf"_s,
+            QVariantList{QVariantMap{{u"role"_s, u"owl_ui_reader@%"_s}, {u"admin"_s, false}}}));
+        QTRY_VERIFY(findItem(editorTab, u"roleMembership_memberOf_owl_ui_reader@%"_s));
+        QQuickItem *membership = findItem(editorTab, u"roleMembership_memberOf_owl_ui_reader@%"_s);
+        QQuickItem *defaultBox = findItem(membership, u"roleMembershipDefault"_s);
+        QVERIFY(defaultBox && defaultBox->isVisible());
+        QVERIFY(editor->set(u"defaultRoles"_s, QStringList{u"owl_ui_reader@%"_s}));
+        QTRY_VERIFY(defaultBox->property("checked").toBool());
+        QTRY_COMPARE(editor->statements(),
+                     (QStringList{u"CREATE USER 'owl_ui_app'@'%' IDENTIFIED BY '•••' WITH "
+                                  "MAX_QUERIES_PER_HOUR 500"_s,
+                                  u"GRANT 'owl_ui_reader'@'%' TO 'owl_ui_app'@'%'"_s,
+                                  u"SET DEFAULT ROLE 'owl_ui_reader'@'%' TO 'owl_ui_app'@'%'"_s}));
+        QVERIFY(!findItem(editorTab, u"objectEditorOpenInQuery"_s)->isEnabled());
+        QTest::qWait(150);
+        saveShot(window, u"user-new-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->isCreating(), 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE(window->property("title").toString(), u"owl_ui_app@% · User — OwlSql"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !editor->original().value(u"defaultRoles"_s).toStringList().isEmpty(), 10000);
+        QCOMPARE(findItem(editorTab, u"rolePasswordField"_s)->property("text").toString(),
+                 QString());
+        QCOMPARE(findItem(editorTab, u"roleMaxQueries"_s)->property("text").toString(), u"500"_s);
+        QVERIFY(findItem(editorTab, u"roleAuthPlugin"_s)->property("currentText").toString()
+                != u"Server default"_s); // the plugin it was given
+        QTest::qWait(150);
+        saveShot(window, u"user-definition-"_s + theme);
+
+        // Drop…: the view running as it is named; no PostgreSQL options; the tab closes.
+        QCOMPARE(execOn(server, u"mysql"_s,
+                        {u"CREATE DEFINER = 'owl_ui_app'@'%' VIEW `%1`.owl_ui_as_app AS SELECT 1 "
+                         "AS one"_s.arg(db)}),
+                 QString());
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
+        auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        auto *action = dialog->findChild<owl::app::ObjectAction *>();
+        QVERIFY(action);
+        QTRY_COMPARE(action->statements(), QStringList{u"DROP USER 'owl_ui_app'@'%'"_s});
+        QCOMPARE(dialog->property("title").toString(), u"Drop user “owl_ui_app@%”?"_s);
+        QVERIFY(!action->canReassign());
+        QCOMPARE(action->definedObjects(), QStringList{u"%1.owl_ui_as_app (view)"_s.arg(db)});
+        QTRY_VERIFY(dialog->findChild<QObject *>(u"objectActionDefinedObjects"_s)
+                        ->property("visible")
+                        .toBool());
+        QVERIFY(
+            !dialog->findChild<QObject *>(u"objectActionReassign"_s)->property("visible").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"user-drop-"_s + theme);
+        action->run();
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabs);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+
+        sessions->close(id);
+        QTRY_VERIFY(sessions->state(id).isEmpty());
+        sessions->remove(id);
+        QCOMPARE(execOn(server, u"mysql"_s,
+                        {u"DROP VIEW IF EXISTS `%1`.owl_ui_as_app"_s.arg(db),
+                         u"DROP ROLE IF EXISTS 'owl_ui_reader'@'%'"_s}),
+                 QString());
+    }
+
     void eventEditor_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");

@@ -476,6 +476,11 @@ ApplicationWindow {
                                             title: qsTr("%1 · Role"),
                                             newTitle: qsTr("New Role"),
                                             icon: "user"
+                                        },
+                                        user: {
+                                            title: qsTr("%1 · User"),
+                                            newTitle: qsTr("New User"),
+                                            icon: "user"
                                         }
 })
 

@@ -27,7 +27,8 @@ class SessionManager;
 // "restart" sets a sequence's next value (`value`; empty: its start) with ALTER SEQUENCE …
 // RESTART (decision 261). A role (decision 265) is read first too: its drop can give what it
 // owns to another role (`reassignTo`, from `roles`) and drop the rest (`dropOwned`) before DROP
-// ROLE.
+// ROLE. A MySQL / MariaDB user or role (decision 266) is read too, with the objects that run as
+// it (`definedObjects`), which stop working once it is dropped.
 class ObjectAction : public QObject
 {
     Q_OBJECT
@@ -51,6 +52,11 @@ class ObjectAction : public QObject
     // Dropping a role: the roles its objects can go to (not the predefined ones), REASSIGN
     // OWNED BY … TO `reassignTo` ("" for none) and DROP OWNED BY.
     Q_PROPERTY(QStringList roles READ roles NOTIFY stateChanged FINAL)
+    // REASSIGN OWNED / DROP OWNED are offered (PostgreSQL's roles).
+    Q_PROPERTY(bool canReassign READ canReassign NOTIFY targetChanged FINAL)
+    // Dropping a MySQL account: the views, routines, triggers and events that run as it
+    // ("db.name (view)").
+    Q_PROPERTY(QStringList definedObjects READ definedObjects NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString reassignTo READ reassignTo WRITE setReassignTo NOTIFY planChanged FINAL)
     Q_PROPERTY(bool dropOwned READ dropOwned WRITE setDropOwned NOTIFY planChanged FINAL)
     Q_PROPERTY(bool loading READ isLoading NOTIFY stateChanged FINAL)
@@ -86,6 +92,8 @@ public:
     bool concurrently() const { return m_concurrently; }
     void setConcurrently(bool concurrently);
     QStringList roles() const { return m_roles; }
+    bool canReassign() const;
+    QStringList definedObjects() const { return m_definedObjects; }
     QString reassignTo() const { return m_reassignTo; }
     void setReassignTo(const QString &role);
     bool dropOwned() const { return m_dropOwned; }
@@ -129,9 +137,12 @@ private:
         Result<TypeDef> type;
         Result<RoleDef> role;
         QStringList roles;
+        AccountFeatures accounts;
+        QStringList definedObjects;
     };
     void loaded(quint64 token, const Read &read);
     bool isRoutine() const;
+    bool isAccount() const; // a role or a user
     void finished(const QString &error, const QString &failedSql, const ObjectPath &newPath);
 
     SessionManager *m_sessions = nullptr;
@@ -152,6 +163,8 @@ private:
     std::optional<TypeDef> m_type;
     std::optional<RoleDef> m_role;
     QStringList m_roles;
+    AccountFeatures m_accounts;
+    QStringList m_definedObjects;
     QString m_reassignTo;
     bool m_dropOwned = false;
     QString m_value;

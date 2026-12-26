@@ -53,8 +53,8 @@ public:
     Result<DdlPlan> roleChanges(const RoleChange &change) const override;
     // REASSIGN OWNED BY … TO …, DROP OWNED BY …, DROP ROLE, in one transaction; each step
     // destructive.
-    Result<DdlPlan> dropRole(const QString &name, const QString &reassignTo,
-                             bool dropOwned) const override;
+    Result<DdlPlan> dropRole(const RoleDef &role, bool user, const AccountFeatures &features,
+                             const QString &reassignTo, bool dropOwned) const override;
     // DROP TRIGGER name ON table for triggers; the others as SqlDialect drops them.
     Result<DdlPlan> dropObject(const ObjectPath &path, bool cascade) const override;
     Result<DdlPlan> refreshMaterializedView(const ObjectPath &path,
