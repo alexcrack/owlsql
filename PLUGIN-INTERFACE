@@ -1,0 +1,17 @@
+# The OwlSql Plugin Interface (see LICENSE-EXCEPTION)
+#
+# The files below, as published in an OwlSql release, and the functions they declare that
+# OwlSql's own libraries define, are the interface through which a Plugin may communicate
+# with OwlSql. Only the OwlSql project changes this list.
+#
+# Driver plugins (OWL_DRIVER_IID, checked against owl::coreApiVersion):
+src/core/include/owl/core/catalog.h
+src/core/include/owl/core/completion.h
+src/core/include/owl/core/connectionform.h
+src/core/include/owl/core/dberror.h
+src/core/include/owl/core/dialect.h
+src/core/include/owl/core/driver.h
+src/core/include/owl/core/result.h
+src/core/include/owl/core/resultset.h
+src/core/include/owl/core/sqltokenizer.h
+src/core/include/owl/core/value.h

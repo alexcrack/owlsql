@@ -220,3 +220,11 @@ cmake --build --preset debug --target update_translations     # refresh i18n/*.t
 OwlSql is free software: you can redistribute it and/or modify it under the terms of the
 GNU General Public License as published by the Free Software Foundation, either version 3 of
 the License, or (at your option) any later version. See [`LICENSE`](LICENSE).
+
+As an additional permission under section 7 of the GPL, the **OwlSql Plugin Exception**
+([`LICENSE-EXCEPTION`](LICENSE-EXCEPTION)) lets plugins that use only the plugin interface
+([`PLUGIN-INTERFACE`](PLUGIN-INTERFACE)) be distributed under licenses of their authors' choice.
+OwlSql itself, and every modified version of it, stays under the GPL.
+
+Contributions need the [Contributor License Agreement](CLA.md); see
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
