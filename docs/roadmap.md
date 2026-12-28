@@ -224,7 +224,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges:
       - [x] e2a. PostgreSQL: the role's Privileges tab, a grid per kind of object (databases,
         schemas, tables and views, sequences, routines) with the grant option, default
-        privileges, column privileges shown (decision 268).
+        privileges, column privileges shown (decision 268) — #104.
       - [ ] e2b. MySQL / MariaDB privileges on the same grid.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
   opt-in crash reports.
