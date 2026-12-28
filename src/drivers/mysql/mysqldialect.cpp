@@ -1057,11 +1057,93 @@ QStringList sorted(QStringList list)
     return list;
 }
 
+// What GRANT and REVOKE name an object by (decision 269): *.*, `db`.*, `db`.`t`, FUNCTION
+// `db`.`f`, PROCEDURE `db`.`p`.
+QString privilegeTarget(const MySqlDialect &dialect, const PrivilegeObject &o)
+{
+    if (o.kind == kind::Global)
+        return u"*.*"_s;
+    if (o.kind == kind::Database)
+        return dialect.quoteIdentifier(o.name) + u".*"_s;
+    QString qualified = dialect.quoteIdentifier(o.schema) + u'.' + dialect.quoteIdentifier(o.name);
+    if (o.kind == kind::Function)
+        return u"FUNCTION "_s + qualified;
+    if (o.kind == kind::Procedure)
+        return u"PROCEDURE "_s + qualified;
+    return qualified;
+}
+
+Result<void> checkPrivileges(const RoleDef &role)
+{
+    for (const PrivilegeGrant &g : role.privileges) {
+        const PrivilegeObject &o = g.object;
+        if (o.kind != kind::Global && o.kind != kind::Database && o.kind != kind::Table
+            && o.kind != kind::View && o.kind != kind::Function && o.kind != kind::Procedure)
+            return fail(DbError::Category::Other,
+                        u"Privileges on a %1 aren't granted here."_s.arg(o.kind));
+        const bool named = o.kind != kind::Global;
+        const bool inDatabase = named && o.kind != kind::Database;
+        if ((named && o.name.isEmpty()) || (inDatabase && o.schema.isEmpty()))
+            return fail(DbError::Category::Other, u"A privilege needs its object."_s);
+        if (g.privilege.trimmed().isEmpty())
+            return fail(DbError::Category::Other, u"A privilege needs its name."_s);
+        if (g.grantOption)
+            return fail(DbError::Category::Other,
+                        u"MySQL and MariaDB give the grant option per object: GRANT OPTION."_s);
+    }
+    if (!role.defaultPrivileges.isEmpty())
+        return fail(DbError::Category::Other, u"MySQL and MariaDB have no default privileges."_s);
+    return {};
+}
+
+// REVOKE what went, then GRANT what came, per object (GRANT OPTION one privilege among the
+// others), in the order the privileges come.
+void privilegeChanges(const MySqlDialect &dialect, const QList<PrivilegeGrant> &was,
+                      const QList<PrivilegeGrant> &now, const QString &account,
+                      QList<DdlStep> &steps)
+{
+    QList<PrivilegeObject> objects;
+    for (const QList<PrivilegeGrant> *list : {&was, &now}) {
+        for (const PrivilegeGrant &g : *list) {
+            if (!objects.contains(g.object))
+                objects << g.object;
+        }
+    }
+    const auto has = [](const QList<PrivilegeGrant> &list, const PrivilegeObject &o,
+                        const QString &privilege) {
+        return std::ranges::any_of(list, [&](const PrivilegeGrant &g) {
+            return g.object == o && g.privilege == privilege;
+        });
+    };
+    QList<DdlStep> revokes;
+    QList<DdlStep> grants;
+    for (const PrivilegeObject &o : std::as_const(objects)) {
+        QStringList taken;
+        QStringList given;
+        for (const PrivilegeGrant &g : was) {
+            if (g.object == o && !has(now, o, g.privilege) && !taken.contains(g.privilege))
+                taken << g.privilege;
+        }
+        for (const PrivilegeGrant &g : now) {
+            if (g.object == o && !has(was, o, g.privilege) && !given.contains(g.privilege))
+                given << g.privilege;
+        }
+        const QString target = privilegeTarget(dialect, o);
+        if (!taken.isEmpty())
+            revokes << step(u"REVOKE %1 ON %2 FROM %3"_s.arg(taken.join(u", "_s), target, account));
+        if (!given.isEmpty())
+            grants << step(u"GRANT %1 ON %2 TO %3"_s.arg(given.join(u", "_s), target, account));
+    }
+    steps << revokes << grants;
+}
+
 } // namespace
 
 Result<DdlPlan> MySqlDialect::roleChanges(const RoleChange &change) const
 {
     if (Result<void> ok = checkRoleChange(change); !ok)
+        return fail(ok.error());
+    if (Result<void> ok = checkPrivileges(change.after); !ok)
         return fail(ok.error());
     const AccountFeatures &f = change.features;
     const bool user = change.user;
@@ -1199,6 +1281,7 @@ Result<DdlPlan> MySqlDialect::roleChanges(const RoleChange &change) const
             u"SET DEFAULT ROLE %1 %2 %3"_s.arg(roles.isEmpty() ? u"NONE"_s : roles.join(u", "_s),
                                                f.singleDefaultRole ? u"FOR"_s : u"TO"_s, self));
     }
+    privilegeChanges(*this, before.privileges, after.privileges, self, plan.steps);
     return plan;
 }
 

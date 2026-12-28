@@ -51,6 +51,10 @@ private:
     AccountFeatures accountFeatures() const;
     // The accounts of the Users or Roles group, as the tree names them, and their nodes.
     Result<QList<ObjectNode>> accounts(bool roles);
+    // Privileges (decision 269): what each level takes (kind::Global, Database, Table, View,
+    // Function, Procedure → privileges, as SHOW PRIVILEGES has them), and an account's.
+    Result<QMap<QString, QStringList>> privilegeKinds();
+    Result<void> readPrivileges(RoleDef &def, bool hosted);
     Result<QString> showCreate(const QString &what, const QString &name, int column);
 
     IConnection &m_conn;

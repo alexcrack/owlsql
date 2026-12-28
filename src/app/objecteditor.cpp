@@ -194,6 +194,8 @@ QVariantList membershipList(const QList<RoleMembership> &list)
 // qualified, routines with their arguments (decision 268).
 QString privilegeLabel(const PrivilegeObject &o)
 {
+    if (o.kind == kind::Global)
+        return u"*.*"_s; // MySQL's server as a whole (decision 269)
     if (o.schema.isEmpty())
         return o.name;
     QString out = o.schema + u'.' + o.name;
@@ -1870,6 +1872,7 @@ QVariantMap ObjectEditor::accounts() const
             {u"singleDefaultRole"_s, f.singleDefaultRole},
             {u"comments"_s, f.comments},
             {u"passwordLifetime"_s, f.passwordLifetime},
+            {u"grantOptionPrivilege"_s, f.grantOptionPrivilege},
             {u"plainPassword"_s, plain}};
 }
 

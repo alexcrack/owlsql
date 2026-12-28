@@ -5,6 +5,11 @@
 #include "owl/core/catalogsupport.h"
 
 #include <QRegularExpression>
+#include <QSet>
+
+#include <algorithm>
+#include <tuple>
+#include <utility>
 
 namespace owl::mysql {
 
@@ -198,7 +203,8 @@ AccountFeatures MySqlCatalog::accountFeatures() const
                 .comments = false,
                 .pluginVia = true,
                 .revokeAdmin = true,
-                .passwordLifetime = version >= 100403};
+                .passwordLifetime = version >= 100403,
+                .grantOptionPrivilege = true};
     const bool roles = version >= 80000;
     return {.hosts = true,
             .roles = roles,
@@ -208,7 +214,8 @@ AccountFeatures MySqlCatalog::accountFeatures() const
             .comments = version >= 80021,
             .pluginVia = false,
             .revokeAdmin = false,
-            .passwordLifetime = true};
+            .passwordLifetime = true,
+            .grantOptionPrivilege = true};
 }
 
 namespace {
@@ -225,6 +232,151 @@ bool isSystemAccount(const QString &user)
 {
     return user == u"mysql.sys" || user == u"mysql.session" || user == u"mysql.infoschema"
         || user == u"mariadb.sys";
+}
+
+// Privileges (decision 269). The order the tab shows them in: data, then structure, then the
+// server's own; others (MySQL 8's dynamic privileges, MariaDB's own) by name; GRANT OPTION last.
+const QStringList privilegeOrder{u"SELECT"_s,
+                                 u"INSERT"_s,
+                                 u"UPDATE"_s,
+                                 u"DELETE"_s,
+                                 u"DELETE HISTORY"_s,
+                                 u"CREATE"_s,
+                                 u"DROP"_s,
+                                 u"ALTER"_s,
+                                 u"INDEX"_s,
+                                 u"REFERENCES"_s,
+                                 u"CREATE TEMPORARY TABLES"_s,
+                                 u"LOCK TABLES"_s,
+                                 u"EXECUTE"_s,
+                                 u"CREATE VIEW"_s,
+                                 u"SHOW VIEW"_s,
+                                 u"CREATE ROUTINE"_s,
+                                 u"ALTER ROUTINE"_s,
+                                 u"SHOW CREATE ROUTINE"_s,
+                                 u"EVENT"_s,
+                                 u"TRIGGER"_s,
+                                 u"CREATE USER"_s,
+                                 u"CREATE ROLE"_s,
+                                 u"DROP ROLE"_s,
+                                 u"PROCESS"_s,
+                                 u"RELOAD"_s,
+                                 u"SHUTDOWN"_s,
+                                 u"SHOW DATABASES"_s,
+                                 u"SUPER"_s,
+                                 u"FILE"_s,
+                                 u"REPLICATION SLAVE"_s,
+                                 u"REPLICATION CLIENT"_s,
+                                 u"CREATE TABLESPACE"_s};
+
+// What each level takes, of those the server has (GRANT OPTION at every level).
+const QStringList databasePrivileges{u"SELECT"_s,
+                                     u"INSERT"_s,
+                                     u"UPDATE"_s,
+                                     u"DELETE"_s,
+                                     u"DELETE HISTORY"_s,
+                                     u"CREATE"_s,
+                                     u"DROP"_s,
+                                     u"ALTER"_s,
+                                     u"INDEX"_s,
+                                     u"REFERENCES"_s,
+                                     u"CREATE TEMPORARY TABLES"_s,
+                                     u"LOCK TABLES"_s,
+                                     u"EXECUTE"_s,
+                                     u"CREATE VIEW"_s,
+                                     u"SHOW VIEW"_s,
+                                     u"CREATE ROUTINE"_s,
+                                     u"ALTER ROUTINE"_s,
+                                     u"SHOW CREATE ROUTINE"_s,
+                                     u"EVENT"_s,
+                                     u"TRIGGER"_s,
+                                     u"GRANT OPTION"_s};
+const QStringList tablePrivileges{
+    u"SELECT"_s,      u"INSERT"_s,    u"UPDATE"_s,  u"DELETE"_s,      u"DELETE HISTORY"_s,
+    u"CREATE"_s,      u"DROP"_s,      u"ALTER"_s,   u"INDEX"_s,       u"REFERENCES"_s,
+    u"CREATE VIEW"_s, u"SHOW VIEW"_s, u"TRIGGER"_s, u"GRANT OPTION"_s};
+const QStringList routinePrivileges{u"EXECUTE"_s, u"ALTER ROUTINE"_s, u"SHOW CREATE ROUTINE"_s,
+                                    u"GRANT OPTION"_s};
+
+// A name as SHOW GRANTS prints it: `quoted` (`` inside) or bare; `at` moves past it.
+QString grantName(QStringView text, qsizetype &at)
+{
+    QString out;
+    if (at < text.size() && text.at(at) == u'`') {
+        for (++at; at < text.size(); ++at) {
+            if (text.at(at) == u'`') {
+                if (at + 1 < text.size() && text.at(at + 1) == u'`') {
+                    out += u'`';
+                    ++at;
+                    continue;
+                }
+                ++at;
+                break;
+            }
+            out += text.at(at);
+        }
+        return out;
+    }
+    while (at < text.size() && text.at(at) != u'.' && text.at(at) != u',' && text.at(at) != u')'
+           && !text.at(at).isSpace()) {
+        out += text.at(at);
+        ++at;
+    }
+    return out;
+}
+
+// Where `word` (" ON ", " TO ") first stands outside names, strings and parentheses; -1 if
+// nowhere.
+qsizetype outside(QStringView text, QStringView word, qsizetype from = 0)
+{
+    QChar quote;
+    int depth = 0;
+    for (qsizetype i = from; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (!quote.isNull()) {
+            if (c == quote)
+                quote = QChar();
+            continue;
+        }
+        if (c == u'`' || c == u'\'' || c == u'"')
+            quote = c;
+        else if (c == u'(')
+            ++depth;
+        else if (c == u')')
+            --depth;
+        else if (depth == 0 && text.sliced(i).startsWith(word))
+            return i;
+    }
+    return -1;
+}
+
+// One grant's privileges: "SELECT, UPDATE (`a`, `b`)" → [name, columns]. Names come upper case.
+QList<std::pair<QString, QStringList>> grantItems(QStringView list)
+{
+    QList<std::pair<QString, QStringList>> out;
+    qsizetype at = 0;
+    while (at < list.size()) {
+        while (at < list.size() && (list.at(at).isSpace() || list.at(at) == u','))
+            ++at;
+        QString name;
+        while (at < list.size() && list.at(at) != u',' && list.at(at) != u'(')
+            name += list.at(at++);
+        QStringList columns;
+        if (at < list.size() && list.at(at) == u'(') {
+            ++at;
+            while (at < list.size() && list.at(at) != u')') {
+                while (at < list.size() && (list.at(at).isSpace() || list.at(at) == u','))
+                    ++at;
+                if (at < list.size() && list.at(at) != u')')
+                    columns << grantName(list, at);
+            }
+            ++at;
+        }
+        name = name.simplified().toUpper();
+        if (!name.isEmpty())
+            out.append({name, columns});
+    }
+    return out;
 }
 
 QString accountOf(const Value &user, const Value &host)
@@ -268,6 +420,167 @@ Result<QList<ObjectNode>> MySqlCatalog::accounts(bool roles)
         out.append(n);
     }
     return out;
+}
+
+Result<QMap<QString, QStringList>> MySqlCatalog::privilegeKinds()
+{
+    auto rows = query(m_conn, u"SHOW PRIVILEGES"_s);
+    if (!rows)
+        return fail(rows.error());
+    QStringList all;
+    for (const Row &r : *rows) {
+        const QString name = text(r.at(0)).simplified().toUpper();
+        if (name != u"USAGE" && name != u"PROXY" && !all.contains(name))
+            all << name;
+    }
+    std::ranges::sort(all, [](const QString &a, const QString &b) {
+        const auto rank = [](const QString &p) {
+            if (p == u"GRANT OPTION")
+                return privilegeOrder.size() + 1;
+            const qsizetype at = privilegeOrder.indexOf(p);
+            return at < 0 ? privilegeOrder.size() : at;
+        };
+        return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+    });
+    const auto level = [&all](const QStringList &takes) {
+        QStringList out;
+        for (const QString &p : std::as_const(all)) {
+            if (takes.contains(p))
+                out << p;
+        }
+        return out;
+    };
+    QMap<QString, QStringList> out;
+    out.insert(kind::Global, all);
+    out.insert(kind::Database, level(databasePrivileges));
+    out.insert(kind::Table, level(tablePrivileges));
+    out.insert(kind::View, level(tablePrivileges));
+    out.insert(kind::Function, level(routinePrivileges));
+    out.insert(kind::Procedure, level(routinePrivileges));
+    return out;
+}
+
+// The account's privileges, from SHOW GRANTS (decision 269): per object, ALL PRIVILEGES spread
+// into its level's, WITH GRANT OPTION as GRANT OPTION; column privileges as lines; not roles
+// granted, PROXY or partial revokes.
+Result<void> MySqlCatalog::readPrivileges(RoleDef &def, bool hosted)
+{
+    Result<QMap<QString, QStringList>> kinds = privilegeKinds();
+    if (!kinds)
+        return fail(kinds.error());
+    QString account = dialect().quoteLiteral(Value::text(def.name));
+    if (hosted)
+        account += u'@' + dialect().quoteLiteral(Value::text(def.host));
+    auto lines = query(m_conn, u"SHOW GRANTS FOR "_s + account);
+    if (!lines)
+        return fail(lines.error());
+    QList<PrivilegeGrant> grants;
+    QMap<QString, QStringList> columns; // "db.t (c)" → privileges
+    QSet<std::pair<QString, QString>> tables; // what to tell views from
+    for (const Row &r : *lines) {
+        const QString line = text(r.at(0));
+        if (!line.startsWith(u"GRANT "))
+            continue;
+        const qsizetype on = outside(line, u" ON ");
+        const qsizetype to = on < 0 ? -1 : outside(line, u" TO ", on + 4);
+        if (on < 0 || to < 0)
+            continue; // a role granted
+        const QStringView list = QStringView(line).sliced(6, on - 6);
+        QStringView target = QStringView(line).sliced(on + 4, to - on - 4).trimmed();
+        PrivilegeObject object;
+        if (target.startsWith(u"FUNCTION ")) {
+            object.kind = kind::Function;
+            target = target.sliced(9).trimmed();
+        } else if (target.startsWith(u"PROCEDURE ")) {
+            object.kind = kind::Procedure;
+            target = target.sliced(10).trimmed();
+        }
+        if (target == u"*.*") {
+            object.kind = kind::Global;
+        } else {
+            qsizetype at = 0;
+            const QString first = grantName(target, at);
+            if (at < target.size() && target.at(at) == u'.')
+                ++at;
+            if (at < target.size() && target.at(at) == u'*') {
+                object.kind = kind::Database;
+                object.name = first;
+            } else {
+                object.schema = first;
+                object.name = grantName(target, at);
+                if (object.kind.isEmpty()) {
+                    object.kind = kind::Table;
+                    tables.insert({object.schema, object.name});
+                }
+            }
+        }
+        const QStringList level = kinds->value(object.kind);
+        QStringList privileges;
+        for (const auto &[name, cols] : grantItems(list)) {
+            if (name == u"PROXY")
+                break;
+            if (!cols.isEmpty()) {
+                for (const QString &c : cols) {
+                    QStringList &held = columns[u"%1.%2 (%3)"_s.arg(object.schema, object.name, c)];
+                    if (!held.contains(name))
+                        held << name;
+                }
+            } else if (name == u"ALL" || name == u"ALL PRIVILEGES") {
+                for (const QString &p : level) {
+                    if (p != u"GRANT OPTION")
+                        privileges << p;
+                }
+            } else if (name != u"USAGE") {
+                privileges << name;
+            }
+        }
+        if (outside(line, u" WITH GRANT OPTION", to) >= 0)
+            privileges << u"GRANT OPTION"_s;
+        for (const QString &p : std::as_const(privileges)) {
+            const PrivilegeGrant g{.object = object, .privilege = p, .grantOption = false};
+            if (!grants.contains(g))
+                grants << g;
+        }
+    }
+    // Tables that are views, by their database.
+    if (!tables.isEmpty()) {
+        auto views
+            = query(m_conn, u"SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.VIEWS"_s);
+        if (!views)
+            return fail(views.error());
+        for (const Row &v : *views) {
+            const std::pair key{text(v.at(0)), text(v.at(1))};
+            if (!tables.contains(key))
+                continue;
+            for (PrivilegeGrant &g : grants) {
+                if (g.object.kind == kind::Table && g.object.schema == key.first
+                    && g.object.name == key.second)
+                    g.object.kind = kind::View;
+            }
+        }
+    }
+    // The objects server first, then databases, tables and views, routines, by name; each
+    // one's privileges in the tab's order.
+    const auto rank = [](const QString &k) {
+        return QList<QString>{kind::Global, kind::Database, kind::Table,
+                              kind::View,   kind::Function, kind::Procedure}
+            .indexOf(k);
+    };
+    std::ranges::stable_sort(grants, [&](const PrivilegeGrant &a, const PrivilegeGrant &b) {
+        const auto key = [&](const PrivilegeGrant &g) {
+            const int kindRank = rank(g.object.kind) == 2 || rank(g.object.kind) == 3
+                ? 2
+                : static_cast<int>(rank(g.object.kind));
+            const qsizetype at = kinds->value(g.object.kind).indexOf(g.privilege);
+            return std::tuple(kindRank, g.object.schema, g.object.name, g.object.kind,
+                              at < 0 ? qsizetype(1000) : at, g.privilege);
+        };
+        return key(a) < key(b);
+    });
+    def.privileges = grants;
+    for (auto it = columns.cbegin(); it != columns.cend(); ++it)
+        def.columnPrivileges << u"%1: %2"_s.arg(it.key(), it.value().join(u", "_s));
+    return {};
 }
 
 Result<RoleDef> MySqlCatalog::role(const ObjectPath &path)
@@ -322,6 +635,8 @@ Result<RoleDef> MySqlCatalog::role(const ObjectPath &path)
         def.passwordExpired = false;
         def.passwordLifetime = -1;
     }
+    if (Result<void> ok = readPrivileges(def, hosted); !ok)
+        return fail(ok.error());
     if (!f.roles)
         return def;
 
@@ -708,6 +1023,34 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
             return fail(plugins.error());
         for (const Row &r : *plugins)
             choices.authPlugins << text(r.at(0));
+        // Privileges (decision 269): each level's, and the objects: the server, the databases
+        // (not information_schema and performance_schema), their tables, views and routines
+        // (not the system databases').
+        Result<QMap<QString, QStringList>> kinds = privilegeKinds();
+        if (!kinds)
+            return fail(kinds.error());
+        choices.privileges = *kinds;
+        choices.privilegeObjects << PrivilegeObject{
+            .kind = kind::Global, .schema = {}, .name = {}, .arguments = {}};
+        auto objects = query(
+            m_conn,
+            u"SELECT 0, 'database', '', SCHEMA_NAME FROM information_schema.SCHEMATA "
+            "WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema') "
+            "UNION ALL SELECT 1, IF(TABLE_TYPE = 'VIEW', 'view', 'table'), TABLE_SCHEMA, "
+            "TABLE_NAME FROM information_schema.TABLES "
+            "WHERE TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', "
+            "'sys') "
+            "UNION ALL SELECT 2, LOWER(ROUTINE_TYPE), ROUTINE_SCHEMA, ROUTINE_NAME "
+            "FROM information_schema.ROUTINES "
+            "WHERE ROUTINE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', "
+            "'sys') ORDER BY 1, 3, 4, 2"_s);
+        if (!objects)
+            return fail(objects.error());
+        for (const Row &r : *objects)
+            choices.privilegeObjects << PrivilegeObject{.kind = text(r.at(1)),
+                                                        .schema = text(r.at(2)),
+                                                        .name = text(r.at(3)),
+                                                        .arguments = {}};
         for (const bool roles : {true, false}) {
             Result<QList<ObjectNode>> nodes = accounts(roles);
             if (!nodes)

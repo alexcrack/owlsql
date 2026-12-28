@@ -191,7 +191,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] b3. Find tabs restored with the workspace ("Run the search again"); Copy SQL (decision 245) — #81.
 - [x] Connection importers (HeidiSQL, pgAdmin 4, DBeaver, MySQL Workbench) — decision 222 (#57).
 - [x] Import dialog redesign — design-system.md §8.7, decision 226 (#61).
-- [ ] Database objects (specs/database-objects.md, decision 253):
+- [x] Database objects (specs/database-objects.md, decision 253):
   - [x] a. The object editor and views:
     - [x] a1. Core + app: `ViewDef`, `ICatalog::view()`, `IDialect::viewChanges()` and
       `dropObject()`, `ObjectEditor` (decision 254) — #90.
@@ -214,18 +214,19 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] d2. Types (enum, domain, composite, range): core, app and UI (decision 262) — #99.
     - [x] d3. Extensions: New Extension… from the available ones, version updates, members (decision
       263) — #100.
-  - [ ] e. Users and roles:
+  - [x] e. Users and roles:
     - [x] e1. Roles / Users in the tree; their forms, membership, passwords:
       - [x] e1a. PostgreSQL roles: the Roles group, the role form with memberships, SCRAM-hashed
         passwords masked everywhere, Drop… with REASSIGN / DROP OWNED (decision 265) — #101.
       - [x] e1b. MySQL / MariaDB users (and roles on MySQL 8 / MariaDB): the Users and Roles
         groups, the user form (host, plugin, lock, expiry, limits, default roles), passwords sent
         as typed and masked, Drop… naming what runs as it (decision 266) — #102.
-    - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges:
+    - [x] e2. The Privileges grid (GRANT / REVOKE); default privileges:
       - [x] e2a. PostgreSQL: the role's Privileges tab, a grid per kind of object (databases,
         schemas, tables and views, sequences, routines) with the grant option, default
         privileges, column privileges shown (decision 268) — #104.
-      - [ ] e2b. MySQL / MariaDB privileges on the same grid.
+      - [x] e2b. MySQL / MariaDB privileges on the same grid: server, databases, tables and
+        views, routines; GRANT OPTION per object (decision 269).
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
   opt-in crash reports.
 - [ ] Docs site, polish, accessibility pass.

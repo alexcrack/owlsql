@@ -40,9 +40,9 @@ Rectangle {
     // A role or user: the server's (no schema); its statements may hold a password, sent only by
     // Apply.
     readonly property bool isRole: objectEditor.kind === "role"
-    // A PostgreSQL role's privileges are edited in its Privileges tab (decision 268).
-    readonly property bool hasPrivileges: isRole && Object.keys(objectEditor.privilegeKinds).length
-                                          > 0
+    // A role's or user's privileges are edited in its Privileges tab (decisions 268, 269).
+    readonly property bool hasPrivileges: (isRole || objectEditor.kind === "user") && Object.keys(
+                                              objectEditor.privilegeKinds).length > 0
     // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, Privileges, DDL.
     readonly property int ddlSection: 6
     // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument

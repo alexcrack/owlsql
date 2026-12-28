@@ -608,6 +608,99 @@ private slots:
     // and a user created with the dialect's plans and read back, the user logging in with its
     // password once unlocked, what runs as it, its DDL without a password, the admin option
     // taken away with its default role kept, renamed, dropped.
+    // Privileges (decision 269): each level's choices, a user granted on the server, a
+    // database (with GRANT OPTION), a table, a view and a routine, read back equal with its
+    // column privileges as lines and ALL PRIVILEGES spread, its DDL, then changed.
+    void privileges()
+    {
+        exec(u"DROP USER IF EXISTS 'owl_cat_priv'@'%'"_s);
+        exec(u"DROP DATABASE IF EXISTS owl_cat_privdb"_s);
+        exec(u"CREATE DATABASE owl_cat_privdb"_s);
+        exec(u"CREATE TABLE owl_cat_privdb.items (id int, note text)"_s);
+        exec(u"CREATE VIEW owl_cat_privdb.recent AS SELECT id FROM owl_cat_privdb.items"_s);
+        exec(u"CREATE FUNCTION owl_cat_privdb.twice(n int) RETURNS int DETERMINISTIC "
+             "RETURN n * 2"_s);
+        const ObjectPath users = ObjectPath{}.child(ref(kind::Group, group::Users));
+        const Result<EditChoices> choices = cat().editChoices(users);
+        QVERIFY2(choices, qPrintable(choices ? QString() : choices.error().toString()));
+        QVERIFY(choices->accounts.grantOptionPrivilege);
+        const QStringList global = choices->privileges.value(kind::Global);
+        QCOMPARE(global.first(), u"SELECT"_s);
+        QCOMPARE(global.last(), u"GRANT OPTION"_s);
+        QVERIFY(global.contains(u"PROCESS"_s) && !global.contains(u"USAGE"_s));
+        QVERIFY(choices->privileges.value(kind::Database).contains(u"CREATE ROUTINE"_s));
+        QVERIFY(!choices->privileges.value(kind::Table).contains(u"CREATE ROUTINE"_s));
+        QCOMPARE(choices->privileges.value(kind::Function).first(), u"EXECUTE"_s);
+        const PrivilegeObject server{
+            .kind = u"global"_s, .schema = {}, .name = {}, .arguments = {}};
+        const PrivilegeObject db{
+            .kind = u"database"_s, .schema = {}, .name = u"owl_cat_privdb"_s, .arguments = {}};
+        const PrivilegeObject items{
+            .kind = u"table"_s, .schema = u"owl_cat_privdb"_s, .name = u"items"_s, .arguments = {}};
+        const PrivilegeObject recent{
+            .kind = u"view"_s, .schema = u"owl_cat_privdb"_s, .name = u"recent"_s, .arguments = {}};
+        const PrivilegeObject twice{.kind = u"function"_s,
+                                    .schema = u"owl_cat_privdb"_s,
+                                    .name = u"twice"_s,
+                                    .arguments = {}};
+        QCOMPARE(choices->privilegeObjects.first(), server);
+        for (const PrivilegeObject &o : {db, items, recent, twice})
+            QVERIFY(choices->privilegeObjects.contains(o));
+
+        const auto grant = [](const PrivilegeObject &o, const QString &p) {
+            return PrivilegeGrant{.object = o, .privilege = p, .grantOption = false};
+        };
+        RoleDef u;
+        u.name = u"owl_cat_priv"_s;
+        u.host = u"%"_s;
+        u.privileges
+            = {grant(server, u"PROCESS"_s),  grant(db, u"SELECT"_s),    grant(db, u"INSERT"_s),
+               grant(db, u"GRANT OPTION"_s), grant(items, u"UPDATE"_s), grant(items, u"DELETE"_s),
+               grant(recent, u"SELECT"_s),   grant(twice, u"EXECUTE"_s)};
+        const AccountFeatures f = choices->accounts;
+        const auto &dialect = m_driver.dialect();
+        runPlan(dialect.roleChanges({.before = {}, .after = u, .user = true, .features = f}));
+        exec(u"GRANT SELECT (note), UPDATE (note, id) ON owl_cat_privdb.items "
+             "TO 'owl_cat_priv'@'%'"_s);
+        const ObjectPath path = users.child(ref(kind::User, u"owl_cat_priv@%"_s));
+        Result<RoleDef> read = cat().role(path);
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        // In the tab's order: the server, the database, its tables and views, its routines.
+        QCOMPARE(read->privileges, u.privileges);
+        QCOMPARE(read->columnPrivileges,
+                 (QStringList{u"owl_cat_privdb.items (id): UPDATE"_s,
+                              u"owl_cat_privdb.items (note): SELECT, UPDATE"_s}));
+        const Result<QString> ddl = cat().ddl(path);
+        QVERIFY(ddl);
+        QVERIFY2(ddl->contains(u"GRANT EXECUTE ON FUNCTION `owl_cat_privdb`.`twice` TO "
+                               "'owl_cat_priv'@'%';"_s),
+                 qPrintable(*ddl));
+
+        // ALL PRIVILEGES reads as each of the database's.
+        exec(u"GRANT ALL ON owl_cat_privdb.* TO 'owl_cat_priv'@'%'"_s);
+        read = cat().role(path);
+        QVERIFY(read);
+        QStringList onDb;
+        for (const PrivilegeGrant &g : read->privileges) {
+            if (g.object == db)
+                onDb << g.privilege;
+        }
+        QCOMPARE(onDb, choices->privileges.value(kind::Database));
+
+        // Changed: revoked (GRANT OPTION too) and granted.
+        RoleDef changed = *read;
+        changed.privileges = {grant(db, u"SELECT"_s), grant(items, u"UPDATE"_s),
+                              grant(items, u"GRANT OPTION"_s), grant(twice, u"EXECUTE"_s)};
+        runPlan(
+            dialect.roleChanges({.before = *read, .after = changed, .user = true, .features = f}));
+        read = cat().role(path);
+        QVERIFY(read);
+        QCOMPARE(read->privileges, changed.privileges);
+
+        exec(u"DROP USER 'owl_cat_priv'@'%'"_s);
+        exec(u"DROP DATABASE owl_cat_privdb"_s);
+    }
+
     void accounts()
     {
         const ServerInfo info = m_conn->serverInfo();

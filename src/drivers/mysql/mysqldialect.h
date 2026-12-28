@@ -49,7 +49,8 @@ public:
     // '•••'; the limits; ACCOUNT LOCK / UNLOCK; PASSWORD EXPIRE …; COMMENT), PASSWORD EXPIRE,
     // the roles revoked and granted, then SET DEFAULT ROLE; each statement commits on its own.
     // MariaDB names roles without a host and has one default role (… FOR the user). Neither
-    // renames roles.
+    // renames roles. Then the privileges that differ (decision 269): REVOKE, then GRANT, per
+    // object (*.*, `db`.*, `db`.`t`, FUNCTION / PROCEDURE `db`.`r`), GRANT OPTION among them.
     Result<DdlPlan> roleChanges(const RoleChange &change) const override;
     // DROP USER / DROP ROLE; MySQL has nothing like REASSIGN OWNED.
     Result<DdlPlan> dropRole(const RoleDef &role, bool user, const AccountFeatures &features,
