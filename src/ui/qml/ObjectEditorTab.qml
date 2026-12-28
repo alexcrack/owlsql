@@ -40,8 +40,11 @@ Rectangle {
     // A role or user: the server's (no schema); its statements may hold a password, sent only by
     // Apply.
     readonly property bool isRole: objectEditor.kind === "role"
-    // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, DDL.
-    readonly property int ddlSection: 5
+    // A PostgreSQL role's privileges are edited in its Privileges tab (decision 268).
+    readonly property bool hasPrivileges: isRole && Object.keys(objectEditor.privilegeKinds).length
+                                          > 0
+    // The tabs (sections): Definition, Arguments, Columns, Indexes, Dependencies, Privileges, DDL.
+    readonly property int ddlSection: 6
     // What the workspace tab is called: "name · View"; a PostgreSQL function with its argument
     // types, as overloads share a name.
     readonly property string tabTitle: {
@@ -423,6 +426,13 @@ Rectangle {
                                                                     && objectEditor.kind
                                                                     !== "event" && !root.isRole
                                                            text: qsTr("Dependencies")
+                                                       }
+                                                       TabButton {
+                                                           objectName:
+                                                           "objectEditorPrivilegesSection"
+                                                           width: visible ? implicitWidth : 0
+                                                           visible: root.hasPrivileges
+                                                           text: qsTr("Privileges")
                                                        }
                                                        TabButton {
                                                            objectName: "objectEditorDdlSection"
@@ -892,6 +902,11 @@ Rectangle {
                                                                             => root.openDependency(
                                                                                    objectEditor.dependencies[row].path)
                                                            }
+                                                       }
+
+                                                       PrivilegeGrid {
+                                                           objectName: "privilegeGrid"
+                                                           editor: objectEditor
                                                        }
 
                                                        ColumnLayout {

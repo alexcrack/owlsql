@@ -380,7 +380,10 @@ Result<EditChoices> SqliteCatalog::editChoices(const ObjectPath &path)
                        .roles = {},
                        .users = {},
                        .authPlugins = {},
-                       .accounts = {}};
+                       .accounts = {},
+                       .privileges = {},
+                       .privilegeObjects = {},
+                       .defaultPrivileges = {}};
 }
 
 Result<TableDef> SqliteCatalog::table(const ObjectPath &path)

@@ -75,6 +75,10 @@ class ObjectEditor
     // admin }] }; MySQL / MariaDB users and roles add host, authPlugin ("" for the server's
     // default), locked, passwordLifetime (-1: the server's default, 0: never), passwordExpired,
     // maxQueries, maxUpdates, maxConnections, maxUserConnections (0: none) and defaultRoles.
+    // PostgreSQL roles add (decision 268) privileges: [{ kind, schema, name, arguments, label,
+    // privileges, grantable }] (one per object, its privileges in GRANT's order, those with the
+    // grant option in `grantable`), defaultPrivileges: [{ owner, schema ("" for every schema),
+    // objects, privileges, grantable }], and read-only columnPrivileges (one line each).
     Q_PROPERTY(QVariantMap original READ original NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap values READ values NOTIFY editsChanged FINAL)
     // Fields of `values` that differ from `original` ("recreate" too when it is asked for).
@@ -110,6 +114,14 @@ class ObjectEditor
     Q_PROPERTY(QStringList users READ users NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QStringList authPlugins READ authPlugins NOTIFY definitionChanged FINAL)
     Q_PROPERTY(QVariantMap accounts READ accounts NOTIFY definitionChanged FINAL)
+    // PostgreSQL roles (decision 268): the privileges each kind of object takes (kind →
+    // [privilege]) and each kind of default privilege ("tables" → […]), and the objects a
+    // privilege can be granted on: [{ kind, schema, name, arguments, label }]. Empty where the
+    // engine's privileges aren't edited here.
+    Q_PROPERTY(QVariantMap privilegeKinds READ privilegeKinds NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(
+        QVariantMap defaultPrivilegeKinds READ defaultPrivilegeKinds NOTIFY definitionChanged FINAL)
+    Q_PROPERTY(QVariantList privilegeObjects READ privilegeObjects NOTIFY definitionChanged FINAL)
     // The statements hold a password, masked in `statements` and `ddl`: only Apply sends it
     // (not Open in Query Tab).
     Q_PROPERTY(bool secret READ hasSecret NOTIFY editsChanged FINAL)
@@ -179,6 +191,9 @@ public:
     QStringList users() const { return m_users; }
     QStringList authPlugins() const { return m_authPlugins; }
     QVariantMap accounts() const;
+    QVariantMap privilegeKinds() const;
+    QVariantMap defaultPrivilegeKinds() const;
+    QVariantList privilegeObjects() const;
     bool hasSecret() const;
     QString callText() const;
     QVariantList dependencies() const;
@@ -278,6 +293,9 @@ private:
         QStringList users;
         QStringList authPlugins;
         AccountFeatures accounts;
+        QMap<QString, QStringList> privileges;
+        QList<PrivilegeObject> privilegeObjects;
+        QMap<QString, QStringList> defaultPrivileges;
     };
     // A role (PostgreSQL, MySQL, MariaDB) or a user (MySQL, MariaDB).
     bool isAccount() const;
@@ -333,6 +351,9 @@ private:
     QStringList m_users;
     QStringList m_authPlugins;
     AccountFeatures m_accounts;
+    QMap<QString, QStringList> m_privileges;
+    QList<PrivilegeObject> m_privilegeObjects;
+    QMap<QString, QStringList> m_defaultPrivileges;
     QStringList m_types;
     QStringList m_languages;
     QStringList m_tables;

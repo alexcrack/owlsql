@@ -9,6 +9,7 @@
 #include <QAnyStringView>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -430,6 +431,46 @@ struct AvailableExtension
     bool operator==(const AvailableExtension &) const = default;
 };
 
+// An object a role holds privileges on (decision 268): a database, a schema, or a table, view,
+// materialized view, sequence, function or procedure in a schema of the session's database.
+// `kind` is a kind::* name; a function or procedure also has its identity arguments, as
+// pg_get_function_identity_arguments() prints them. `schema` is "" for a database or schema.
+struct PrivilegeObject
+{
+    QString kind;
+    QString schema;
+    QString name;
+    QString arguments;
+
+    bool operator==(const PrivilegeObject &) const = default;
+};
+
+// A privilege (SELECT, USAGE, EXECUTE…) a role holds on an object, and whether it can grant it
+// to others (WITH GRANT OPTION). Granted by any role: a role granted the same privilege twice
+// has it once.
+struct PrivilegeGrant
+{
+    PrivilegeObject object;
+    QString privilege;
+    bool grantOption = false;
+
+    bool operator==(const PrivilegeGrant &) const = default;
+};
+
+// PostgreSQL's default privileges (ALTER DEFAULT PRIVILEGES, decision 268): a privilege a role
+// gets on the objects `owner` creates later, in `schema` ("" for every schema). `objects` is
+// what they apply to: "tables", "sequences", "functions", "types" or "schemas".
+struct DefaultPrivilege
+{
+    QString owner;
+    QString schema;
+    QString objects;
+    QString privilege;
+    bool grantOption = false;
+
+    bool operator==(const DefaultPrivilege &) const = default;
+};
+
 // How the server's accounts work (decision 266), for the dialect's plans and the role form: from
 // ICatalog::editChoices() for a path in the Users or Roles group. All false: PostgreSQL's roles.
 struct AccountFeatures
@@ -477,6 +518,13 @@ struct EditChoices
     QStringList users;
     QStringList authPlugins;
     AccountFeatures accounts;
+    // PostgreSQL, for a path in the Roles group (decision 268): the privileges each object kind
+    // takes (kind::* → SELECT, INSERT…, in GRANT's order), the objects a role can be granted
+    // privileges on (databases, then the schemas and objects of the session's database, not the
+    // system ones), and the privileges each kind of default privilege takes ("tables" → …).
+    QMap<QString, QStringList> privileges;
+    QList<PrivilegeObject> privilegeObjects;
+    QMap<QString, QStringList> defaultPrivileges;
 
     bool operator==(const EditChoices &) const = default;
 };
@@ -587,6 +635,13 @@ struct RoleDef
     int maxConnections = 0;
     int maxUserConnections = 0;
     QStringList defaultRoles;
+    // PostgreSQL (decision 268): the privileges it holds on databases and on the objects of the
+    // session's database (not as their owner), ordered by object; the default privileges it
+    // gets (not as their owner either); and, read-only, its column privileges, one line each
+    // ("public.t (c): SELECT, UPDATE").
+    QList<PrivilegeGrant> privileges;
+    QList<DefaultPrivilege> defaultPrivileges;
+    QStringList columnPrivileges;
 
     bool operator==(const RoleDef &) const = default;
 };

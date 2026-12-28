@@ -49,7 +49,10 @@ public:
     // Roles (decision 265): ALTER ROLE … RENAME TO, one ALTER ROLE with the attributes that
     // changed (CREATE ROLE with those that aren't the default), COMMENT ON ROLE, then the
     // memberships revoked and granted, in one transaction. A new password goes as its
-    // SCRAM-SHA-256 verifier (the server stores it as is), shown as PASSWORD '•••'.
+    // SCRAM-SHA-256 verifier (the server stores it as is), shown as PASSWORD '•••'. Then the
+    // privileges and default privileges that differ (decision 268): REVOKE [GRANT OPTION FOR]
+    // and GRANT [… WITH GRANT OPTION] per object, ALTER DEFAULT PRIVILEGES FOR ROLE … [IN
+    // SCHEMA …] per owner, schema and kind of object.
     Result<DdlPlan> roleChanges(const RoleChange &change) const override;
     // REASSIGN OWNED BY … TO …, DROP OWNED BY …, DROP ROLE, in one transaction; each step
     // destructive.
@@ -75,6 +78,11 @@ protected:
     // DATABASE / SYSTEM, DISCARD ALL (the server refuses them inside a transaction).
     bool allowedInTransaction(const QList<QStringView> &leadingWords) const override;
     QString quoteBytes(const QByteArray &bytes) const override;
+
+private:
+    QString privilegeTarget(const PrivilegeObject &object) const;
+    Result<void> checkPrivileges(const RoleDef &role) const;
+    void privilegeChanges(const RoleChange &change, QList<DdlStep> &steps) const;
 };
 
 // The SCRAM-SHA-256 verifier PostgreSQL stores for `password` (decision 265), as psql's

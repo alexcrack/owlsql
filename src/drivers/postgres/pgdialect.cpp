@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 
@@ -1357,9 +1358,220 @@ QString scramSha256Verifier(const QString &password, QByteArray salt, int iterat
         QString::fromLatin1(storedKey.toBase64()), QString::fromLatin1(serverKey.toBase64()));
 }
 
+namespace {
+
+// What each kind of object takes, in GRANT's order (decision 268); MAINTAIN from PostgreSQL 17.
+QStringList privilegesOf(const QString &of)
+{
+    if (of == kind::Database)
+        return {u"CREATE"_s, u"CONNECT"_s, u"TEMPORARY"_s};
+    if (of == kind::Schema)
+        return {u"USAGE"_s, u"CREATE"_s};
+    if (of == kind::Table || of == kind::View || of == kind::MaterializedView)
+        return {u"SELECT"_s,   u"INSERT"_s,     u"UPDATE"_s,  u"DELETE"_s,
+                u"TRUNCATE"_s, u"REFERENCES"_s, u"TRIGGER"_s, u"MAINTAIN"_s};
+    if (of == kind::Sequence)
+        return {u"USAGE"_s, u"SELECT"_s, u"UPDATE"_s};
+    if (of == kind::Function || of == kind::Procedure)
+        return {u"EXECUTE"_s};
+    return {};
+}
+
+// What each kind of default privilege takes (ALTER DEFAULT PRIVILEGES names it in upper case).
+QStringList defaultPrivilegesOf(const QString &objects)
+{
+    if (objects == u"tables")
+        return privilegesOf(kind::Table);
+    if (objects == u"sequences")
+        return privilegesOf(kind::Sequence);
+    if (objects == u"functions")
+        return {u"EXECUTE"_s};
+    if (objects == u"types")
+        return {u"USAGE"_s};
+    if (objects == u"schemas")
+        return privilegesOf(kind::Schema);
+    return {};
+}
+
+// A privilege list in GRANT's order.
+QString privilegeList(QStringList privileges, const QStringList &order)
+{
+    std::ranges::sort(privileges, {}, [&order](const QString &p) { return order.indexOf(p); });
+    return privileges.join(u", "_s);
+}
+
+// The revokes and grants that turn `was` into `now`, per key (an object, or a default
+// privilege's owner, schema and objects): taken away, the grant option taken away, granted,
+// granted with the grant option. `on` names the target (ON …), `revoke` / `grant` build the
+// statement from the privileges.
+struct PrivilegeSteps
+{
+    QList<DdlStep> revokes;
+    QList<DdlStep> grants;
+};
+
+template<typename Key, typename Item>
+void comparePrivileges(const QList<Item> &was, const QList<Item> &now, auto keyOf,
+                       const auto &orderOf, const auto &revoke, const auto &grant,
+                       PrivilegeSteps &out)
+{
+    QList<Key> keys;
+    for (const Item &i : was) {
+        if (!keys.contains(keyOf(i)))
+            keys << keyOf(i);
+    }
+    for (const Item &i : now) {
+        if (!keys.contains(keyOf(i)))
+            keys << keyOf(i);
+    }
+    const auto find = [&keyOf](const QList<Item> &list, const Key &key,
+                               const QString &privilege) -> const Item * {
+        const auto it = std::ranges::find_if(
+            list, [&](const Item &i) { return keyOf(i) == key && i.privilege == privilege; });
+        return it == list.end() ? nullptr : &*it;
+    };
+    for (const Key &key : std::as_const(keys)) {
+        QStringList taken;
+        QStringList optionTaken;
+        QStringList given;
+        QStringList givenWithOption;
+        QStringList privileges;
+        for (const Item &i : was) {
+            if (keyOf(i) == key && !privileges.contains(i.privilege))
+                privileges << i.privilege;
+        }
+        for (const Item &i : now) {
+            if (keyOf(i) == key && !privileges.contains(i.privilege))
+                privileges << i.privilege;
+        }
+        for (const QString &privilege : std::as_const(privileges)) {
+            const Item *before = find(was, key, privilege);
+            const Item *after = find(now, key, privilege);
+            if (before && !after)
+                taken << privilege;
+            else if (before && after && before->grantOption && !after->grantOption)
+                optionTaken << privilege;
+            else if (after && after->grantOption && (!before || !before->grantOption))
+                givenWithOption << privilege;
+            else if (after && !before)
+                given << privilege;
+        }
+        const QStringList order = orderOf(key);
+        if (!taken.isEmpty())
+            out.revokes << revoke(key, privilegeList(taken, order), false);
+        if (!optionTaken.isEmpty())
+            out.revokes << revoke(key, privilegeList(optionTaken, order), true);
+        if (!given.isEmpty())
+            out.grants << grant(key, privilegeList(given, order), false);
+        if (!givenWithOption.isEmpty())
+            out.grants << grant(key, privilegeList(givenWithOption, order), true);
+    }
+}
+
+using DefaultKey = std::tuple<QString, QString, QString>; // owner, schema, objects
+
+} // namespace
+
+// GRANT's name for an object: DATABASE d, SCHEMA s, TABLE s.t, SEQUENCE s.q, FUNCTION s.f(args).
+QString PgDialect::privilegeTarget(const PrivilegeObject &object) const
+{
+    const QString name = quoteIdentifier(object.name);
+    if (object.kind == kind::Database)
+        return u"DATABASE "_s + name;
+    if (object.kind == kind::Schema)
+        return u"SCHEMA "_s + name;
+    const QString qualified = quoteIdentifier(object.schema) + u'.' + name;
+    if (object.kind == kind::Sequence)
+        return u"SEQUENCE "_s + qualified;
+    if (object.kind == kind::Function)
+        return u"FUNCTION %1(%2)"_s.arg(qualified, object.arguments);
+    if (object.kind == kind::Procedure)
+        return u"PROCEDURE %1(%2)"_s.arg(qualified, object.arguments);
+    return u"TABLE "_s + qualified;
+}
+
+Result<void> PgDialect::checkPrivileges(const RoleDef &role) const
+{
+    for (const PrivilegeGrant &g : role.privileges) {
+        const PrivilegeObject &o = g.object;
+        const bool inSchema = o.kind != kind::Database && o.kind != kind::Schema;
+        if (o.name.isEmpty() || (inSchema && o.schema.isEmpty()))
+            return fail(DbError::Category::Other, u"A privilege needs its object."_s);
+        if (!privilegesOf(o.kind).contains(g.privilege))
+            return fail(DbError::Category::Other,
+                        u"%1 can't be granted on a %2."_s.arg(g.privilege, o.kind));
+    }
+    for (const DefaultPrivilege &d : role.defaultPrivileges) {
+        if (d.owner.isEmpty())
+            return fail(DbError::Category::Other,
+                        u"A default privilege needs the role whose objects it is for."_s);
+        if (d.owner == role.name)
+            return fail(
+                DbError::Category::Other,
+                u"%1 owns what it creates: its own default privileges aren't set here."_s.arg(
+                    role.name));
+        if (!defaultPrivilegesOf(d.objects).contains(d.privilege))
+            return fail(DbError::Category::Other,
+                        u"%1 isn't a default privilege on %2."_s.arg(d.privilege, d.objects));
+        if (d.objects == u"schemas" && !d.schema.isEmpty())
+            return fail(DbError::Category::Other,
+                        u"Default privileges on schemas are for every schema."_s);
+    }
+    return {};
+}
+
+void PgDialect::privilegeChanges(const RoleChange &change, QList<DdlStep> &steps) const
+{
+    const QList<PrivilegeGrant> none;
+    const QList<DefaultPrivilege> noDefaults;
+    const QList<PrivilegeGrant> &was = change.creates() ? none : change.before.privileges;
+    const QList<DefaultPrivilege> &wasDefault
+        = change.creates() ? noDefaults : change.before.defaultPrivileges;
+    const QString role = quoteIdentifier(change.after.name);
+    PrivilegeSteps out;
+    comparePrivileges<PrivilegeObject>(
+        was, change.after.privileges, [](const PrivilegeGrant &g) { return g.object; },
+        [](const PrivilegeObject &o) { return privilegesOf(o.kind); },
+        [&](const PrivilegeObject &o, const QString &list, bool option) {
+            return step(u"REVOKE %1%2 ON %3 FROM %4"_s.arg(
+                option ? u"GRANT OPTION FOR "_s : QString(), list, privilegeTarget(o), role));
+        },
+        [&](const PrivilegeObject &o, const QString &list, bool option) {
+            return step(u"GRANT %1 ON %2 TO %3%4"_s.arg(
+                list, privilegeTarget(o), role, option ? u" WITH GRANT OPTION"_s : QString()));
+        },
+        out);
+    const auto alter = [this](const DefaultKey &key) {
+        const auto &[owner, schema, objects] = key;
+        return u"ALTER DEFAULT PRIVILEGES FOR ROLE %1%2 "_s.arg(
+            quoteIdentifier(owner),
+            schema.isEmpty() ? QString() : u" IN SCHEMA "_s + quoteIdentifier(schema));
+    };
+    comparePrivileges<DefaultKey>(
+        wasDefault, change.after.defaultPrivileges,
+        [](const DefaultPrivilege &d) { return DefaultKey{d.owner, d.schema, d.objects}; },
+        [](const DefaultKey &key) { return defaultPrivilegesOf(std::get<2>(key)); },
+        [&](const DefaultKey &key, const QString &list, bool option) {
+            return step(
+                alter(key)
+                + u"REVOKE %1%2 ON %3 FROM %4"_s.arg(option ? u"GRANT OPTION FOR "_s : QString(),
+                                                     list, std::get<2>(key).toUpper(), role));
+        },
+        [&](const DefaultKey &key, const QString &list, bool option) {
+            return step(
+                alter(key)
+                + u"GRANT %1 ON %2 TO %3%4"_s.arg(list, std::get<2>(key).toUpper(), role,
+                                                  option ? u" WITH GRANT OPTION"_s : QString()));
+        },
+        out);
+    steps << out.revokes << out.grants;
+}
+
 Result<DdlPlan> PgDialect::roleChanges(const RoleChange &change) const
 {
     if (Result<void> ok = checkRoleChange(change); !ok)
+        return fail(ok.error());
+    if (Result<void> ok = checkPrivileges(change.after); !ok)
         return fail(ok.error());
     const RoleDef &after = change.after;
     // What a new role has without saying (CREATE ROLE's defaults).
@@ -1445,6 +1657,7 @@ Result<DdlPlan> PgDialect::roleChanges(const RoleChange &change) const
     compare(before.memberOf, after.memberOf, true);
     compare(before.members, after.members, false);
     plan.steps << revokes << grants;
+    privilegeChanges(change, plan.steps);
     return plan;
 }
 

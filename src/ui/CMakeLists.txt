@@ -50,6 +50,7 @@ qt_add_qml_module(owlsql_ui
         qml/TypeForm.qml
         qml/ExtensionForm.qml
         qml/RoleForm.qml
+        qml/PrivilegeGrid.qml
         qml/TypeMembers.qml
         qml/ParamsDialog.qml
         qml/QueryTab.qml

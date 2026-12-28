@@ -221,7 +221,11 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       - [x] e1b. MySQL / MariaDB users (and roles on MySQL 8 / MariaDB): the Users and Roles
         groups, the user form (host, plugin, lock, expiry, limits, default roles), passwords sent
         as typed and masked, Drop… naming what runs as it (decision 266) — #102.
-    - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges.
+    - [ ] e2. The Privileges grid (GRANT / REVOKE); default privileges:
+      - [x] e2a. PostgreSQL: the role's Privileges tab, a grid per kind of object (databases,
+        schemas, tables and views, sequences, routines) with the grant option, default
+        privileges, column privileges shown (decision 268) — #104.
+      - [ ] e2b. MySQL / MariaDB privileges on the same grid.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
   opt-in crash reports.
 - [ ] Docs site, polish, accessibility pass.

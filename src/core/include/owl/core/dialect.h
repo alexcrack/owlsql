@@ -469,7 +469,8 @@ public:
     // .users. A new password is shown masked (the step's `display`); PostgreSQL sends it
     // hashed. dropRole(): DROP ROLE (or USER), after REASSIGN OWNED BY … TO `reassignTo`
     // (unless "") and DROP OWNED BY (when `dropOwned`), which act on the connection's database
-    // (and the server's shared objects; PostgreSQL only).
+    // (and the server's shared objects; PostgreSQL only). PostgreSQL (decision 268): the
+    // privileges and default privileges that differ follow, revoked, then granted.
     virtual Result<DdlPlan> roleChanges(const RoleChange &change) const = 0;
     virtual Result<DdlPlan> dropRole(const RoleDef &role, bool user,
                                      const AccountFeatures &features, const QString &reassignTo,

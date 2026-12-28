@@ -1077,7 +1077,7 @@ private slots:
             QTest::qWait(150);
             saveShot(window, u"object-editor-staged-"_s + theme);
             QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
-            sections->setProperty("currentIndex", 5); // DDL
+            sections->setProperty("currentIndex", 6); // DDL
             ddlArea->setProperty("text",
                                  u"DROP VIEW recent_orders;\nCREATE VIEW recent_orders "
                                  u"AS SELECT id FROM orders;"_s);
@@ -3265,7 +3265,7 @@ private slots:
         saveShot(window, u"routine-function-"_s + theme);
 
         // The DDL tab: what the function is now.
-        sections->setProperty("currentIndex", 5);
+        sections->setProperty("currentIndex", 6);
         QQuickItem *ddlArea
             = findItem(findItem(editorTab, u"objectEditorDdl"_s), u"sqlEditorArea"_s);
         QVERIFY(ddlArea);
@@ -3898,8 +3898,9 @@ private slots:
 
     // A PostgreSQL role (decision 265): New Role… in the Roles group with its name focused and
     // Can log in ticked, a password (masked in the statements, Open in Query Tab off) and a
-    // membership, applied with the password field emptied, no Dependencies tab, Drop… offering to
-    // give its objects away, the tab closing.
+    // membership, applied with the password field emptied, no Dependencies tab; its Privileges
+    // tab (decision 268): a table added and SELECT clicked, a default privilege, applied and read
+    // back, then revoked; Drop… offering to give its objects away, the tab closing.
     void roleEditor()
     {
         QFETCH(ThemeManager::Mode, mode);
@@ -3911,7 +3912,13 @@ private slots:
             QSKIP(qPrintable(server.skipReason));
         ThemeManager::instance()->setMode(mode);
         const QString theme = mode == ThemeManager::Mode::Light ? u"light"_s : u"dark"_s;
-        QCOMPARE(execOn(server, u"postgres"_s, {u"DROP ROLE IF EXISTS owl_ui_role"_s}), QString());
+        QCOMPARE(execOn(server, u"postgres"_s,
+                        {u"DROP TABLE IF EXISTS public.owl_ui_priv"_s,
+                         u"DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = "
+                         "'owl_ui_role') THEN DROP OWNED BY owl_ui_role; DROP ROLE owl_ui_role; "
+                         "END IF; END $$"_s,
+                         u"CREATE TABLE public.owl_ui_priv (id int)"_s}),
+                 QString());
 
         owl::app::SessionManager *sessions = m_context->sessionManager();
         const QString id = saveServerSession(server, u"pg-roles"_s);
@@ -3982,6 +3989,57 @@ private slots:
         QTest::qWait(150);
         saveShot(window, u"role-definition-"_s + theme);
 
+        // Privileges: a table added from the list, SELECT clicked; a default privilege.
+        QVERIFY(findItem(editorTab, u"objectEditorPrivilegesSection"_s)->isVisible());
+        QQuickItem *sections = findItem(editorTab, u"objectEditorSections"_s);
+        sections->setProperty("currentIndex", 5);
+        QQuickItem *grid = findItem(editorTab, u"privilegeGrid"_s);
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->isVisible());
+        QVERIFY(findItem(grid, u"privilegeNone"_s)->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(grid, "addObject",
+                                          Q_ARG(QString, u"table public.owl_ui_priv"_s)));
+        QTRY_VERIFY(findItem(grid, u"privilegeRow_public.owl_ui_priv"_s));
+        QQuickItem *row = findItem(grid, u"privilegeRow_public.owl_ui_priv"_s);
+        QQuickItem *select = findItem(row, u"privilegeCell_SELECT"_s);
+        QVERIFY(select);
+        QTest::mouseClick(
+            window, Qt::LeftButton, {},
+            select->mapToScene(QPointF(select->width() / 2, select->height() / 2)).toPoint());
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"GRANT SELECT ON TABLE \"public\".\"owl_ui_priv\" TO "
+                                 "\"owl_ui_role\""_s});
+        QVERIFY(QMetaObject::invokeMethod(grid, "addDefault", Q_ARG(QString, u"postgres"_s),
+                                          Q_ARG(QString, u"public"_s),
+                                          Q_ARG(QString, u"tables"_s)));
+        QTRY_VERIFY(findItem(grid, u"privilegeDefault_postgres_public_tables"_s));
+        QQuickItem *defaultRow = findItem(grid, u"privilegeDefault_postgres_public_tables"_s);
+        QVERIFY(QMetaObject::invokeMethod(grid, "setCell", Q_ARG(QString, u"defaultPrivileges"_s),
+                                          Q_ARG(QVariant, defaultRow->property("modelData")),
+                                          Q_ARG(QString, u"INSERT"_s), Q_ARG(bool, true),
+                                          Q_ARG(bool, true)));
+        QTRY_COMPARE(editor->statements().size(), 2);
+        QCOMPARE(editor->statements().last(),
+                 u"ALTER DEFAULT PRIVILEGES FOR ROLE \"postgres\" IN SCHEMA \"public\" GRANT "
+                 "INSERT ON TABLES TO \"owl_ui_role\" WITH GRANT OPTION"_s);
+        QTest::qWait(150);
+        saveShot(window, u"role-privileges-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_COMPARE_WITH_TIMEOUT(editor->changeCount(), 0, 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(editor->original().value(u"privileges"_s).toList().size(), 1,
+                                  10000);
+        QCOMPARE(editor->original().value(u"defaultPrivileges"_s).toList().size(), 1);
+        // Revoked again, so the role drops without DROP OWNED.
+        QVERIFY(editor->set(u"privileges"_s, QVariantList()));
+        QVERIFY(editor->set(u"defaultPrivileges"_s, QVariantList()));
+        QTRY_COMPARE(editor->statements().size(), 2);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_COMPARE_WITH_TIMEOUT(editor->changeCount(), 0, 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(editor->original().value(u"privileges"_s).toList().isEmpty(),
+                                 10000);
+
         // Drop…: what it owns can be given away first; the tab closes.
         QVERIFY(QMetaObject::invokeMethod(editorTab, "dropRequested"));
         auto *dialog = window->findChild<QObject *>(u"objectActionDialog"_s);
@@ -4009,6 +4067,7 @@ private slots:
         sessions->close(id);
         QTRY_VERIFY(sessions->state(id).isEmpty());
         sessions->remove(id);
+        QCOMPARE(execOn(server, u"postgres"_s, {u"DROP TABLE public.owl_ui_priv"_s}), QString());
     }
 
     void userEditor_data()
