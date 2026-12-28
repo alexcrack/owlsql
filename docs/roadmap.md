@@ -238,7 +238,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   (Sparkle, WinSparkle) with updates for license keys; opt-in crash reports.
   - [ ] Linux releases (specs/releases.md, decision 270):
     - [x] a. Versioning: the version from git tags and `VERSION`, the build number in About;
-      `develop` the default branch, CI on `develop`, `master` and `release/**`.
+      `develop` the default branch, CI on `develop`, `master` and `release/**` — #106.
     - [ ] b. The `/opt/owlsql` install with Qt and the drivers deployed; AppImage, .deb and .rpm
       from an Ubuntu 22.04 job.
     - [ ] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`.
