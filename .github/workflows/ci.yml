@@ -3,7 +3,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    # develop: where pull requests land; master: the latest stable release; release/X.Y: a
+    # release's RCs and patches (decision 270).
+    branches: [develop, master, 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -41,6 +43,10 @@ jobs:
             qt_arch: clang_64
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history: the build number is the commit count, the version comes from the
+          # last v* tag (cmake/OwlVersion.cmake).
+          fetch-depth: 0
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -125,6 +131,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history: the build number is the commit count, the version comes from the
+          # last v* tag (cmake/OwlVersion.cmake).
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |
@@ -155,7 +165,7 @@ jobs:
           cmake --build --preset ci --target autogen
 
       # Files whose preprocessed source, flags, .clang-tidy and clang-tidy version are unchanged
-      # since a passing run are skipped (tools/clang-tidy-cached.py). PRs restore master's cache.
+      # since a passing run are skipped (tools/clang-tidy-cached.py). PRs restore develop's cache.
       - name: Restore clang-tidy cache
         uses: actions/cache/restore@v4
         with:

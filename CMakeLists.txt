@@ -11,8 +11,11 @@ if(CMAKE_HOST_WIN32 AND NOT DEFINED VCPKG_TARGET_TRIPLET)
     set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
 endif()
 
+# The version from git tags and the VERSION file (decision 270); before project(), which takes it.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OwlVersion.cmake")
+
 project(OwlSql
-    VERSION 0.1.0
+    VERSION ${OWL_VERSION_CORE}
     DESCRIPTION "Database client for PostgreSQL, MySQL/MariaDB and SQLite"
     HOMEPAGE_URL "https://github.com/alexcrack/owlsql"
     LANGUAGES CXX)

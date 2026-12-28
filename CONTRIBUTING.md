@@ -10,7 +10,7 @@ Thank you for helping. Before your first pull request:
 2. **Read the design.** [`docs/architecture.md`](docs/architecture.md), the spec in
    [`docs/specs/`](docs/specs/) for the feature you're changing, and
    [`docs/decisions.md`](docs/decisions.md). A new design choice gets a new numbered row there.
-3. **Follow the conventions.** One feature per pull request, based on `master`; Conventional
+3. **Follow the conventions.** One feature per pull request, based on `develop`; Conventional
    Commits; American spelling; `tools/format.sh` before committing; warnings are errors, and
    CI runs qmllint, clang-tidy and the tests. [`CLAUDE.md`](CLAUDE.md) lists the build and test
    commands.

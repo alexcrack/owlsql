@@ -8,7 +8,7 @@
 
 HeidiSQL's speed and directness with pgAdmin's depth, built natively with Qt 6 and QML.
 
-[![CI](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml)
+[![CI](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Qt 6.12](https://img.shields.io/badge/Qt-6.12-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
@@ -200,7 +200,7 @@ cmake --build --preset debug --target update_translations     # refresh i18n/*.t
 ```
 
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/); one pull request
-  per feature, based on `master`.
+  per feature, based on `develop`.
 - CI must pass: builds and tests on Linux, Windows and macOS, formatting, qmllint and
   clang-tidy.
 - Record design decisions in [`docs/decisions.md`](docs/decisions.md).
