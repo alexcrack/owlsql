@@ -226,7 +226,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
         schemas, tables and views, sequences, routines) with the grant option, default
         privileges, column privileges shown (decision 268) — #104.
       - [x] e2b. MySQL / MariaDB privileges on the same grid: server, databases, tables and
-        views, routines; GRANT OPTION per object (decision 269).
+        views, routines; GRANT OPTION per object (decision 269) — #105.
 - [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
   opt-in crash reports.
 - [ ] Docs site, polish, accessibility pass.
