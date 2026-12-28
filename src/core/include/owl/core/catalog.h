@@ -42,6 +42,8 @@ inline constexpr QLatin1StringView Column("column");
 inline constexpr QLatin1StringView Index("index");
 inline constexpr QLatin1StringView Constraint("constraint");
 inline constexpr QLatin1StringView Trigger("trigger");
+// Not in the tree: the whole server, as MySQL's privileges name it (*.*, decision 269).
+inline constexpr QLatin1StringView Global("global");
 } // namespace kind
 
 // Group (folder) names: the ref.name of a kind::Group node.
@@ -435,6 +437,8 @@ struct AvailableExtension
 // materialized view, sequence, function or procedure in a schema of the session's database.
 // `kind` is a kind::* name; a function or procedure also has its identity arguments, as
 // pg_get_function_identity_arguments() prints them. `schema` is "" for a database or schema.
+// MySQL and MariaDB (decision 269): the server as a whole (kind::Global, no names: *.*), a
+// database (`name`), or a table, view, function or procedure with its database as `schema`.
 struct PrivilegeObject
 {
     QString kind;
@@ -484,6 +488,9 @@ struct AccountFeatures
     bool pluginVia = false; // MariaDB: IDENTIFIED VIA plugin USING PASSWORD('…')
     bool revokeAdmin = false; // MariaDB: REVOKE ADMIN OPTION FOR (MySQL: revoke, grant again)
     bool passwordLifetime = false; // PASSWORD EXPIRE INTERVAL / NEVER / DEFAULT
+    // MySQL, MariaDB (decision 269): the grant option is a privilege of its own, GRANT OPTION,
+    // per object rather than per privilege (PrivilegeGrant::grantOption stays false).
+    bool grantOptionPrivilege = false;
 
     bool operator==(const AccountFeatures &) const = default;
 };

@@ -4079,8 +4079,10 @@ private slots:
 
     // A MySQL user (decision 266): New User… with its name focused and host '%', the MySQL
     // fields (no Can log in, attributes or Valid until), a password masked in the statements, a
-    // role granted and made its default, applied; Drop… listing a view that runs as it, without
-    // PostgreSQL's options; the tab closing. Needs OWL_TEST_MYSQL_URL (MySQL 8).
+    // role granted and made its default, applied; its Privileges tab (decision 269): the
+    // database added, SELECT clicked and GRANT OPTION given, no "G" marks, applied and read back;
+    // Drop… listing a view that runs as it, without PostgreSQL's options; the tab closing. Needs
+    // OWL_TEST_MYSQL_URL (MySQL 8).
     void userEditor()
     {
         QFETCH(ThemeManager::Mode, mode);
@@ -4174,10 +4176,48 @@ private slots:
         QCOMPARE(findItem(editorTab, u"rolePasswordField"_s)->property("text").toString(),
                  QString());
         QCOMPARE(findItem(editorTab, u"roleMaxQueries"_s)->property("text").toString(), u"500"_s);
-        QVERIFY(findItem(editorTab, u"roleAuthPlugin"_s)->property("currentText").toString()
-                != u"Server default"_s); // the plugin it was given
+        // The plugin it was given, once read back.
+        QTRY_VERIFY_WITH_TIMEOUT(!editor->original().value(u"authPlugin"_s).toString().isEmpty(),
+                                 10000);
+        QTRY_VERIFY(findItem(editorTab, u"roleAuthPlugin"_s)->property("currentText").toString()
+                    != u"Server default"_s);
         QTest::qWait(150);
         saveShot(window, u"user-definition-"_s + theme);
+
+        // Privileges: the session's database added, SELECT clicked, GRANT OPTION given.
+        QVERIFY(findItem(editorTab, u"objectEditorPrivilegesSection"_s)->isVisible());
+        findItem(editorTab, u"objectEditorSections"_s)->setProperty("currentIndex", 5);
+        QQuickItem *grid = findItem(editorTab, u"privilegeGrid"_s);
+        QVERIFY(grid);
+        QTRY_VERIFY(grid->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(grid, "addObject", Q_ARG(QString, u"database "_s + db)));
+        QTRY_VERIFY(findItem(grid, u"privilegeRow_"_s + db));
+        QQuickItem *row = findItem(grid, u"privilegeRow_"_s + db);
+        QQuickItem *select = findItem(row, u"privilegeCell_SELECT"_s);
+        QVERIFY(select && select->isVisible());
+        QTest::mouseClick(
+            window, Qt::LeftButton, {},
+            select->mapToScene(QPointF(select->width() / 2, select->height() / 2)).toPoint());
+        QTRY_COMPARE(editor->statements(),
+                     QStringList{u"GRANT SELECT ON `%1`.* TO 'owl_ui_app'@'%'"_s.arg(db)});
+        // The grid's rows are made again as the privileges change.
+        QTRY_VERIFY(findItem(grid, u"privilegeRow_"_s + db));
+        row = findItem(grid, u"privilegeRow_"_s + db);
+        QVERIFY(!findItem(row, u"privilegeGrantOption_SELECT"_s)->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(grid, "setCell", Q_ARG(QString, u"privileges"_s),
+                                          Q_ARG(QVariant, row->property("modelData")),
+                                          Q_ARG(QString, u"GRANT OPTION"_s), Q_ARG(bool, true),
+                                          Q_ARG(bool, false)));
+        QTRY_COMPARE(
+            editor->statements(),
+            QStringList{u"GRANT SELECT, GRANT OPTION ON `%1`.* TO 'owl_ui_app'@'%'"_s.arg(db)});
+        QTest::qWait(150);
+        saveShot(window, u"user-privileges-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(editorTab, "confirmApply"));
+        QTRY_COMPARE_WITH_TIMEOUT(editor->changeCount(), 0, 10000);
+        QCOMPARE(editor->applyError(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(editor->original().value(u"privileges"_s).toList().size(), 1,
+                                  10000);
 
         // Drop…: the view running as it is named; no PostgreSQL options; the tab closes.
         QCOMPARE(execOn(server, u"mysql"_s,

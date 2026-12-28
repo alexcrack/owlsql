@@ -1023,6 +1023,102 @@ private slots:
 
     // MariaDB: IDENTIFIED VIA plugin USING PASSWORD(…), roles without a host, REVOKE ADMIN
     // OPTION FOR, one default role SET … FOR the user; a role's member may be a role.
+    // Privileges (decision 269): granted after CREATE USER, per object and in the order given,
+    // GRANT OPTION one among them; revoked before granted; a MariaDB role without a host; the
+    // checks.
+    void privilegeChanges()
+    {
+        using owl::PrivilegeGrant;
+        using owl::PrivilegeObject;
+        const PrivilegeObject server{
+            .kind = u"global"_s, .schema = {}, .name = {}, .arguments = {}};
+        const PrivilegeObject db{
+            .kind = u"database"_s, .schema = {}, .name = u"shop"_s, .arguments = {}};
+        const PrivilegeObject table{
+            .kind = u"table"_s, .schema = u"shop"_s, .name = u"or`ders"_s, .arguments = {}};
+        const PrivilegeObject view{
+            .kind = u"view"_s, .schema = u"shop"_s, .name = u"recent"_s, .arguments = {}};
+        const PrivilegeObject fn{
+            .kind = u"function"_s, .schema = u"shop"_s, .name = u"total"_s, .arguments = {}};
+        const PrivilegeObject proc{
+            .kind = u"procedure"_s, .schema = u"shop"_s, .name = u"close"_s, .arguments = {}};
+        const auto grant = [](const PrivilegeObject &o, const QString &p) {
+            return PrivilegeGrant{.object = o, .privilege = p, .grantOption = false};
+        };
+        owl::RoleDef u = account(u"app"_s, u"%"_s);
+        u.privileges = {grant(server, u"PROCESS"_s),    grant(server, u"BACKUP_ADMIN"_s),
+                        grant(db, u"SELECT"_s),         grant(db, u"INSERT"_s),
+                        grant(db, u"GRANT OPTION"_s),   grant(table, u"UPDATE"_s),
+                        grant(view, u"SELECT"_s),       grant(fn, u"EXECUTE"_s),
+                        grant(proc, u"ALTER ROUTINE"_s)};
+        owl::RoleChange change{.before = {}, .after = u, .user = true, .features = mysql8()};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges(change);
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(!plan->transactional);
+        QCOMPARE(sql(plan),
+                 (QStringList{u"CREATE USER 'app'@'%'"_s,
+                              u"GRANT PROCESS, BACKUP_ADMIN ON *.* TO 'app'@'%'"_s,
+                              u"GRANT SELECT, INSERT, GRANT OPTION ON `shop`.* TO 'app'@'%'"_s,
+                              u"GRANT UPDATE ON `shop`.`or``ders` TO 'app'@'%'"_s,
+                              u"GRANT SELECT ON `shop`.`recent` TO 'app'@'%'"_s,
+                              u"GRANT EXECUTE ON FUNCTION `shop`.`total` TO 'app'@'%'"_s,
+                              u"GRANT ALTER ROUTINE ON PROCEDURE `shop`.`close` TO 'app'@'%'"_s}));
+
+        // As read: nothing to do; then revoked (the grant option too) and granted.
+        change = {.before = u, .after = u, .user = true, .features = mysql8()};
+        QVERIFY(sql(m_dialect.roleChanges(change)).isEmpty());
+        change.after.privileges
+            = {grant(server, u"PROCESS"_s), grant(db, u"SELECT"_s), grant(db, u"DELETE"_s),
+               grant(table, u"UPDATE"_s), grant(table, u"GRANT OPTION"_s)};
+        QCOMPARE(sql(m_dialect.roleChanges(change)),
+                 (QStringList{u"REVOKE BACKUP_ADMIN ON *.* FROM 'app'@'%'"_s,
+                              u"REVOKE INSERT, GRANT OPTION ON `shop`.* FROM 'app'@'%'"_s,
+                              u"REVOKE SELECT ON `shop`.`recent` FROM 'app'@'%'"_s,
+                              u"REVOKE EXECUTE ON FUNCTION `shop`.`total` FROM 'app'@'%'"_s,
+                              u"REVOKE ALTER ROUTINE ON PROCEDURE `shop`.`close` FROM 'app'@'%'"_s,
+                              u"GRANT DELETE ON `shop`.* TO 'app'@'%'"_s,
+                              u"GRANT GRANT OPTION ON `shop`.`or``ders` TO 'app'@'%'"_s}));
+
+        // A MariaDB role: no host.
+        owl::RoleDef role;
+        role.name = u"readers"_s;
+        owl::RoleDef granted = role;
+        granted.privileges = {grant(db, u"SELECT"_s)};
+        QCOMPARE(sql(m_dialect.roleChanges(
+                     {.before = role, .after = granted, .user = false, .features = mariadb()})),
+                 QStringList{u"GRANT SELECT ON `shop`.* TO 'readers'"_s});
+
+        // Refused: a per-privilege grant option, a default privilege, an object without its
+        // names, a kind that takes none here.
+        const auto refused = [&](const std::function<void(owl::RoleDef &)> &edit) {
+            owl::RoleChange c{.before = u, .after = u, .user = true, .features = mysql8()};
+            edit(c.after);
+            return !m_dialect.roleChanges(c);
+        };
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.privileges << PrivilegeGrant{
+                .object = db, .privilege = u"DROP"_s, .grantOption = true};
+        }));
+        QVERIFY(refused([](owl::RoleDef &x) {
+            x.defaultPrivileges << owl::DefaultPrivilege{.owner = u"root"_s,
+                                                         .schema = {},
+                                                         .objects = u"tables"_s,
+                                                         .privilege = u"SELECT"_s,
+                                                         .grantOption = false};
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            PrivilegeObject bare = table;
+            bare.schema.clear();
+            x.privileges << grant(bare, u"SELECT"_s);
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.privileges << grant(
+                PrivilegeObject{
+                    .kind = u"sequence"_s, .schema = u"shop"_s, .name = u"s"_s, .arguments = {}},
+                u"SELECT"_s);
+        }));
+    }
+
     void accountChangesMariaDb()
     {
         owl::RoleDef u = account(u"app"_s, u"%"_s);

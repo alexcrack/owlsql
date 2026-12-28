@@ -7,12 +7,15 @@ import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
-// A PostgreSQL role's Privileges tab (specs/database-objects.md §3.6, decision 268): the
-// privileges it holds on databases and on the objects of the session's database, one grid per
-// kind of object (rows: objects; columns: the privileges that kind takes; each cell a check box
-// and its grant option, "G"), the objects added from a list; then the default privileges it gets
-// on what other roles create later; and its column privileges, read-only. Each change goes to
-// ObjectEditor.set("privileges" / "defaultPrivileges"), staged with the rest of the role.
+// A role's or user's Privileges tab (specs/database-objects.md §3.6). PostgreSQL (decision 268):
+// the privileges it holds on databases and on the objects of the session's database, one grid
+// per kind of object (rows: objects; columns: the privileges that kind takes; each cell a check
+// box and its grant option, "G"), the objects added from a list; then the default privileges it
+// gets on what other roles create later; and its column privileges, read-only. MySQL and MariaDB
+// (decision 269): the server (*.*), databases, tables and views, and routines, GRANT OPTION a
+// privilege of its own (no "G"); kinds with many privileges (the server, a database) list them
+// as labeled check boxes rather than columns; no default privileges. Each change goes to
+// ObjectEditor.set("privileges" / "defaultPrivileges"), staged with the rest of the account.
 Item {
     id: root
 
@@ -25,6 +28,12 @@ Item {
     readonly property var defaults: editor.values.defaultPrivileges ?? []
     readonly property var columnPrivileges: editor.values.columnPrivileges ?? []
     readonly property string roleName: editor.values.name ?? ""
+    // MySQL / MariaDB: the grant option is GRANT OPTION, one privilege among the others.
+    readonly property bool mysql: editor.accounts.hosts ?? false
+    readonly property bool perPrivilegeOption: !(editor.accounts.grantOptionPrivilege ?? false)
+    readonly property bool hasDefaults: Object.keys(defaultKinds).length > 0
+    // A kind with more privileges than this lists them as labeled check boxes.
+    readonly property int maxColumns: 8
     // Objects and defaults added, with nothing granted yet: shown until removed.
     property var added: []
     property var addedDefaults: []
@@ -36,6 +45,10 @@ Item {
                                                                                                        a))))
     // The grids, by kind of object.
     readonly property var sections: [
+        {
+            title: qsTr("Server"),
+            kinds: ["global"]
+        },
         {
             title: qsTr("Databases"),
             kinds: ["database"]
@@ -58,6 +71,7 @@ Item {
         }
     ]
     readonly property var kindNames: ({
+                                          global: qsTr("server"),
                                           database: qsTr("database"),
                                           schema: qsTr("schema"),
                                           table: qsTr("table"),
@@ -172,6 +186,8 @@ Item {
         required property string field
         required property var row
         required property string privilege
+        // The privilege's name beside its check box (not in a grid's column).
+        property bool labeled: field === "defaultPrivileges"
         readonly property bool granted: (row.privileges ?? []).includes(privilege)
         readonly property bool grantable: (row.grantable ?? []).includes(privilege)
 
@@ -181,9 +197,9 @@ Item {
             objectName: "privilegeCell_" + cell.privilege
             enabled: root.editable
             checked: cell.granted
-            text: cell.field === "defaultPrivileges" ? cell.privilege : ""
+            text: cell.labeled ? cell.privilege : ""
             ToolTip.text: cell.privilege
-            ToolTip.visible: hovered && cell.field === "privileges"
+            ToolTip.visible: hovered && !cell.labeled
             onToggled: root.setCell(cell.field, cell.row, cell.privilege, checked, false)
         }
 
@@ -192,7 +208,7 @@ Item {
             implicitWidth: optionLabel.implicitWidth + 2 * Theme.space.xs
             implicitHeight: optionLabel.implicitHeight + Theme.space.xxs
             radius: 3
-            visible: cell.granted
+            visible: cell.granted && root.perPrivilegeOption
             color: cell.grantable ? Theme.color.accentSubtle : "transparent"
             border.color: cell.grantable ? Theme.color.accentLine : Theme.color.borderSubtle
 
@@ -236,9 +252,10 @@ Item {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space.l
                 Layout.rightMargin: Theme.space.l
-                text: qsTr(
-                          "What %1 may do on each database, and on the schemas and objects of the database this session is connected to. Privileges it holds as an owner aren't listed. Revoking removes only what this session's role granted (a superuser: the owner).").arg(
-                          root.roleName === "" ? qsTr("the role") : root.roleName)
+                text: (root.mysql ? qsTr(
+                                        "What %1 may do on the server, its databases, their tables and views, and their routines. GRANT OPTION lets it grant what it has on that object to others; each statement commits on its own.") :
+                                    qsTr("What %1 may do on each database, and on the schemas and objects of the database this session is connected to. Privileges it holds as an owner aren't listed. Revoking removes only what this session's role granted (a superuser: the owner).")).arg(
+                          root.roleName === "" ? qsTr("the account") : root.roleName)
                 color: Theme.color.textMuted
                 font: Theme.font.uiSmall
                 wrapMode: Text.Wrap
@@ -277,6 +294,8 @@ Item {
                                                                         => section.modelData.kinds.includes(
                                                                                r.kind))
                     readonly property var privileges: root.kinds[section.modelData.kinds[0]] ?? []
+                    // Too many for columns: each row lists them, labeled.
+                    readonly property bool wide: privileges.length > root.maxColumns
 
                     objectName: "privilegeSection_" + modelData.kinds[0]
                     Layout.fillWidth: true
@@ -285,7 +304,7 @@ Item {
                     visible: sectionRows.length > 0
                     spacing: 0
 
-                    // The header: the kind, then each privilege.
+                    // The header: the kind, then each privilege (in a grid).
                     RowLayout {
                         spacing: 0
 
@@ -297,7 +316,7 @@ Item {
                         }
 
                         Repeater {
-                            model: section.privileges
+                            model: section.wide ? [] : section.privileges
 
                             Label {
                                 required property string modelData
@@ -326,8 +345,10 @@ Item {
                             required property var modelData
 
                             objectName: "privilegeRow_" + modelData.label
+                            Layout.fillWidth: section.wide
+                            Layout.topMargin: section.wide ? Theme.space.xs : 0
                             spacing: 0
-                            implicitHeight: Theme.size.row
+                            Layout.minimumHeight: Theme.size.row
 
                             Label {
                                 Layout.preferredWidth: root.nameWidth
@@ -347,7 +368,7 @@ Item {
                             }
 
                             Repeater {
-                                model: section.privileges
+                                model: section.wide ? [] : section.privileges
 
                                 Item {
                                     id: slot
@@ -363,6 +384,25 @@ Item {
                                         field: "privileges"
                                         row: objectRow.modelData
                                         privilege: slot.modelData
+                                    }
+                                }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                visible: section.wide
+                                spacing: Theme.space.s
+
+                                Repeater {
+                                    model: section.wide ? section.privileges : []
+
+                                    Cell {
+                                        required property string modelData
+
+                                        field: "privileges"
+                                        labeled: true
+                                        row: objectRow.modelData
+                                        privilege: modelData
                                     }
                                 }
                             }
@@ -396,15 +436,18 @@ Item {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.s
                 implicitHeight: 1
+                visible: root.hasDefaults
                 color: Theme.color.borderDefault
             }
 
             Label {
                 Layout.leftMargin: Theme.space.l
+                visible: root.hasDefaults
                 text: qsTr("Default privileges")
             }
 
             Label {
+                visible: root.hasDefaults
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space.l
                 Layout.rightMargin: Theme.space.l
@@ -473,6 +516,7 @@ Item {
 
             // Adds a default: for whose objects, where, of what kind.
             RowLayout {
+                visible: root.hasDefaults
                 Layout.leftMargin: Theme.space.l
                 Layout.rightMargin: Theme.space.l
                 Layout.bottomMargin: Theme.space.l

@@ -1,7 +1,7 @@
 # Database objects (decision 253)
 
-Status: in progress (§10): slices a to d, e1 (roles and users) and e2a (PostgreSQL privileges)
-built.
+Status: built (§10): slices a to e — views, routines, triggers and events, sequences, types,
+extensions, users and roles with their privileges.
 
 Open, create, change and drop the objects of a database beyond tables: views and materialized views,
 functions and procedures, triggers and MySQL events, sequences, types and extensions, and the
@@ -363,7 +363,7 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
   MySQL can't take the admin option away: the role is revoked and granted again, and the default
   roles set again. A plugin changed without a password is refused (it would leave the password
   empty), but for socket plugins. MySQL 5.7 has users only.
-- The **Privileges** tab (PostgreSQL, decision 268; MySQL and MariaDB in slice e2b): one grid
+- The **Privileges** tab (PostgreSQL, decision 268; MySQL and MariaDB below): one grid
   per kind of object — **Databases**, **Schemas**, **Tables and views** (materialized views and
   foreign tables too), **Sequences**, **Functions and procedures** — with a row per object the
   role holds a privilege on and a column per privilege that kind takes (a database: CREATE,
@@ -381,6 +381,16 @@ Built in the core and app (c1, decision 259) and the UI (c2, decision 260).
   schema; schemas: every schema only), with the privileges of that kind, added from the row of
   pickers below; not the role's own (it owns what it creates). Every change is staged with the
   rest of the role: revokes, then grants, after its memberships, in the same transaction.
+- MySQL and MariaDB's **Privileges** tab (decision 269), for users and roles: **Server** (`*.*`),
+  **Databases** (`db.*`), **Tables and views**, **Functions and procedures**. The privileges are
+  the server's (`SHOW PRIVILEGES`: MySQL 8's dynamic ones, MariaDB's own), each level's among them
+  — the server and a database take more than fit in columns, so their rows list them as labeled
+  check boxes. The grant option is **GRANT OPTION**, a privilege of its own per object (no "G");
+  a database's `ALL PRIVILEGES` reads as each of them. Objects to add: the server, every database
+  but information_schema and performance_schema, and the tables, views and routines outside the
+  system databases. Read from `SHOW GRANTS`; column privileges listed read-only; no default
+  privileges. Applying: `REVOKE … ON … FROM`, then `GRANT … ON … TO`, after the account's other
+  statements, each committing on its own.
 - Applying: `CREATE ROLE` / `ALTER ROLE` / `CREATE USER` / `ALTER USER`, `GRANT` / `REVOKE`. A
   password is never shown: the statements, the DDL tab, the preview, the Log and history have
   `PASSWORD '•••'` (a step's `display` text), the real text goes only to the server, and it isn't
@@ -469,12 +479,14 @@ the earlier steps done, and the error names the step that failed.
     Roles group at the root and its roles; `EditChoices::roles`, for a path in the Roles group.
     `DdlStep::display` (and `shown()`) is a step's text with a password masked
     (`maskedPassword`), `Statement::display` what the Log gets instead of `sql`. Later slices:
-    MySQL's privileges (e2b). PostgreSQL's privileges (decision 268): `RoleDef::privileges`
+    PostgreSQL's privileges (decision 268): `RoleDef::privileges`
     (`PrivilegeGrant{object, privilege, grantOption}` with `PrivilegeObject{kind, schema, name,
     arguments}`), `defaultPrivileges` (`DefaultPrivilege{owner, schema, objects, privilege,
     grantOption}`) and read-only `columnPrivileges`; `EditChoices::privileges` (kind → its
     privileges), `privilegeObjects` and `defaultPrivileges` (objects → privileges), and `schemas`,
-    for a path in the Roles group. MySQL and MariaDB
+    for a path in the Roles group; MySQL and MariaDB's (decision 269) for the Users or Roles
+    group, with `kind::Global` (`*.*`) and `AccountFeatures::grantOptionPrivilege`. MySQL and
+    MariaDB
     (decision 266): `kind::User` in the Users group (and `kind::Role`), named `name@host`
     (`accountName()`, `splitAccountName()`); `RoleDef` adds `host`, `authPlugin`, `locked`,
     `passwordLifetime`, `passwordExpired`, `maxQueries`, `maxUpdates`, `maxConnections`,
@@ -641,7 +653,12 @@ the earlier steps done, and the error names the step that failed.
   objects without the system ones), a role granted on a database, schema, sequence, table, view
   and function, with defaults, read back in the same order with a column privilege as a line,
   its DDL, a table created later by the defaults' role coming with SELECT, the changes read back,
-  and DROP OWNED taking them along.
+  and DROP OWNED taking them along. MySQL and MariaDB's (decision 269):
+  `tst_mysql_dialect::privilegeChanges` plans a user's grants at each level (GRANT OPTION among
+  them, a backtick in a name), revokes before grants, a MariaDB role's without a host, and the
+  checks; `tst_mysql_catalog::privileges` (MySQL 8.4 and 5.7, MariaDB 11.8 and 10.6): each
+  level's choices, a user granted on the server, a database, a table, a view and a function, read
+  back equal with column privileges as lines, its DDL, `ALL PRIVILEGES` spread, then changed.
 - UI (`tst_ui_smoke`, on SQLite): a view's editor opened through `openStructure()`, its query typed
   and the staged bar and DDL following, the DDL typed into (the banner, the form read-only) and Back
   to the form, the Columns tab, the Dependencies tab (a row opening the table's data); New View…
@@ -669,7 +686,8 @@ the earlier steps done, and the error names the step that failed.
   with the password field emptied and no Dependencies tab, its Privileges tab (a table added and
   SELECT clicked, a default privilege with the grant option, applied and read back, revoked),
   Drop… offering to give its objects away; `userEditor` (MySQL 8): New User… with the MySQL
-  fields only, a password masked, a default role, applied, Drop… naming the view running as it;
+  fields only, a password masked, a default role, applied, its Privileges tab (the database
+  added, SELECT clicked, GRANT OPTION, no "G" marks, applied), Drop… naming the view running as it;
   light and dark screenshots. Later kinds add theirs.
 
 ## 9. Not in v1
@@ -728,4 +746,5 @@ directly; ownership changes beyond `OWNER TO` in the form.
   - **e2.** The Privileges grid with GRANT / REVOKE:
     - **e2a.** The grid and PostgreSQL's privileges on databases, schemas, relations, sequences and
       routines, default privileges, column privileges shown (decision 268). Built.
-    - **e2b.** MySQL and MariaDB privileges (global, database, table, routine) on the same grid.
+    - **e2b.** MySQL and MariaDB privileges (server, database, table and view, routine) on the
+      same grid, GRANT OPTION a privilege of its own (decision 269). Built.

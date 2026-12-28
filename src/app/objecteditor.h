@@ -107,7 +107,8 @@ class ObjectEditor
     Q_PROPERTY(QStringList schemas READ schemas NOTIFY definitionChanged FINAL)
     // Roles and users: every role of the server, to make memberships with; MySQL / MariaDB: its
     // users (a role's members) and authentication plugins, and how its accounts work: { hosts,
-    // roles, roleHosts, defaultRoles, singleDefaultRole, comments, passwordLifetime } as
+    // roles, roleHosts, defaultRoles, singleDefaultRole, comments, passwordLifetime,
+    // grantOptionPrivilege } as
     // AccountFeatures has them, and `plainPassword`: a password goes as typed over a connection
     // that is neither encrypted, nor through an SSH tunnel, nor to this computer.
     Q_PROPERTY(QStringList roles READ roles NOTIFY definitionChanged FINAL)

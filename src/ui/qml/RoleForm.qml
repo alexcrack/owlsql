@@ -330,12 +330,19 @@ Item {
                     return list.includes(current) ? list : list.concat([current]);
                 }
 
+                // The plugin's row; set again whenever the list is made anew (a new model resets
+                // the box's index, which would leave a binding behind).
+                readonly property int wanted: Math.max(0, plugins.indexOf(root.values.authPlugin
+                                                                          ?? ""))
+
                 objectName: "roleAuthPlugin"
                 visible: root.mysql && root.isUser
                 Layout.preferredWidth: 260
                 enabled: root.editable
                 model: plugins.map(p => p === "" ? qsTr("Server default") : p)
-                currentIndex: Math.max(0, plugins.indexOf(root.values.authPlugin ?? ""))
+                currentIndex: wanted
+                onWantedChanged: currentIndex = wanted
+                onModelChanged: currentIndex = wanted
                 Accessible.name: qsTr("Authentication plugin")
                 onActivated: index => root.editor.set("authPlugin", pluginBox.plugins[index])
             }
