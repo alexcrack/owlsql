@@ -743,7 +743,10 @@ Result<EditChoices> MySqlCatalog::editChoices(const ObjectPath &path)
                        .roles = {},
                        .users = {},
                        .authPlugins = {},
-                       .accounts = {}};
+                       .accounts = {},
+                       .privileges = {},
+                       .privilegeObjects = {},
+                       .defaultPrivileges = {}};
 }
 
 Result<QList<DependencyDef>> MySqlCatalog::dependencies(const ObjectPath &path)

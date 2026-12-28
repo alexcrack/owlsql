@@ -1518,6 +1518,125 @@ private slots:
         QVERIFY(refused([](owl::RoleDef &x) { x.members << owl::RoleMembership{.role = {}}; }));
     }
 
+    void privilegeChanges()
+    {
+        using owl::DefaultPrivilege;
+        using owl::PrivilegeGrant;
+        using owl::PrivilegeObject;
+        const PrivilegeObject db{
+            .kind = u"database"_s, .schema = {}, .name = u"shop"_s, .arguments = {}};
+        const PrivilegeObject schema{
+            .kind = u"schema"_s, .schema = {}, .name = u"sales"_s, .arguments = {}};
+        const PrivilegeObject table{
+            .kind = u"table"_s, .schema = u"sales"_s, .name = u"Orders"_s, .arguments = {}};
+        const PrivilegeObject seq{.kind = u"sequence"_s,
+                                  .schema = u"sales"_s,
+                                  .name = u"orders_id_seq"_s,
+                                  .arguments = {}};
+        const PrivilegeObject fn{.kind = u"function"_s,
+                                 .schema = u"sales"_s,
+                                 .name = u"total"_s,
+                                 .arguments = u"o integer, currency text"_s};
+        const PrivilegeObject proc{
+            .kind = u"procedure"_s, .schema = u"sales"_s, .name = u"close"_s, .arguments = {}};
+        const auto grant = [](const PrivilegeObject &o, const QString &p, bool option = false) {
+            return PrivilegeGrant{.object = o, .privilege = p, .grantOption = option};
+        };
+        const auto byDefault = [](const QString &owner, const QString &in, const QString &objects,
+                                  const QString &p, bool option = false) {
+            return DefaultPrivilege{.owner = owner,
+                                    .schema = in,
+                                    .objects = objects,
+                                    .privilege = p,
+                                    .grantOption = option};
+        };
+
+        // A new role with privileges: granted after CREATE ROLE, in GRANT's order, those with
+        // the grant option apart.
+        owl::RoleDef r = roleNamed(u"app"_s);
+        r.privileges = {grant(db, u"CONNECT"_s),   grant(schema, u"USAGE"_s),
+                        grant(table, u"UPDATE"_s), grant(table, u"SELECT"_s, true),
+                        grant(table, u"INSERT"_s), grant(seq, u"USAGE"_s),
+                        grant(fn, u"EXECUTE"_s),   grant(proc, u"EXECUTE"_s)};
+        r.defaultPrivileges = {byDefault(u"owner"_s, u"sales"_s, u"tables"_s, u"SELECT"_s),
+                               byDefault(u"owner"_s, {}, u"schemas"_s, u"USAGE"_s, true)};
+        owl::Result<owl::DdlPlan> plan = m_dialect.roleChanges({.before = {}, .after = r});
+        QVERIFY2(plan, qPrintable(plan ? QString() : plan.error().toString()));
+        QVERIFY(plan->transactional);
+        QCOMPARE(
+            sql(plan),
+            (QStringList{
+                u"CREATE ROLE \"app\""_s, u"GRANT CONNECT ON DATABASE \"shop\" TO \"app\""_s,
+                u"GRANT USAGE ON SCHEMA \"sales\" TO \"app\""_s,
+                u"GRANT INSERT, UPDATE ON TABLE \"sales\".\"Orders\" TO \"app\""_s,
+                u"GRANT SELECT ON TABLE \"sales\".\"Orders\" TO \"app\" WITH GRANT OPTION"_s,
+                u"GRANT USAGE ON SEQUENCE \"sales\".\"orders_id_seq\" TO \"app\""_s,
+                u"GRANT EXECUTE ON FUNCTION \"sales\".\"total\"(o integer, currency text) TO "
+                "\"app\""_s,
+                u"GRANT EXECUTE ON PROCEDURE \"sales\".\"close\"() TO \"app\""_s,
+                u"ALTER DEFAULT PRIVILEGES FOR ROLE \"owner\" IN SCHEMA \"sales\" GRANT SELECT "
+                "ON TABLES TO \"app\""_s,
+                u"ALTER DEFAULT PRIVILEGES FOR ROLE \"owner\" GRANT USAGE ON SCHEMAS TO \"app\" "
+                "WITH GRANT OPTION"_s}));
+
+        // As read: nothing to do. Then revoked, the grant option taken and given, added; on a
+        // renamed role, under its new name.
+        r.oid = u"16600"_s;
+        owl::RoleChange change{.before = r, .after = r};
+        QVERIFY(sql(m_dialect.roleChanges(change)).isEmpty());
+        change.after.name = u"web"_s;
+        change.after.privileges
+            = {grant(db, u"CONNECT"_s), grant(db, u"TEMPORARY"_s), grant(table, u"SELECT"_s),
+               grant(table, u"INSERT"_s, true), grant(fn, u"EXECUTE"_s)};
+        change.after.defaultPrivileges
+            = {byDefault(u"owner"_s, u"sales"_s, u"tables"_s, u"SELECT"_s),
+               byDefault(u"owner"_s, u"sales"_s, u"tables"_s, u"DELETE"_s),
+               byDefault(u"owner"_s, {}, u"schemas"_s, u"USAGE"_s)};
+        QCOMPARE(
+            sql(m_dialect.roleChanges(change)),
+            (QStringList{
+                u"ALTER ROLE \"app\" RENAME TO \"web\""_s,
+                u"REVOKE USAGE ON SCHEMA \"sales\" FROM \"web\""_s,
+                u"REVOKE UPDATE ON TABLE \"sales\".\"Orders\" FROM \"web\""_s,
+                u"REVOKE GRANT OPTION FOR SELECT ON TABLE \"sales\".\"Orders\" FROM \"web\""_s,
+                u"REVOKE USAGE ON SEQUENCE \"sales\".\"orders_id_seq\" FROM \"web\""_s,
+                u"REVOKE EXECUTE ON PROCEDURE \"sales\".\"close\"() FROM \"web\""_s,
+                u"ALTER DEFAULT PRIVILEGES FOR ROLE \"owner\" REVOKE GRANT OPTION FOR USAGE ON "
+                "SCHEMAS FROM \"web\""_s,
+                u"GRANT TEMPORARY ON DATABASE \"shop\" TO \"web\""_s,
+                u"GRANT INSERT ON TABLE \"sales\".\"Orders\" TO \"web\" WITH GRANT OPTION"_s,
+                u"ALTER DEFAULT PRIVILEGES FOR ROLE \"owner\" IN SCHEMA \"sales\" GRANT DELETE "
+                "ON TABLES TO \"web\""_s}));
+
+        // Refused: a privilege the kind doesn't take, an object without a schema, a default
+        // privilege without its owner, for the role itself, on schemas in one schema, or one
+        // the kind doesn't take.
+        const auto refused = [&](const std::function<void(owl::RoleDef &)> &edit) {
+            owl::RoleChange c{.before = r, .after = r};
+            edit(c.after);
+            return !m_dialect.roleChanges(c);
+        };
+        QVERIFY(refused([&](owl::RoleDef &x) { x.privileges << grant(seq, u"EXECUTE"_s); }));
+        QVERIFY(refused([&](owl::RoleDef &x) { x.privileges << grant(db, u"SELECT"_s); }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            PrivilegeObject bare = table;
+            bare.schema.clear();
+            x.privileges << grant(bare, u"SELECT"_s);
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.defaultPrivileges << byDefault({}, {}, u"tables"_s, u"SELECT"_s);
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.defaultPrivileges << byDefault(u"app"_s, {}, u"tables"_s, u"SELECT"_s);
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.defaultPrivileges << byDefault(u"owner"_s, u"sales"_s, u"schemas"_s, u"USAGE"_s);
+        }));
+        QVERIFY(refused([&](owl::RoleDef &x) {
+            x.defaultPrivileges << byDefault(u"owner"_s, {}, u"types"_s, u"SELECT"_s);
+        }));
+    }
+
     static owl::RoleDef roleNamed(const QString &name)
     {
         owl::RoleDef role;

@@ -9,7 +9,10 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 
+#include <algorithm>
 #include <array>
+#include <tuple>
+#include <utility>
 
 namespace owl::postgres {
 
@@ -25,6 +28,47 @@ const PgDialect &dialect()
 {
     static const PgDialect d;
     return d;
+}
+
+// The privileges each kind of object takes, in GRANT's order (decision 268); MAINTAIN from
+// PostgreSQL 17.
+QStringList privilegesOf(const QString &of, bool maintain)
+{
+    if (of == kind::Database)
+        return {QStringLiteral("CREATE"), QStringLiteral("CONNECT"), QStringLiteral("TEMPORARY")};
+    if (of == kind::Schema || of == u"schemas")
+        return {QStringLiteral("USAGE"), QStringLiteral("CREATE")};
+    if (of == kind::Table || of == kind::View || of == kind::MaterializedView || of == u"tables") {
+        QStringList out{QStringLiteral("SELECT"),   QStringLiteral("INSERT"),
+                        QStringLiteral("UPDATE"),   QStringLiteral("DELETE"),
+                        QStringLiteral("TRUNCATE"), QStringLiteral("REFERENCES"),
+                        QStringLiteral("TRIGGER")};
+        if (maintain)
+            out << QStringLiteral("MAINTAIN");
+        return out;
+    }
+    if (of == kind::Sequence || of == u"sequences")
+        return {QStringLiteral("USAGE"), QStringLiteral("SELECT"), QStringLiteral("UPDATE")};
+    if (of == kind::Function || of == kind::Procedure || of == u"functions")
+        return {QStringLiteral("EXECUTE")};
+    if (of == u"types")
+        return {QStringLiteral("USAGE")};
+    return {};
+}
+
+// Each object's (or default's) privileges in that order, the objects as read.
+template<typename Item>
+void sortPrivileges(QList<Item> &items, auto keyOf, auto kindOf)
+{
+    QList<decltype(keyOf(items.first()))> keys;
+    for (const Item &i : std::as_const(items)) {
+        if (!keys.contains(keyOf(i)))
+            keys << keyOf(i);
+    }
+    std::ranges::stable_sort(items, {}, [&](const Item &i) {
+        return std::pair(keys.indexOf(keyOf(i)),
+                         privilegesOf(kindOf(i), true).indexOf(i.privilege));
+    });
 }
 
 QString literal(const QString &s)
@@ -483,6 +527,59 @@ Result<QStringList> PgCatalog::defaultSchemas(const ObjectPath &path)
     return out;
 }
 
+// What the Privileges tab offers (decision 268): each kind's privileges (MAINTAIN from
+// PostgreSQL 17), the databases, and the schemas, relations (not partitions) and routines of
+// this database outside the system schemas, the schemas also for default privileges.
+Result<void> PgCatalog::privilegeChoices(EditChoices &out)
+{
+    auto version
+        = query(m_conn, QStringLiteral("SELECT current_setting('server_version_num')::int"));
+    if (!version)
+        return fail(version.error());
+    const bool maintain = !version->isEmpty() && version->first().at(0).toInt() >= 170000;
+    for (const QLatin1StringView k :
+         {kind::Database, kind::Schema, kind::Table, kind::View, kind::MaterializedView,
+          kind::Sequence, kind::Function, kind::Procedure})
+        out.privileges.insert(k, privilegesOf(k, maintain));
+    for (const QString &objects :
+         {QStringLiteral("tables"), QStringLiteral("sequences"), QStringLiteral("functions"),
+          QStringLiteral("types"), QStringLiteral("schemas")})
+        out.defaultPrivileges.insert(objects, privilegesOf(objects, maintain));
+    auto objects = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT kind, schema, name, args FROM ("
+            "SELECT 0 AS ord, 'database' AS kind, '' AS schema, datname AS name, '' AS args "
+            "FROM pg_catalog.pg_database WHERE NOT datistemplate "
+            "UNION ALL SELECT 1, 'schema', '', n.nspname, '' FROM pg_catalog.pg_namespace n "
+            "WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') "
+            "AND n.nspname !~ '^pg_(toast|temp_)' "
+            "UNION ALL SELECT 2, CASE c.relkind WHEN 'S' THEN 'sequence' WHEN 'v' THEN 'view' "
+            "WHEN 'm' THEN 'matview' ELSE 'table' END, n.nspname, c.relname, '' "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND NOT c.relispartition "
+            "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+            "AND n.nspname !~ '^pg_(toast|temp_)' "
+            "UNION ALL SELECT 3, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, "
+            "n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) "
+            "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE p.prokind IN ('f', 'p') "
+            "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+            "AND n.nspname !~ '^pg_(toast|temp_)') o "
+            "ORDER BY ord, schema COLLATE \"C\", name COLLATE \"C\", args, kind"));
+    if (!objects)
+        return fail(objects.error());
+    for (const Row &r : *objects) {
+        out.privilegeObjects << PrivilegeObject{.kind = text(r.at(0)),
+                                                .schema = text(r.at(1)),
+                                                .name = text(r.at(2)),
+                                                .arguments = text(r.at(3))};
+        if (text(r.at(0)) == kind::Schema)
+            out.schemas << text(r.at(2));
+    }
+    return {};
+}
+
 Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
 {
     if (Result<void> ok = checkDatabase(path); !ok)
@@ -497,6 +594,8 @@ Result<EditChoices> PgCatalog::editChoices(const ObjectPath &path)
         EditChoices out;
         for (const Row &r : *roles)
             out.roles << text(r.at(0));
+        if (Result<void> ok = privilegeChoices(out); !ok)
+            return fail(ok.error());
         return out;
     }
     auto types = query(
@@ -2094,7 +2193,98 @@ Result<RoleDef> PgCatalog::role(const ObjectPath &path)
         (boolean(r.at(0)) ? out.memberOf : out.members)
             << RoleMembership{.role = text(r.at(1)), .admin = boolean(r.at(2))};
     }
+    if (Result<void> ok = readPrivileges(out); !ok)
+        return fail(ok.error());
     return out;
+}
+
+// Its privileges (decision 268): on every database, and on the schemas, relations and
+// routines of this one; not those it holds as an owner, and once whoever granted them.
+Result<void> PgCatalog::readPrivileges(RoleDef &role)
+{
+    const Value oid = Value::text(role.oid);
+    auto grants = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT o.kind, o.schema, o.name, o.args, a.privilege_type, bool_or(a.is_grantable) "
+            "FROM ("
+            "SELECT 0 AS ord, 'database' AS kind, '' AS schema, d.datname AS name, '' AS args, "
+            "d.datacl AS acl, d.datdba AS owner FROM pg_catalog.pg_database d "
+            "UNION ALL SELECT 1, 'schema', '', n.nspname, '', n.nspacl, n.nspowner "
+            "FROM pg_catalog.pg_namespace n "
+            "UNION ALL SELECT 2, CASE c.relkind WHEN 'S' THEN 'sequence' WHEN 'v' THEN 'view' "
+            "WHEN 'm' THEN 'matview' ELSE 'table' END, n.nspname, c.relname, '', c.relacl, "
+            "c.relowner FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') "
+            "UNION ALL SELECT 3, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, "
+            "n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid), "
+            "p.proacl, p.proowner FROM pg_catalog.pg_proc p "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE p.prokind IN ('f', 'p')"
+            ") o, LATERAL pg_catalog.aclexplode(o.acl) a "
+            "WHERE a.grantee = $1::oid AND a.grantee <> o.owner "
+            "GROUP BY o.ord, o.kind, o.schema, o.name, o.args, a.privilege_type "
+            "ORDER BY o.ord, o.schema COLLATE \"C\", o.name COLLATE \"C\", o.args, o.kind"),
+        {oid});
+    if (!grants)
+        return fail(grants.error());
+    for (const Row &r : *grants) {
+        role.privileges << PrivilegeGrant{.object = {.kind = text(r.at(0)),
+                                                     .schema = text(r.at(1)),
+                                                     .name = text(r.at(2)),
+                                                     .arguments = text(r.at(3))},
+                                          .privilege = text(r.at(4)),
+                                          .grantOption = boolean(r.at(5))};
+    }
+    auto defaults = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT pg_catalog.pg_get_userbyid(d.defaclrole), coalesce(n.nspname, ''), "
+            "CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' "
+            "WHEN 'f' THEN 'functions' WHEN 'T' THEN 'types' ELSE 'schemas' END, "
+            "a.privilege_type, bool_or(a.is_grantable) "
+            "FROM pg_catalog.pg_default_acl d "
+            "LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace, "
+            "LATERAL pg_catalog.aclexplode(d.defaclacl) a "
+            "WHERE a.grantee = $1::oid AND a.grantee <> d.defaclrole "
+            "AND d.defaclobjtype IN ('r', 'S', 'f', 'T', 'n') "
+            "GROUP BY 1, 2, 3, 4 ORDER BY pg_catalog.pg_get_userbyid(d.defaclrole) COLLATE \"C\", "
+            "coalesce(n.nspname, '') COLLATE \"C\", 3"),
+        {oid});
+    if (!defaults)
+        return fail(defaults.error());
+    for (const Row &r : *defaults) {
+        role.defaultPrivileges << DefaultPrivilege{.owner = text(r.at(0)),
+                                                   .schema = text(r.at(1)),
+                                                   .objects = text(r.at(2)),
+                                                   .privilege = text(r.at(3)),
+                                                   .grantOption = boolean(r.at(4))};
+    }
+    auto columns = query(
+        m_conn,
+        QStringLiteral(
+            "SELECT format('%I.%I (%I): %s', n.nspname, c.relname, t.attname, "
+            "string_agg(DISTINCT a.privilege_type, ', ')) "
+            "FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid = t.attrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace, "
+            "LATERAL pg_catalog.aclexplode(t.attacl) a "
+            "WHERE a.grantee = $1::oid AND NOT t.attisdropped "
+            "GROUP BY n.nspname, c.relname, t.attname, t.attnum "
+            "ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\", t.attnum"),
+        {oid});
+    if (!columns)
+        return fail(columns.error());
+    for (const Row &r : *columns)
+        role.columnPrivileges << text(r.at(0));
+    sortPrivileges(
+        role.privileges, [](const PrivilegeGrant &g) { return g.object; },
+        [](const PrivilegeGrant &g) { return g.object.kind; });
+    sortPrivileges(
+        role.defaultPrivileges,
+        [](const DefaultPrivilege &d) { return std::tuple(d.owner, d.schema, d.objects); },
+        [](const DefaultPrivilege &d) { return d.objects; });
+    return {};
 }
 
 } // namespace owl::postgres

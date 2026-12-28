@@ -1037,6 +1037,128 @@ private slots:
         exec(u"DROP TABLE owl_cat_owned"_s);
     }
 
+    void privileges()
+    {
+        // Leftovers of a failed run: DROP OWNED takes their privileges along.
+        exec(u"DROP SCHEMA IF EXISTS owl_cat_priv CASCADE"_s);
+        exec(u"DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'owl_cat_grantee') "
+             "THEN DROP OWNED BY owl_cat_grantee; DROP ROLE owl_cat_grantee; END IF; "
+             "IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'owl_cat_maker') "
+             "THEN DROP OWNED BY owl_cat_maker; DROP ROLE owl_cat_maker; END IF; END $$"_s);
+        exec(u"CREATE ROLE owl_cat_maker"_s);
+        exec(u"CREATE SCHEMA owl_cat_priv"_s);
+        exec(u"CREATE TABLE owl_cat_priv.items (id int, note text)"_s);
+        exec(u"CREATE SEQUENCE owl_cat_priv.counter"_s);
+        exec(u"CREATE VIEW owl_cat_priv.recent AS SELECT id FROM owl_cat_priv.items"_s);
+        exec(u"CREATE FUNCTION owl_cat_priv.twice(n integer) RETURNS integer LANGUAGE sql "
+             "AS 'SELECT n * 2'"_s);
+        const QString database = m_server.params.database;
+        const ObjectPath rolesPath = ObjectPath{}.child(ref(kind::Group, group::Roles));
+
+        // What the tab offers: each kind's privileges, this database's objects (not the system
+        // ones), the schemas for default privileges.
+        const Result<EditChoices> choices
+            = cat().editChoices(rolesPath.child(ref(kind::Role, QString())));
+        QVERIFY2(choices, qPrintable(choices ? QString() : choices.error().toString()));
+        QCOMPARE(choices->privileges.value(kind::Sequence),
+                 (QStringList{u"USAGE"_s, u"SELECT"_s, u"UPDATE"_s}));
+        QCOMPARE(choices->privileges.value(kind::Database),
+                 (QStringList{u"CREATE"_s, u"CONNECT"_s, u"TEMPORARY"_s}));
+        QVERIFY(choices->privileges.value(kind::Table).startsWith(u"SELECT"_s));
+        QCOMPARE(choices->defaultPrivileges.value(u"types"_s), QStringList{u"USAGE"_s});
+        const PrivilegeObject items{
+            .kind = u"table"_s, .schema = u"owl_cat_priv"_s, .name = u"items"_s, .arguments = {}};
+        const PrivilegeObject twice{.kind = u"function"_s,
+                                    .schema = u"owl_cat_priv"_s,
+                                    .name = u"twice"_s,
+                                    .arguments = u"n integer"_s};
+        const PrivilegeObject db{
+            .kind = u"database"_s, .schema = {}, .name = database, .arguments = {}};
+        QVERIFY(choices->privilegeObjects.contains(items));
+        QVERIFY(choices->privilegeObjects.contains(twice));
+        QVERIFY(choices->privilegeObjects.contains(db));
+        QVERIFY(choices->schemas.contains(u"owl_cat_priv"_s));
+        QVERIFY(std::ranges::none_of(choices->privilegeObjects, [](const PrivilegeObject &o) {
+            return o.schema == u"pg_catalog"_s || o.name == u"pg_catalog"_s;
+        }));
+
+        // A new role with privileges of every kind, defaults and the grant option.
+        const auto grant = [](const PrivilegeObject &o, const QString &p, bool option = false) {
+            return PrivilegeGrant{.object = o, .privilege = p, .grantOption = option};
+        };
+        const PrivilegeObject schema{
+            .kind = u"schema"_s, .schema = {}, .name = u"owl_cat_priv"_s, .arguments = {}};
+        const PrivilegeObject counter{.kind = u"sequence"_s,
+                                      .schema = u"owl_cat_priv"_s,
+                                      .name = u"counter"_s,
+                                      .arguments = {}};
+        const PrivilegeObject recent{
+            .kind = u"view"_s, .schema = u"owl_cat_priv"_s, .name = u"recent"_s, .arguments = {}};
+        RoleDef role;
+        role.name = u"owl_cat_grantee"_s;
+        role.privileges = {grant(db, u"CONNECT"_s, true), grant(schema, u"USAGE"_s),
+                           grant(counter, u"USAGE"_s),    grant(counter, u"SELECT"_s),
+                           grant(items, u"SELECT"_s),     grant(items, u"UPDATE"_s, true),
+                           grant(recent, u"SELECT"_s),    grant(twice, u"EXECUTE"_s)};
+        // (Every schema's first, as read.)
+        role.defaultPrivileges = {DefaultPrivilege{.owner = u"owl_cat_maker"_s,
+                                                   .schema = {},
+                                                   .objects = u"functions"_s,
+                                                   .privilege = u"EXECUTE"_s,
+                                                   .grantOption = true},
+                                  DefaultPrivilege{.owner = u"owl_cat_maker"_s,
+                                                   .schema = u"owl_cat_priv"_s,
+                                                   .objects = u"tables"_s,
+                                                   .privilege = u"SELECT"_s,
+                                                   .grantOption = false}};
+        runPlan(m_driver.dialect().roleChanges({.before = {}, .after = role}));
+        exec(u"GRANT SELECT (note), UPDATE (note) ON owl_cat_priv.items TO owl_cat_grantee"_s);
+
+        // Read back as given (in the order the tab shows), the column privileges as lines.
+        const ObjectPath rolePath = rolesPath.child(ref(kind::Role, u"owl_cat_grantee"_s));
+        Result<RoleDef> read = cat().role(rolePath);
+        QVERIFY2(read, qPrintable(read ? QString() : read.error().toString()));
+        QCOMPARE(read->privileges, role.privileges);
+        QCOMPARE(read->defaultPrivileges, role.defaultPrivileges);
+        QCOMPARE(read->columnPrivileges,
+                 QStringList{u"owl_cat_priv.items (note): SELECT, UPDATE"_s});
+        // The DDL grants them too.
+        const Result<QString> ddl = cat().ddl(rolePath);
+        QVERIFY(ddl);
+        QVERIFY2(ddl->contains(u"GRANT EXECUTE ON FUNCTION \"owl_cat_priv\".\"twice\"(n integer) "
+                               "TO \"owl_cat_grantee\";"_s),
+                 qPrintable(*ddl));
+        // A table owl_cat_maker creates later comes with SELECT for it.
+        exec(u"GRANT CREATE ON SCHEMA owl_cat_priv TO owl_cat_maker"_s);
+        exec(u"SET ROLE owl_cat_maker"_s);
+        exec(u"CREATE TABLE owl_cat_priv.later (id int)"_s);
+        exec(u"RESET ROLE"_s);
+        read = cat().role(rolePath);
+        QVERIFY(read);
+        const PrivilegeObject later{
+            .kind = u"table"_s, .schema = u"owl_cat_priv"_s, .name = u"later"_s, .arguments = {}};
+        QVERIFY(read->privileges.contains(grant(later, u"SELECT"_s)));
+
+        // Changed: revoked, the grant option taken away and given, a default revoked.
+        RoleDef changed = *read;
+        changed.privileges
+            = {grant(db, u"CONNECT"_s), grant(db, u"TEMPORARY"_s), grant(items, u"SELECT"_s, true),
+               grant(items, u"UPDATE"_s), grant(twice, u"EXECUTE"_s)};
+        changed.defaultPrivileges.removeFirst();
+        runPlan(m_driver.dialect().roleChanges({.before = *read, .after = changed}));
+        read = cat().role(rolePath);
+        QVERIFY(read);
+        QCOMPARE(read->privileges, changed.privileges);
+        QCOMPARE(read->defaultPrivileges, changed.defaultPrivileges);
+
+        // Its privileges and defaults go with DROP OWNED; then it drops.
+        runPlan(m_driver.dialect().dropRole(roleNamed(u"owl_cat_grantee"_s), false, {}, {}, true));
+        QVERIFY(!cat().role(rolePath));
+        exec(u"DROP SCHEMA owl_cat_priv CASCADE"_s);
+        exec(u"DROP OWNED BY owl_cat_maker"_s);
+        exec(u"DROP ROLE owl_cat_maker"_s);
+    }
+
     void extensions()
     {
         const IDialect &dialect = m_driver.dialect();

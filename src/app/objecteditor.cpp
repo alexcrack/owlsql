@@ -13,6 +13,7 @@
 #include <QPointer>
 
 #include <algorithm>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 
@@ -189,6 +190,136 @@ QVariantList membershipList(const QList<RoleMembership> &list)
     return out;
 }
 
+// How the Privileges tab names an object: a database or schema by its name, the others
+// qualified, routines with their arguments (decision 268).
+QString privilegeLabel(const PrivilegeObject &o)
+{
+    if (o.schema.isEmpty())
+        return o.name;
+    QString out = o.schema + u'.' + o.name;
+    if (o.kind == kind::Function || o.kind == kind::Procedure)
+        out += u'(' + o.arguments + u')';
+    return out;
+}
+
+QVariantMap privilegeObjectMap(const PrivilegeObject &o)
+{
+    return {{u"kind"_s, o.kind},
+            {u"schema"_s, o.schema},
+            {u"name"_s, o.name},
+            {u"arguments"_s, o.arguments},
+            {u"label"_s, privilegeLabel(o)}};
+}
+
+// One row per object (or per default privilege's owner, schema and objects), as read: its
+// privileges, and those with the grant option.
+template<typename Item>
+QVariantList privilegeRows(const QList<Item> &items, auto keyOf, auto rowOf)
+{
+    QVariantList out;
+    QList<decltype(keyOf(items.first()))> keys;
+    for (const Item &i : items) {
+        const auto key = keyOf(i);
+        qsizetype at = keys.indexOf(key);
+        if (at < 0) {
+            keys << key;
+            QVariantMap row = rowOf(i);
+            row.insert(u"privileges"_s, QStringList());
+            row.insert(u"grantable"_s, QStringList());
+            out << row;
+            at = keys.size() - 1;
+        }
+        QVariantMap row = out.at(at).toMap();
+        row.insert(u"privileges"_s, row.value(u"privileges"_s).toStringList() << i.privilege);
+        if (i.grantOption)
+            row.insert(u"grantable"_s, row.value(u"grantable"_s).toStringList() << i.privilege);
+        out[at] = row;
+    }
+    return out;
+}
+
+QVariantList grantRows(const QList<PrivilegeGrant> &grants)
+{
+    return privilegeRows(
+        grants, [](const PrivilegeGrant &g) { return g.object; },
+        [](const PrivilegeGrant &g) { return privilegeObjectMap(g.object); });
+}
+
+QVariantList defaultRows(const QList<DefaultPrivilege> &defaults)
+{
+    return privilegeRows(
+        defaults,
+        [](const DefaultPrivilege &d) { return std::tuple(d.owner, d.schema, d.objects); },
+        [](const DefaultPrivilege &d) {
+            return QVariantMap{
+                {u"owner"_s, d.owner}, {u"schema"_s, d.schema}, {u"objects"_s, d.objects}};
+        });
+}
+
+// A row's privileges from QML, in the order `order` gives (unknown ones after, as given), each
+// with its grant option; a privilege only in `grantable` isn't granted.
+template<typename Item>
+QList<Item> rowPrivileges(const QVariantMap &row, const QStringList &order, auto make)
+{
+    QStringList privileges = row.value(u"privileges"_s).toStringList();
+    const QStringList grantable = row.value(u"grantable"_s).toStringList();
+    privileges.removeDuplicates();
+    std::ranges::stable_sort(privileges, {}, [&order](const QString &p) {
+        const qsizetype at = order.indexOf(p);
+        return at < 0 ? order.size() : at;
+    });
+    QList<Item> out;
+    for (const QString &p : std::as_const(privileges))
+        out << make(p, grantable.contains(p));
+    return out;
+}
+
+// QML's rows, back to grants: an object (or default) once, at its first row.
+QList<PrivilegeGrant> grantsOf(const QVariant &value, const QMap<QString, QStringList> &order)
+{
+    QList<PrivilegeGrant> out;
+    QList<PrivilegeObject> seen;
+    for (const QVariant &item : listOf(value)) {
+        const QVariantMap row = item.toMap();
+        const PrivilegeObject object{.kind = row.value(u"kind"_s).toString(),
+                                     .schema = row.value(u"schema"_s).toString(),
+                                     .name = row.value(u"name"_s).toString(),
+                                     .arguments = row.value(u"arguments"_s).toString()};
+        if (seen.contains(object))
+            continue;
+        seen << object;
+        out << rowPrivileges<PrivilegeGrant>(
+            row, order.value(object.kind), [&object](const QString &p, bool option) {
+                return PrivilegeGrant{.object = object, .privilege = p, .grantOption = option};
+            });
+    }
+    return out;
+}
+
+QList<DefaultPrivilege> defaultsOf(const QVariant &value, const QMap<QString, QStringList> &order)
+{
+    QList<DefaultPrivilege> out;
+    QList<std::tuple<QString, QString, QString>> seen;
+    for (const QVariant &item : listOf(value)) {
+        const QVariantMap row = item.toMap();
+        const QString owner = row.value(u"owner"_s).toString().trimmed();
+        const QString schema = row.value(u"schema"_s).toString().trimmed();
+        const QString objects = row.value(u"objects"_s).toString();
+        if (seen.contains(std::tuple(owner, schema, objects)))
+            continue;
+        seen << std::tuple(owner, schema, objects);
+        out << rowPrivileges<DefaultPrivilege>(row, order.value(objects),
+                                               [&](const QString &p, bool option) {
+                                                   return DefaultPrivilege{.owner = owner,
+                                                                           .schema = schema,
+                                                                           .objects = objects,
+                                                                           .privilege = p,
+                                                                           .grantOption = option};
+                                               });
+    }
+    return out;
+}
+
 // A role's fields; the password only says whether one is typed.
 QVariantMap roleMap(const RoleDef &r)
 {
@@ -215,7 +346,10 @@ QVariantMap roleMap(const RoleDef &r)
             {u"bypassRls"_s, r.bypassRls},
             {u"comment"_s, r.comment},
             {u"memberOf"_s, membershipList(r.memberOf)},
-            {u"members"_s, membershipList(r.members)}};
+            {u"members"_s, membershipList(r.members)},
+            {u"privileges"_s, grantRows(r.privileges)},
+            {u"defaultPrivileges"_s, defaultRows(r.defaultPrivileges)},
+            {u"columnPrivileges"_s, r.columnPrivileges}};
 }
 
 // Memberships from QML: [{ role, admin }], the role trimmed (an empty one kept, for the check).
@@ -591,7 +725,10 @@ void ObjectEditor::start()
                       .roles = {},
                       .users = {},
                       .authPlugins = {},
-                      .accounts = {}};
+                      .accounts = {},
+                      .privileges = {},
+                      .privilegeObjects = {},
+                      .defaultPrivileges = {}};
         if (c) {
             const QString k = path.last().kind;
             const bool routine = k == kind::Function || k == kind::Procedure;
@@ -666,6 +803,9 @@ void ObjectEditor::start()
                     result.users = choices->users;
                     result.authPlugins = choices->authPlugins;
                     result.accounts = choices->accounts;
+                    result.privileges = choices->privileges;
+                    result.privilegeObjects = choices->privilegeObjects;
+                    result.defaultPrivileges = choices->defaultPrivileges;
                 }
             }
         }
@@ -736,6 +876,9 @@ void ObjectEditor::loaded(quint64 token, const Loaded &result)
         m_users = result.users;
         m_authPlugins = result.authPlugins;
         m_accounts = result.accounts;
+        m_privileges = result.privileges;
+        m_privilegeObjects = result.privilegeObjects;
+        m_defaultPrivileges = result.defaultPrivileges;
     } else if (isRoutine()) {
         if (!result.routine) {
             setError(result.routine.error().toString());
@@ -1322,6 +1465,10 @@ bool ObjectEditor::set(const QString &field, const QVariant &value)
             r.maxUserConnections = value.toInt();
         else if (field == u"defaultRoles")
             r.defaultRoles = stringsOf(value);
+        else if (field == u"privileges")
+            r.privileges = grantsOf(value, m_privileges);
+        else if (field == u"defaultPrivileges")
+            r.defaultPrivileges = defaultsOf(value, m_defaultPrivileges);
         else
             return false;
         editsUpdated();
@@ -1668,6 +1815,9 @@ void ObjectEditor::setAccountChoices(const EditChoices &choices)
     m_users = choices.users;
     m_authPlugins = choices.authPlugins;
     m_accounts = choices.accounts;
+    m_privileges = choices.privileges;
+    m_privilegeObjects = choices.privilegeObjects;
+    m_defaultPrivileges = choices.defaultPrivileges;
     // A new MySQL 8 role is an account too: from any host.
     if (isCreating() && kind() == kind::Role && m_accounts.roleHosts
         && m_roleAfter.host.isEmpty()) {
@@ -1675,6 +1825,31 @@ void ObjectEditor::setAccountChoices(const EditChoices &choices)
         if (m_roleBefore)
             editsUpdated();
     }
+}
+
+QVariantMap ObjectEditor::privilegeKinds() const
+{
+    QVariantMap out;
+    for (auto it = m_privileges.cbegin(); it != m_privileges.cend(); ++it)
+        out.insert(it.key(), it.value());
+    return out;
+}
+
+QVariantMap ObjectEditor::defaultPrivilegeKinds() const
+{
+    QVariantMap out;
+    for (auto it = m_defaultPrivileges.cbegin(); it != m_defaultPrivileges.cend(); ++it)
+        out.insert(it.key(), it.value());
+    return out;
+}
+
+QVariantList ObjectEditor::privilegeObjects() const
+{
+    QVariantList out;
+    out.reserve(m_privilegeObjects.size());
+    for (const PrivilegeObject &o : m_privilegeObjects)
+        out << privilegeObjectMap(o);
+    return out;
 }
 
 QVariantMap ObjectEditor::accounts() const

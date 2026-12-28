@@ -79,6 +79,10 @@ private:
     Result<QList<DependencyDef>> typeDependencies(const ObjectPath &path);
     // The extensions an extension requires and those requiring it.
     Result<QList<DependencyDef>> extensionDependencies(const ObjectPath &path);
+    // A role's privileges, default and column privileges (decision 268), and what the
+    // Privileges tab offers.
+    Result<void> readPrivileges(RoleDef &role);
+    Result<void> privilegeChoices(EditChoices &out);
     // Identifiers quoted like quote_ident(): only when they need it (the server's keywords).
     QString ident(const QString &name);
     QString qualified(const QString &schema, const QString &name)
