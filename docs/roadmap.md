@@ -227,16 +227,23 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
         privileges, column privileges shown (decision 268) — #104.
       - [x] e2b. MySQL / MariaDB privileges on the same grid: server, databases, tables and
         views, routines; GRANT OPTION per object (decision 269) — #105.
-- [ ] Packaging: .deb, .rpm, Snap; signed Windows / macOS builds; update check + auto-updater;
-  opt-in crash reports.
+- [x] Licensing: the OwlSql Plugin Exception, `PLUGIN-INTERFACE`, the CLA and
+  `CONTRIBUTING.md` (decision 267) — #103.
+- [ ] Feature plugins: OwlCore and the app layer as shared libraries; a feature plugin interface
+  (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
+  API version, added to `PLUGIN-INTERFACE` (decision 267).
+- [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
+  repositories, Snap; Windows and macOS builds with the closed plugins, built and signed in the
+  private repository (Developer ID and notarization, Authenticode); update check + auto-updater
+  (Sparkle, WinSparkle) with updates for license keys; opt-in crash reports.
 - [ ] Docs site, polish, accessibility pass.
 - [ ] **Exit:** OwlSql 1.0.
 
 ## Post-1.0
-- [ ] EXPLAIN visualizer
+- [ ] EXPLAIN visualizer (closed plugin, decision 267)
 - [ ] Activity dashboard
 - [ ] ERD
-- [ ] Schema diff
+- [ ] Schema diff (closed plugin, decision 267)
 - [ ] Backup / restore
 - [ ] XLSX export (specs/export-import.md §8, decision 252)
 - [ ] SQL Server, DuckDB, ClickHouse, ODBC drivers
