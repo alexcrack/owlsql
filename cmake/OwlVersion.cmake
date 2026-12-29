@@ -19,6 +19,7 @@
 # Commit: the short hash, shown next to the build number. Override with -DOWL_COMMIT=<hash>.
 #
 # Also runs as a script (cmake -P) with OWL_VERSION_SOURCE_DIR set, for tests/cmake/version.cmake.
+# Writes <build>/owl-version.env with the values below for scripts and CI.
 #
 # Sets:
 #   OWL_VERSION_MAJOR, _MINOR, _PATCH   0, 9, 0
@@ -191,3 +192,14 @@ endif()
 set(OWL_PACKAGE_FILE_VERSION "${OWL_VERSION_DISPLAY}-${_build}")
 
 message(STATUS "OwlSql ${OWL_VERSION_DISPLAY} (build ${_build}, ${_commit}) from ${_source}")
+
+# For scripts and CI (the release workflows): shell assignments.
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+    file(WRITE "${CMAKE_BINARY_DIR}/owl-version.env"
+        "OWL_VERSION_DISPLAY=${OWL_VERSION_DISPLAY}\n"
+        "OWL_VERSION_CORE=${OWL_VERSION_CORE}\n"
+        "OWL_BUILD_NUMBER=${_build}\n"
+        "OWL_COMMIT=${_commit}\n"
+        "OWL_VERSION_DEBIAN=${OWL_VERSION_DEBIAN}\n"
+        "OWL_PACKAGE_FILE_VERSION=${OWL_PACKAGE_FILE_VERSION}\n")
+endif()

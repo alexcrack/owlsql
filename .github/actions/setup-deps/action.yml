@@ -4,6 +4,13 @@
 # which this action replaces with our own checkout at vcpkg.json's builtin-baseline.
 name: Set up OwlSql dependencies
 description: vcpkg at the pinned baseline with binary caching, and the OWL_DEPS_DIR cache
+inputs:
+  cache-key:
+    description: >-
+      Part of the cache keys for builds that mustn't share binaries with the default one on the
+      same OS (the Linux packages: Ubuntu 22.04 and GCC 12, an older libstdc++)
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -16,8 +23,8 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ github.workspace }}/.vcpkg-cache
-        key: vcpkg-${{ runner.os }}-${{ steps.baseline.outputs.sha }}-${{ hashFiles('vcpkg.json') }}
-        restore-keys: vcpkg-${{ runner.os }}-${{ steps.baseline.outputs.sha }}-
+        key: vcpkg-${{ runner.os }}${{ inputs.cache-key }}-${{ steps.baseline.outputs.sha }}-${{ hashFiles('vcpkg.json') }}
+        restore-keys: vcpkg-${{ runner.os }}${{ inputs.cache-key }}-${{ steps.baseline.outputs.sha }}-
 
     - name: Check out vcpkg at the baseline
       shell: bash
@@ -39,7 +46,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ github.workspace }}/.owl-deps/install
-        key: owl-deps-${{ runner.os }}-qt${{ env.QT_VERSION }}-${{ hashFiles('cmake/OwlDependencies.cmake', 'cmake/OwlExternal.cmake') }}
+        key: owl-deps-${{ runner.os }}${{ inputs.cache-key }}-qt${{ env.QT_VERSION }}-${{ hashFiles('cmake/OwlDependencies.cmake', 'cmake/OwlExternal.cmake') }}
 
     - name: Use the cached dependency directory
       shell: bash

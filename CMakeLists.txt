@@ -33,6 +33,12 @@ option(OWL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(OwlCompilerOptions)
 
+# OpenGL through libGL.so.1, as Qt's own libraries link it. With GLVND's development files
+# installed, FindOpenGL (which Qt6::Gui pulls in) would otherwise add libOpenGL.so.0 and
+# libGLX.so.0 to the binary: libOpenGL.so.0 is missing from many systems, and the AppImage
+# doesn't start there (decision 271).
+set(OpenGL_GL_PREFERENCE LEGACY)
+
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 QuickDialogs2 Svg Sql Network LinguistTools)
 qt_standard_project_setup(REQUIRES 6.12 I18N_SOURCE_LANGUAGE en)
 set(QT_QML_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml")
@@ -52,3 +58,6 @@ if(OWL_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# The Linux packages (cmake/OwlPackaging.cmake).
+include(OwlPackaging)

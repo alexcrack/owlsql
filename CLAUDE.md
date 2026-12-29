@@ -26,6 +26,8 @@ ctest --test-dir build/debug -R tst_sessions              # one test executable
 build/debug/tests/unit/tst_ui_smoke sessionManager:light  # one Qt Test function / data row
 ./build/debug/src/owlsql --data-dir /tmp/owl --new-instance   # throwaway settings and data
 ./build/debug/src/owlsql --gallery                        # component gallery
+cmake --preset package && cmake --build build/package --target package
+                                                          # Linux .deb, .rpm, AppImage (CPack)
 ```
 
 - **UI tests** need `QT_QPA_PLATFORM=offscreen` (a locked or missing display breaks them).

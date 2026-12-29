@@ -41,6 +41,19 @@
         "OWL_WARNINGS_AS_ERRORS": "ON",
         "OWL_REQUIRE_LIBSECRET": "ON"
       }
+    },
+    {
+      "name": "package",
+      "displayName": "Linux packages (Release, /opt/owlsql)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "/opt/owlsql",
+        "CMAKE_INSTALL_LIBDIR": "lib",
+        "OWL_WARNINGS_AS_ERRORS": "ON",
+        "OWL_REQUIRE_LIBSECRET": "ON",
+        "OWL_BUILD_TESTS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -55,6 +68,10 @@
     {
       "name": "ci",
       "configurePreset": "ci"
+    },
+    {
+      "name": "package",
+      "configurePreset": "package"
     }
   ],
   "testPresets": [
