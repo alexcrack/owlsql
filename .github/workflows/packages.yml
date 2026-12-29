@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             g++-12 libgl-dev libegl-dev libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev \
-            libvulkan-dev libdbus-1-3 libsecret-1-dev rpm desktop-file-utils appstream \
+            libvulkan-dev libdbus-1-3 libsecret-1-dev rpm patchelf desktop-file-utils appstream \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-shape0 libxcb-util1 libwayland-cursor0 libwayland-egl1 libgtk-3-0
           pip install ninja
@@ -117,6 +117,8 @@ jobs:
           - { image: 'debian:12', format: deb }
           - { image: 'fedora:41', format: rpm }
           - { image: 'ubuntu:22.04', format: AppImage }
+          - { image: 'ubuntu:24.04', format: AppImage }
+          - { image: 'debian:12', format: AppImage }
           - { image: 'fedora:41', format: AppImage }
     steps:
       - uses: actions/checkout@v4
