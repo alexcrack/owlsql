@@ -39,3 +39,10 @@ add_subdirectory(conformance)
 add_test(NAME tst_version_cmake
     COMMAND ${CMAKE_COMMAND} -DOWL_SOURCE_DIR=${CMAKE_SOURCE_DIR}
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/version_cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
+
+# tools/next-release.py (the Prepare release workflow) against throwaway git repositories.
+find_package(Python3 3.10 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME tst_next_release
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+endif()

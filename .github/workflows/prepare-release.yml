@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Prepare release
+run-name: Prepare ${{ inputs.channel }} release on ${{ github.ref_name }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+# Started by hand (Actions → Prepare release → Run workflow), on the branch the release is made
+# from (specs/releases.md §2–3):
+# - beta: develop or release/X.Y;
+# - rc: release/X.Y, or develop for the first RC, which creates release/X.Y;
+# - stable: release/X.Y, on the last RC's commit.
+# It works out the next version (tools/next-release.py), shows the release notes, tags the commit
+# and runs Release (release.yml), which builds and publishes; a stable release isn't built, it
+# takes the last RC's packages. A stable release also adds its notes to CHANGELOG.md on its
+# release branch and on develop. With "dry run" it only shows the version and the notes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Channel'
+        type: choice
+        options: [beta, rc, stable]
+        required: true
+      bump:
+        description: 'Version bump (auto: the VERSION file, or by the commit types; ignored for stable)'
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      version:
+        description: 'Or the version itself, e.g. 0.9.0 (overrides the bump)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Dry run: only show the version and the notes'
+        type: boolean
+        default: false
+
+# One release at a time.
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # the tag, release/X.Y, CHANGELOG.md and the GitHub release
+
+# bash with pipefail: a failing tools/next-release.py fails its step, also when piped into tee.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Version and notes
+    runs-on: ubuntu-24.04
+
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install git-cliff
+        run: pip install git-cliff==2.14.2
+
+      - name: Next version
+        id: next
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+        run: python3 tools/next-release.py --channel "$CHANNEL" --bump "$BUMP" --version "$VERSION" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          FROM: ${{ steps.next.outputs.notes_from }}
+          SKIP: ${{ steps.next.outputs.notes_skip }}
+          SHA: ${{ steps.next.outputs.sha }}
+          CREATE_BRANCH: ${{ steps.next.outputs.create_branch }}
+          PROMOTES: ${{ steps.next.outputs.promotes }}
+        run: |
+          # Commits the previous stable release already has as cherry-picks (next-release.py).
+          skip=()
+          for sha in $SKIP; do skip+=(--skip-commit "$sha"); done
+          git-cliff ${FROM:+"$FROM..$SHA"} "${skip[@]}" --tag "$TAG" --strip all > release-notes.md
+          {
+            echo "# $TAG"
+            echo
+            echo "- Commit: \`${SHA:0:7}\` on \`$GITHUB_REF_NAME\`"
+            [ -n "$CREATE_BRANCH" ] && echo "- Creates the branch \`$CREATE_BRANCH\`"
+            [ -n "$PROMOTES" ] && echo "- Promotes \`$PROMOTES\` (same commit)"
+            echo "- Notes since: \`${FROM:-the beginning}\`"
+            [ -n "$SKIP" ] && echo "- Leaves out $(wc -w <<< "$SKIP") commit(s) that \`$FROM\` already has (cherry-picks)"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+      # GitHub doesn't start workflows for pushes made with this workflow's token: Release is
+      # called below, and the new release/X.Y branch gets its first CI run with its next push.
+      - name: Tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          VERSION: ${{ steps.next.outputs.version }}
+          SHA: ${{ steps.next.outputs.sha }}
+          CREATE_BRANCH: ${{ steps.next.outputs.create_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$CREATE_BRANCH" ]; then
+            git push origin "$SHA:refs/heads/$CREATE_BRANCH"
+          fi
+          git tag -a "$TAG" "$SHA" -m "OwlSql $VERSION"
+          git push origin "refs/tags/$TAG"
+
+      # After the tag, so the stable tag stays on the RC's commit. On develop too: release/X.Y
+      # isn't merged back.
+      - name: Add the stable release to CHANGELOG.md
+        if: ${{ !inputs.dry_run && inputs.channel == 'stable' }}
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          cp release-notes.md "$RUNNER_TEMP/notes.md"
+          cat > "$RUNNER_TEMP/add-notes.py" <<'PY'
+          import sys
+          from pathlib import Path
+          changelog = Path("CHANGELOG.md")
+          text = changelog.read_text()
+          marker = "<!-- releases -->\n"
+          notes = Path(sys.argv[1]).read_text().strip() + "\n"
+          changelog.write_text(text.replace(marker, marker + "\n" + notes, 1) if marker in text else text + "\n" + notes)
+          PY
+          add_notes() {
+            python3 "$RUNNER_TEMP/add-notes.py" "$RUNNER_TEMP/notes.md"
+            git add CHANGELOG.md
+            git commit -q -m "chore(release): $TAG"
+          }
+          add_notes
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          git checkout -q -B develop origin/develop
+          add_notes
+          git push origin HEAD:develop
+
+  release:
+    name: Release
+    needs: [prepare]
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit

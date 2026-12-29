@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
+
+# Publishes a release tag on GitHub with release notes from git-cliff (cliff.toml) and SHA-256
+# checksums (specs/releases.md §3):
+# - a beta or RC (v0.9.0-beta.1, v0.9.0-rc.1): builds the packages with the tag's version
+#   (packages.yml) and publishes a GitHub pre-release;
+# - a stable release (v0.9.0): isn't built. It takes the packages of the last RC, which it must
+#   be tagged on, checks they're byte for byte the RC's, and creates a draft GitHub release, to
+#   read the notes before publishing it by hand; publishing moves master (release-published.yml).
+# Started by pushing a tag, or called by Prepare release (prepare-release.yml), whose tag push
+# doesn't start workflows (GitHub doesn't run them for pushes with the workflow's own token).
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'The release tag, e.g. v0.9.0-rc.1'
+        type: string
+        required: true
+
+permissions:
+  contents: write # the GitHub release
+
+# bash with pipefail: a failing tools/next-release.py fails its step, also when piped into tee.
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # Betas and RCs only: a stable release reuses the last RC's packages.
+  build:
+    name: Build
+    if: ${{ contains(inputs.tag || github.ref_name, '-') }}
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ inputs.tag || github.ref_name }}
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+  publish:
+    name: Publish release
+    runs-on: ubuntu-24.04
+    needs: [build]
+    # Also when the build was skipped (a stable release), not when it failed.
+    if: ${{ !cancelled() && !failure() }}
+    # Releases are published one after another, never cancelled.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Install git-cliff
+        run: pip install git-cliff==2.14.2
+
+      - name: Release notes
+        id: notes
+        run: |
+          python3 tools/next-release.py --range-for "$TAG" | tee range.txt >> "$GITHUB_OUTPUT"
+          cat range.txt
+          range=$(sed -n 's/^range=//p' range.txt)
+          # Without an earlier release tag the range is only the tag: the whole history.
+          [[ "$range" == *..* ]] || range=""
+          # Commits the previous stable release already has as cherry-picks (next-release.py).
+          skip=()
+          for sha in $(sed -n 's/^notes_skip=//p' range.txt); do skip+=(--skip-commit "$sha"); done
+          git-cliff $range "${skip[@]}" --tag "$TAG" --strip all > release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The .deb, .rpm and AppImage from packages.yml, smoke-tested there.
+      - name: Download the packages
+        if: steps.notes.outputs.prerelease == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: owlsql-linux-x86_64
+          path: ./artifacts/
+
+      # A stable release: the last RC's packages, unchanged. Their names don't change either: they
+      # carry the version and the build number, not the RC's label.
+      - name: Take the last RC's packages
+        if: steps.notes.outputs.prerelease != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Refused without an RC on this commit: its ::error:: says why.
+          python3 tools/next-release.py --rc-for "$TAG" > rc.txt || { cat rc.txt; exit 1; }
+          rc_tag=$(sed -n 's/^rc_tag=//p' rc.txt)
+          echo "Promoting $rc_tag" >> "$GITHUB_STEP_SUMMARY"
+
+          gh release download "$rc_tag" --repo "$GITHUB_REPOSITORY" --dir artifacts
+          rm -f artifacts/*SHA256SUMS*
+
+          # Byte for byte what the RC published: GitHub's digest of each RC file.
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$rc_tag" \
+            --jq '.assets[] | select(.name | contains("SHA256SUMS") | not) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
+            > rc-digests.txt
+          [ -s rc-digests.txt ] || { echo "::error::$rc_tag has no packages"; exit 1; }
+          (cd artifacts && sha256sum --check --strict ../rc-digests.txt)
+          [ "$(ls artifacts | wc -l)" -eq "$(wc -l < rc-digests.txt)" ] || { echo "::error::The files differ from $rc_tag's"; exit 1; }
+
+          # The notes say where the packages come from.
+          build=$(ls artifacts | sed -n 's/^OwlSql-[0-9.]*-\([0-9]*\)-x86_64\.AppImage$/\1/p')
+          { echo "The packages of [$rc_tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$rc_tag), unchanged (build $build)."; echo; cat release-notes.md; } > notes.tmp
+          mv notes.tmp release-notes.md
+
+      - name: Checksums
+        id: sums
+        env:
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          cd artifacts
+          # The build number, from the AppImage's name (OwlSql-0.9.0-1530-x86_64.AppImage).
+          build=$(ls | sed -n 's/^OwlSql-[0-9.]*-\([0-9]*\)-x86_64\.AppImage$/\1/p')
+          [ -n "$build" ] || { echo "::error::No AppImage with a build number: $(ls | tr '\n' ' ')"; exit 1; }
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          sums="OwlSql-$VERSION-SHA256SUMS.txt"
+          sha256sum -- * > "../$sums"
+          mv "../$sums" .
+          tee -a "$GITHUB_STEP_SUMMARY" < "$sums"
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          # e.g. "OwlSql 0.9.0-rc.1 (build 1530)": the build number is what About shows, so a
+          # build can be matched to its release. A stable release has its RC's build number.
+          name: OwlSql ${{ steps.notes.outputs.version }} (build ${{ steps.sums.outputs.build }})
+          body_path: ./release-notes.md
+          files: ./artifacts/*
+          # v0.9.0-beta.1, v0.9.0-rc.1: a pre-release, published at once.
+          # v0.9.0: a draft, published by hand after reading the notes.
+          prerelease: ${{ steps.notes.outputs.prerelease == 'true' }}
+          draft: ${{ steps.notes.outputs.prerelease != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Next step
+        if: steps.notes.outputs.prerelease != 'true'
+        run: |
+          echo "**$TAG is a draft.** Read its notes on GitHub, then publish it: master moves to it (release-published.yml)." >> "$GITHUB_STEP_SUMMARY"
