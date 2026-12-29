@@ -10,7 +10,7 @@ the full object model of the database they work with.
 
 - **Public open-source product**, GPL-3.0.
 - Platforms from day one: **Linux, Windows, macOS**. **WebAssembly** is planned later (see architecture).
-- **Linux**: free public binaries — native `.deb` / `.rpm` and **Snap**.
+- **Linux**: free public binaries — native `.deb` / `.rpm` and an AppImage (Snap later).
 - **Windows / macOS**: binaries for paid subscribers, sold via a store/reseller
   (Paddle / Lemon Squeezy / similar). No license checks in the app — source stays fully GPL.
 - Updates: the app checks the GitHub Releases API and notifies. Linux updates via package managers;
@@ -43,6 +43,15 @@ the full object model of the database they work with.
 - Editors for views/materialized views, functions/procedures/triggers, users/roles/grants,
   sequences/types/extensions.
 - Post-1.0: graphical EXPLAIN, activity dashboard, ERD, schema diff, backup/restore, PL debugger.
+
+### Post-1.0 plugins of our own
+Ideas in [`plugin-ideas.md`](plugin-ideas.md), where OwlSql's safety and staging lead:
+- **Change sets**: what was staged and run becomes a migration (plain SQL, Flyway, Liquibase,
+  Alembic…), replayed on another session, with undo scripts.
+- **Health check and index advisor**: what's wrong with a database and the SQL to fix it.
+- **Data compare and safe copies**: compare and sync rows; consistent, masked subsets of
+  production for development; copies across engines.
+- **SQL notebooks and runbooks**, a **test data generator**, **schema documentation**.
 
 ### OwlSql's own
 - **Command palette** (Ctrl+K): actions, objects, history.
