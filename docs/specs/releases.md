@@ -1,7 +1,8 @@
 # Spec: Versions, releases and packages
 
-Status: in progress (§6): versioning built (slice a); packages, the release workflows and the
-Snap to come. Decisions 267 (license and distribution) and 270 (this spec).
+Status: in progress (§6): versioning and the Linux packages built (slices a, b); the release
+workflows and the Snap to come. Decisions 267 (license and distribution), 270 (this spec) and 271
+(the packages).
 Covers: where OwlSql's version comes from, the branches and tags of a release, the packages, the
 workflows that build and publish them.
 
@@ -71,18 +72,52 @@ CMake takes the first of these that applies:
 - Release notes from git-cliff (`cliff.toml`): new features (`feat`), fixes (`fix`),
   improvements (`perf`), and the pull requests merged.
 
-## 4. Linux packages (slice b)
+## 4. Linux packages
 
-- x86_64, built on Ubuntu 22.04 (glibc 2.35): Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10.
-  Every format carries its own Qt (6.12 is newer than any distribution's).
-- **AppImage**: one file.
-- **.deb and .rpm**: everything under `/opt/owlsql` (Qt, its plugins and QML, the driver
-  plugins next to the binary), a `/usr/bin/owlsql` link, the desktop file and icons in
-  `/usr/share`. `owlsql-extras` (the closed plugins, decision 267) comes with the feature plugins.
+- x86_64, built on Ubuntu 22.04 with GCC 12 (glibc 2.35, GCC 12's libstdc++): Ubuntu 22.04+,
+  Debian 12+, Fedora 36+, RHEL 10. Every format carries its own Qt (6.12 is newer than any
+  distribution's); the system provides the rest (glibc, X11 / Wayland, OpenGL, fontconfig, D-Bus,
+  libsecret).
+- **One install tree** for every format (`cmake --install`, the `package` preset):
+  - `bin/owlsql` with `qt.conf`, and an `$ORIGIN/../lib` run path;
+  - `lib/`: the Qt libraries it needs and ICU; `lib/owlsql/drivers/`: the three database drivers
+    (where `AppContext::loadDrivers()` looks, from the binary's real directory: links to it, like
+    `/usr/bin/owlsql`, are followed);
+  - `plugins/`: the platforms (X11 with its GLX / EGL integrations, Wayland with its shells and
+    decorations), the input contexts (compose, IBus), the platform themes (GTK 3, the desktop
+    portal), the common image formats, SVG icons, TLS, network information, and of the SQL
+    drivers only SQLite (`owlsql.db`, `history.db`);
+  - `qml/`: the Qt Quick modules the UI imports, found by qmlimportscanner;
+  - `share/`: the desktop file, AppStream metadata (`org.owlsql.OwlSql.metainfo.xml`) and hicolor
+    icons.
+
+  Qt's deploy script (`qt_generate_deploy_qml_app_script`) fills it, without what OwlSql never
+  loads (other SQL drivers, PDF, the virtual keyboard, Lottie, embedded platforms, sensors,
+  multimedia, 3D); the Qt Quick Controls styles but Basic (Controls' fallback) are removed after.
+  About 170 MB.
+- **.deb and .rpm** (`cpack -G "DEB;RPM"`): the tree under `/opt/owlsql`; the desktop file,
+  metadata and icons move to `/usr/share` and `/usr/bin/owlsql` links to the binary
+  (`packaging/linux/cpack-linux.cmake`). The version is `0.9.0+1530` (`0.9.0~dev.12+1530`
+  between tags). The .deb's dependencies come from dpkg-shlibdeps over every file, the bundled
+  Qt's included; it recommends a Secret Service (GNOME Keyring, KWallet, KeePassXC). The .rpm
+  requires what rpmbuild finds, but never the bundled Qt and ICU, and provides none of them.
+  `owlsql-extras` (the closed plugins, decision 267) comes with the feature plugins.
+- **AppImage** (`packaging/linux/make-appimage.sh`): the same tree as an AppDir's `usr/`, with
+  an `AppRun` script that starts `usr/bin/owlsql`, packed by appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It
+  needs FUSE 2 on the system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
+- File names: `owlsql_0.9.0+1530_amd64.deb`, `owlsql-0.9.0+1530-1.x86_64.rpm`,
+  `OwlSql-0.9.0-1530-x86_64.AppImage`.
 - **Snap** (slice d): strict confinement, with the password-manager-service, network, ssh-keys and
   personal-files (`~/.ssh`) plugs; SQLite files opened through the desktop portal.
-- Published as files of the GitHub release; OwlSql's own apt / dnf repositories, and signing,
-  come later.
+- Published as files of the GitHub release (slice c); OwlSql's own apt / dnf repositories, and
+  signing, come later.
+- **CI** (`.github/workflows/packages.yml`, on every push and pull request, and called by the
+  release workflow with the tag's version): builds them on `ubuntu-22.04`, checks the install
+  tree (`packaging/linux/check-deploy.py`: every library found, nothing needing a glibc newer
+  than 2.35, what must ship there and what mustn't absent), validates the desktop file and the
+  AppStream metadata, and keeps the three files as an artifact; then installs and starts each on
+  clean systems (`packaging/linux/smoke-test.sh`): the .deb on Ubuntu 22.04 and 24.04 and Debian
+  12, the .rpm on Fedora 41, the AppImage on Ubuntu 22.04 and Fedora 41.
 
 ## 5. Testing
 
@@ -91,13 +126,17 @@ CMake takes the first of these that applies:
   `OWL_VERSION` and `OWL_BUILD_NUMBER` set.
 - `tst_version`: the generated values' formats. `tst_ui_smoke::shellShortcutsAndCommands`: About
   shows the build number, commit and date.
+- The packages (§4): `packaging/linux/check-deploy.py` on the install tree, and
+  `packaging/linux/smoke-test.sh`, which installs each package with the system's package manager
+  in a clean container and starts it under Xvfb: it must load the three drivers and create
+  `owlsql.db`.
 
 ## 6. Slices
 
 - **a.** Versioning: `cmake/OwlVersion.cmake`, `VERSION`, the build in About; `develop` as the
   default branch, CI on `develop`, `master` and `release/**` with the full history. Built.
-- **b.** The `/opt/owlsql` install with Qt and the driver plugins deployed; AppImage, .deb and
-  .rpm from an Ubuntu 22.04 CI job.
+- **b.** The install tree with Qt and the driver plugins deployed; AppImage, .deb and .rpm from an
+  Ubuntu 22.04 CI job, each smoke-tested on clean systems (decision 271). Built.
 - **c.** The release workflows: Prepare release, Release, `tools/next-release.py`, `cliff.toml`,
   `CHANGELOG.md`.
 - **d.** The Snap.

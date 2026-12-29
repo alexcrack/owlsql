@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Database driver plugins (decision 049). Built into <build>/drivers; the app and the conformance
 # tests load them from there with DriverRegistry.
+include(GNUInstallDirs)
 set(OWL_DRIVER_OUTPUT_DIR "${CMAKE_BINARY_DIR}/drivers" CACHE INTERNAL "")
 
 # owl_add_driver_plugin(<target> SOURCES ... LIBS ...)
@@ -12,6 +13,11 @@ function(owl_add_driver_plugin target)
     set_target_properties(${target} PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${OWL_DRIVER_OUTPUT_DIR}"
         RUNTIME_OUTPUT_DIRECTORY "${OWL_DRIVER_OUTPUT_DIR}")
+    # Where AppContext::loadDrivers() looks on Linux: <prefix>/lib/owlsql/drivers. The Windows and
+    # macOS builds come with their signed builds.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        install(TARGETS ${target} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/owlsql/drivers)
+    endif()
 endfunction()
 
 add_subdirectory(common)

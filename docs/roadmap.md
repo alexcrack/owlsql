@@ -239,8 +239,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [ ] Linux releases (specs/releases.md, decision 270):
     - [x] a. Versioning: the version from git tags and `VERSION`, the build number in About;
       `develop` the default branch, CI on `develop`, `master` and `release/**` — #106.
-    - [ ] b. The `/opt/owlsql` install with Qt and the drivers deployed; AppImage, .deb and .rpm
-      from an Ubuntu 22.04 job.
+    - [x] b. The `/opt/owlsql` install with Qt and the drivers deployed; AppImage, .deb and .rpm
+      from an Ubuntu 22.04 job, smoke-tested on clean systems (decision 271).
     - [ ] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`.
     - [ ] d. Snap (strict confinement).
 - [ ] Docs site, polish, accessibility pass.

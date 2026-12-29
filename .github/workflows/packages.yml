@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Linux packages
+run-name: Linux packages ${{ inputs.version || github.ref_name }}
+
+# The AppImage, .deb and .rpm (specs/releases.md §4, decision 271), x86_64, built on Ubuntu 22.04
+# with GCC 12 so they run on glibc 2.35 and newer. Each is installed and started on clean systems
+# before it's kept as an artifact. The release workflow (slice c) calls it with the tag's version.
+
+on:
+  push:
+    branches: [develop, master, 'release/**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: 'The release version from its tag, e.g. v0.9.0-rc.1 (cmake/OwlVersion.cmake)'
+        type: string
+        required: false
+        default: ''
+      ref:
+        description: 'What to build, e.g. refs/tags/v0.9.0-rc.1'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  QT_VERSION: "6.12.0"
+
+jobs:
+  build:
+    name: Build packages
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+          # The whole history: the build number is the commit count (cmake/OwlVersion.cmake).
+          fetch-depth: 0
+
+      # The system libraries the bundled Qt's plugins link (X11, Wayland, GTK 3 for its platform
+      # theme) are installed too: dpkg-shlibdeps and check-deploy.py look them up on this system.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-12 libgl-dev libegl-dev libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev \
+            libvulkan-dev libdbus-1-3 libsecret-1-dev rpm desktop-file-utils appstream \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-shape0 libxcb-util1 libwayland-cursor0 libwayland-egl1 libgtk-3-0
+          pip install ninja
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          cache: true
+
+      - name: Set up dependencies (vcpkg, Qt-based libraries)
+        uses: ./.github/actions/setup-deps
+        with:
+          cache-key: -ubuntu-22.04-gcc12
+
+      - name: Configure
+        env:
+          CC: gcc-12
+          CXX: g++-12
+          OWL_VERSION: ${{ inputs.version }}
+        run: cmake --preset package ${OWL_VERSION:+-DOWL_VERSION="$OWL_VERSION"}
+
+      - name: Build
+        run: cmake --build --preset package
+
+      - name: Check the install tree
+        run: |
+          DESTDIR="$RUNNER_TEMP/stage" cmake --install build/package --strip
+          python3 packaging/linux/check-deploy.py "$RUNNER_TEMP/stage/opt/owlsql"
+          desktop-file-validate resources/appicon/org.owlsql.OwlSql.desktop
+          appstreamcli validate --no-net --pedantic resources/appicon/org.owlsql.OwlSql.metainfo.xml
+
+      - name: Package
+        run: |
+          (cd build/package && cpack -G "DEB;RPM" -B "$RUNNER_TEMP/cpack")
+          mkdir -p dist
+          cp "$RUNNER_TEMP"/cpack/*.deb "$RUNNER_TEMP"/cpack/*.rpm dist/
+          packaging/linux/make-appimage.sh build/package dist
+          ls -la dist
+          { echo '| Package | Size |'; echo '|---|---|'
+            for f in dist/*; do echo "| $(basename "$f") | $(du -h "$f" | cut -f1) |"; done; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owlsql-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  # Each package on clean systems: installed with the system's package manager (every dependency
+  # found), started under Xvfb, the drivers loaded.
+  smoke:
+    name: Smoke test (${{ matrix.image }}, ${{ matrix.format }})
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:22.04', format: deb }
+          - { image: 'ubuntu:24.04', format: deb }
+          - { image: 'debian:12', format: deb }
+          - { image: 'fedora:41', format: rpm }
+          - { image: 'ubuntu:22.04', format: AppImage }
+          - { image: 'fedora:41', format: AppImage }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: owlsql-linux-x86_64
+          path: dist
+
+      - name: Install and start
+        run: packaging/linux/smoke-test.sh "${{ matrix.image }}" dist/*.${{ matrix.format }}

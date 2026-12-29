@@ -52,3 +52,6 @@ if(OWL_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# The Linux packages (cmake/OwlPackaging.cmake).
+include(OwlPackaging)

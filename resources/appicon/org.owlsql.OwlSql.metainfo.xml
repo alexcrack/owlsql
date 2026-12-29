@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- AppStream metadata: what software centers and the AppImage show (specs/releases.md §4). -->
+<component type="desktop-application">
+  <id>org.owlsql.OwlSql</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>OwlSql</name>
+  <summary>Database client for PostgreSQL, MySQL / MariaDB and SQLite</summary>
+  <description>
+    <p>
+      OwlSql browses, queries and edits PostgreSQL, MySQL / MariaDB and SQLite databases. Edits
+      to data and structure are staged and shown as SQL before they run.
+    </p>
+    <ul>
+      <li>An SQL editor with completion from the database's own objects</li>
+      <li>A data grid that streams large results and edits rows in place</li>
+      <li>Structure, views, routines, triggers, users and privileges as forms, with their DDL</li>
+      <li>SSH tunnels, find in database, import and export</li>
+      <li>Passwords in the system keychain, never in OwlSql's files</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.owlsql.OwlSql.desktop</launchable>
+  <url type="homepage">https://github.com/alexcrack/owlsql</url>
+  <url type="bugtracker">https://github.com/alexcrack/owlsql/issues</url>
+  <developer id="org.owlsql">
+    <name>Alexey Avramchik</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <categories>
+    <category>Development</category>
+    <category>Database</category>
+  </categories>
+  <keywords>
+    <keyword>sql</keyword>
+    <keyword>database</keyword>
+    <keyword>postgresql</keyword>
+    <keyword>mysql</keyword>
+    <keyword>mariadb</keyword>
+    <keyword>sqlite</keyword>
+  </keywords>
+  <provides>
+    <binary>owlsql</binary>
+  </provides>
+</component>

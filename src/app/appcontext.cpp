@@ -20,6 +20,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QLoggingCategory>
 #include <QThreadPool>
 
@@ -130,7 +131,12 @@ void AppContext::loadDrivers()
     if (const QString env = qEnvironmentVariable("OWL_DRIVER_DIR"); !env.isEmpty())
         dirs << env;
     else if (QCoreApplication::instance()) {
-        const QDir app(QCoreApplication::applicationDirPath());
+        // The binary's own directory, through links: the packages start it from /usr/bin/owlsql,
+        // a link to /opt/owlsql/bin/owlsql (decision 271), and Qt's path keeps the link.
+        const QFileInfo binary(QCoreApplication::applicationFilePath());
+        const QString canonical = binary.canonicalFilePath();
+        const QDir app(canonical.isEmpty() ? binary.absolutePath()
+                                           : QFileInfo(canonical).absolutePath());
         dirs << app.filePath(QStringLiteral("drivers")) // Windows, macOS bundle
              << app.filePath(QStringLiteral("../drivers")) // build tree
              << app.filePath(QStringLiteral("../lib/owlsql/drivers")); // Linux install

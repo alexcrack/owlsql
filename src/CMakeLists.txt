@@ -48,10 +48,47 @@ install(TARGETS owlsql
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-# Linux desktop integration: launcher entry and hicolor theme icons.
+# Qt's libraries, plugins and QML modules next to it, with qt.conf and an $ORIGIN rpath
+# (specs/releases.md §4). Linux; the Windows and macOS builds come with their signed builds.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    qt_generate_deploy_qml_app_script(
+        TARGET owlsql
+        OUTPUT_SCRIPT owl_deploy_script
+        NO_TRANSLATIONS
+        # Plugins OwlSql never loads: sensors, positioning, multimedia, 3D, help, designer,
+        # language servers, embedded platforms, vector images (Lottie).
+        EXCLUDE_PLUGIN_TYPES qmllint qmlls qmltooling designer help sensors position geoservices
+            multimedia texttospeech canbus scxmldatamodel assetimporters geometryloaders renderers
+            renderplugins sceneparsers webview wayland-graphics-integration-server
+            egldeviceintegrations generic vectorimageformats
+        # Of the SQL drivers only SQLite (owlsql.db, history.db; the database drivers are
+        # OwlSql's own); of the image formats the common ones (PDF's would bring Qt Pdf); of the
+        # platforms X11 and Wayland; no virtual keyboard.
+        EXCLUDE_PLUGINS qsqlibase qsqlmimer qsqlmysql qsqloci qsqlodbc qsqlpsql qpdf qpsd qheif
+            qicns qtga qtiff qwbmp qeglfs qlinuxfb qminimal qminimalegl qoffscreen qvnc
+            qvkkhrdisplay qtvirtualkeyboardplugin
+        INCLUDE_PLUGINS qwayland)
+    install(SCRIPT "${owl_deploy_script}")
+    # The Qt Quick Controls styles OwlSql doesn't use (it has its own, on Templates; Basic
+    # stays as Controls' fallback): qmlimportscanner lists them all with QtQuick.Controls.
+    install(CODE [[
+        set(root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+        foreach(style FluentWinUI3 Fusion Imagine Material Universal)
+            file(REMOVE_RECURSE "${root}/qml/QtQuick/Controls/${style}")
+            file(GLOB libs "${root}/lib/libQt6QuickControls2${style}*")
+            file(REMOVE ${libs})
+        endforeach()
+        message(STATUS "Removed the unused Qt Quick Controls styles")
+    ]])
+endif()
+
+# Linux desktop integration: launcher entry, AppStream metadata and hicolor theme icons, under
+# the prefix's share/. The .deb and .rpm move them to /usr/share (packaging/linux/cpack-linux.cmake).
 if(UNIX AND NOT APPLE)
     install(FILES "${owl_appicon_dir}/org.owlsql.OwlSql.desktop"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES "${owl_appicon_dir}/org.owlsql.OwlSql.metainfo.xml"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
     foreach(size 16 24 32 48 64 128 256 512)
         install(FILES "${owl_appicon_dir}/png/owlsql-${size}.png"
             DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
