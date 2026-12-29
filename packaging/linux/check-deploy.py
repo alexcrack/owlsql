@@ -9,6 +9,8 @@
 - The Qt libraries that must ship are there; the ones removed on purpose aren't.
 - The platform plugins (X11, Wayland), the SQLite SQL driver and the three database drivers are.
 - Nothing needs a glibc newer than OWL_MAX_GLIBC (default 2.35, Ubuntu 22.04).
+- Nothing needs a library that many systems lack although the build machine has it (GLVND's
+  libOpenGL.so.0 and libGLX.so.0: Qt uses libGL.so.1).
 """
 import os
 import re
@@ -47,6 +49,10 @@ ABSENT = [
     "plugins/sqldrivers/libqsqlpsql.so",
     "plugins/sqldrivers/libqsqlmysql.so",
 ]
+
+
+# On the build machine (with GLVND's development files), missing from many systems.
+UNPORTABLE = {"libOpenGL.so.0", "libGLX.so.0"}
 
 
 def is_elf(path):
@@ -92,6 +98,9 @@ def main():
             for lib in re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]",
                                   readelf(["-d"], path)):
                 if lib in bundled:
+                    continue
+                if lib in UNPORTABLE:
+                    problems.append(f"{rel}: needs {lib}, which many systems lack")
                     continue
                 if lib.startswith(("libQt6", "libicu")):
                     problems.append(f"{rel}: needs {lib}, not bundled")
