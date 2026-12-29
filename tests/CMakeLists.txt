@@ -34,3 +34,8 @@ add_subdirectory(support)
 add_subdirectory(unit)
 add_subdirectory(integration)
 add_subdirectory(conformance)
+
+# cmake/OwlVersion.cmake against a throwaway git repository (decision 270).
+add_test(NAME tst_version_cmake
+    COMMAND ${CMAKE_COMMAND} -DOWL_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/version_cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)

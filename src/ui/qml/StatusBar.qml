@@ -172,7 +172,7 @@ Rectangle {
         }
 
         Label {
-            text: "OwlSql " + Qt.application.version
+            text: "OwlSql " + AppInfo.version
             font: Theme.font.uiSmall
             color: Theme.color.textMuted
         }

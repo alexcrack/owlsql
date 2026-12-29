@@ -5,7 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 OwlSql is a desktop database client (PostgreSQL, MySQL / MariaDB, SQLite) in C++20 and Qt 6.12 / QML.
 Design lives in `docs/`: `architecture.md`, `roadmap.md` (milestones and checkboxes),
 `decisions.md` (every design decision, numbered), and `specs/` (driver API, data grid, SQL editor,
-design system, app store, SSH tunnels, find in database, export and import, database objects).
+design system, app store, SSH tunnels, find in database, export and import, database objects,
+releases).
 Read the relevant spec before changing a feature.
 
 ## Build, lint, test
@@ -103,7 +104,8 @@ Cross-cutting patterns:
 
 ## Conventions
 
-- Conventional Commits; one pull request per feature, based on `master`.
+- Conventional Commits; one pull request per feature, based on `develop` (`master` is the latest
+  stable release; releases: `docs/specs/releases.md`).
 - Record design decisions as a new numbered row in `docs/decisions.md`, and tick the item in
   `docs/roadmap.md` (with the PR number) in the PR that finishes it. Specs describe behavior as
   built; update them with the code.

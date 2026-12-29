@@ -9,6 +9,7 @@ qt_add_qml_module(owlsql_app
     VERSION 1.0
     SOURCES
         appcontext.h appcontext.cpp
+        appinfo.h appinfo.cpp
         appdatabase.h appdatabase.cpp
         bufferstore.h bufferstore.cpp
         codehighlighter.h codehighlighter.cpp

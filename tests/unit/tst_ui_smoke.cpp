@@ -19,6 +19,7 @@
 #include "objecttreemodel.h"
 #include "owl/core/driver.h"
 #include "owl/core/driverregistry.h"
+#include "owl/core/version.h"
 #include "resultmodel.h"
 #include "session.h"
 #include "sessionlistmodel.h"
@@ -1490,6 +1491,18 @@ private slots:
         commands->trigger(QStringLiteral("view.toggleBottomPanel"));
         QTest::qWait(150);
         saveShot(window, QStringLiteral("main-dark-panel"));
+        commands->trigger(QStringLiteral("view.toggleBottomPanel"));
+
+        // About: the version, and the build number and commit (decision 270).
+        commands->trigger(QStringLiteral("help.about"));
+        QTRY_VERIFY(findItem(window->contentItem(), u"aboutBuild"_s));
+        QQuickItem *build = findItem(window->contentItem(), u"aboutBuild"_s);
+        QTRY_VERIFY(build->isVisible());
+        QCOMPARE(build->property("text").toString(),
+                 u"Build %1, %2 (%3)"_s.arg(owl::core::buildNumber())
+                     .arg(owl::core::commitHash(), owl::core::commitDate()));
+        QTest::qWait(150);
+        saveShot(window, QStringLiteral("about-dark"));
     }
 
     void settingsDialog_data()

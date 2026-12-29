@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Layouts
+import OwlSql.App
 import OwlSql.Style
 import OwlSql.Theme
 
@@ -27,8 +28,17 @@ Dialog {
             spacing: Theme.space.xs
 
             Label {
-                text: qsTr("OwlSql %1").arg(Qt.application.version)
+                text: qsTr("OwlSql %1").arg(AppInfo.version)
                 font: Theme.font.title
+            }
+            // Which build: the commit count and hash, to match a build to its release.
+            Label {
+                objectName: "aboutBuild"
+                text: qsTr("Build %1, %2 (%3)").arg(AppInfo.build).arg(AppInfo.commit).arg(
+                          AppInfo.date)
+                color: Theme.color.textMuted
+                font: Theme.font.uiSmall
+                textFormat: Text.PlainText
             }
             Label {
                 Layout.fillWidth: true
