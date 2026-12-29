@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Linux .deb and .rpm (specs/releases.md §4, decision 271): CPack packs the install tree, with
-# its own Qt, under /opt/owlsql; packaging/linux/cpack-linux.cmake moves the desktop file, icons
-# and AppStream metadata to /usr/share and links /usr/bin/owlsql. Configure with
-# -DCMAKE_INSTALL_PREFIX=/opt/owlsql (the `package` preset), then `cpack -G "DEB;RPM"`. The
-# AppImage is packaging/linux/make-appimage.sh, from the same install tree.
+# The Linux packages (specs/releases.md §4, decision 271), all three from the same install tree with
+# its own Qt: `cmake --build <build> --target package` (or `cpack` in the build directory), with
+# the `package` preset (-DCMAKE_INSTALL_PREFIX=/opt/owlsql).
+# - .deb and .rpm: the tree under /opt/owlsql; packaging/linux/cpack-linux.cmake moves the desktop
+#   file, icons and AppStream metadata to /usr/share and links /usr/bin/owlsql.
+# - AppImage: CPack's External generator runs packaging/linux/cpack-appimage.cmake on the tree.
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
@@ -23,7 +24,14 @@ set(CPACK_PACKAGE_VERSION "${OWL_VERSION_DEBIAN}")
 set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_STRIP_FILES ON)
 set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_SOURCE_DIR}/packaging/linux/cpack-linux.cmake")
-set(CPACK_GENERATOR DEB RPM)
+set(CPACK_GENERATOR DEB RPM External)
+
+# The AppImage (packaging/linux/cpack-appimage.cmake). The External generator also writes its
+# metadata, <package>.json, next to the packages.
+set(CPACK_EXTERNAL_ENABLE_STAGING ON)
+set(CPACK_EXTERNAL_PACKAGE_SCRIPT "${CMAKE_SOURCE_DIR}/packaging/linux/cpack-appimage.cmake")
+set(CPACK_OWL_APPIMAGE_TOOLS_DIR "${CMAKE_BINARY_DIR}/_appimage_tools")
+set(CPACK_OWL_PACKAGE_FILE_VERSION "${OWL_PACKAGE_FILE_VERSION}")
 
 # Debian, Ubuntu: dependencies of every ELF file found by dpkg-shlibdeps, the bundled Qt's
 # included (its libraries are in <prefix>/lib, a private directory).

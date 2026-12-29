@@ -4,6 +4,11 @@
 # /opt/owlsql/share to /usr/share, where desktops look for them, and /usr/bin/owlsql links to the
 # binary, which the desktop file's Exec=owlsql starts.
 
+# The AppImage (the External generator) keeps them in its AppDir.
+if(CPACK_GENERATOR STREQUAL "External")
+    return()
+endif()
+
 foreach(root IN LISTS CPACK_TEMPORARY_INSTALL_DIRECTORY)
     set(prefix "${root}${CPACK_PACKAGING_INSTALL_PREFIX}")
     if(NOT EXISTS "${prefix}/bin/owlsql")

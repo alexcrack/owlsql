@@ -95,16 +95,20 @@ CMake takes the first of these that applies:
   loads (other SQL drivers, PDF, the virtual keyboard, Lottie, embedded platforms, sensors,
   multimedia, 3D); the Qt Quick Controls styles but Basic (Controls' fallback) are removed after.
   About 170 MB.
-- **.deb and .rpm** (`cpack -G "DEB;RPM"`): the tree under `/opt/owlsql`; the desktop file,
-  metadata and icons move to `/usr/share` and `/usr/bin/owlsql` links to the binary
-  (`packaging/linux/cpack-linux.cmake`). The version is `0.9.0+1530` (`0.9.0~dev.12+1530`
-  between tags). The .deb's dependencies come from dpkg-shlibdeps over every file, the bundled
-  Qt's included; it recommends a Secret Service (GNOME Keyring, KWallet, KeePassXC). The .rpm
-  requires what rpmbuild finds, but never the bundled Qt and ICU, and provides none of them.
-  `owlsql-extras` (the closed plugins, decision 267) comes with the feature plugins.
-- **AppImage** (`packaging/linux/make-appimage.sh`): the same tree as an AppDir's `usr/`, with
-  an `AppRun` script that starts `usr/bin/owlsql`, packed by appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It
-  needs FUSE 2 on the system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
+- **Built** by CPack, all three at once: `cmake --build build/package --target package` (or
+  `cpack` in the build directory) leaves them in `build/package` (with the External generator's
+  `<package>.json`).
+- **.deb and .rpm**: the tree under `/opt/owlsql`; the desktop file, metadata and icons move to
+  `/usr/share` and `/usr/bin/owlsql` links to the binary (`packaging/linux/cpack-linux.cmake`). The
+  version is `0.9.0+1530` (`0.9.0~dev.12+1530` between tags). The .deb's dependencies come from
+  dpkg-shlibdeps over every file, the bundled Qt's included; it recommends a Secret Service (GNOME
+  Keyring, KWallet, KeePassXC). The .rpm requires what rpmbuild finds, but never the bundled Qt and
+  ICU, and provides none of them. `owlsql-extras` (the closed plugins, decision 267) comes with the
+  feature plugins.
+- **AppImage** (CPack's External generator, `packaging/linux/cpack-appimage.cmake`): the same tree
+  as an AppDir's `usr/`, with an `AppRun` script that starts `usr/bin/owlsql`, packed by
+  appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It needs FUSE 2 on the
+  system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
 - File names: `owlsql_0.9.0+1530_amd64.deb`, `owlsql-0.9.0+1530-1.x86_64.rpm`,
   `OwlSql-0.9.0-1530-x86_64.AppImage`.
 - **Snap** (slice d): strict confinement, with the password-manager-service, network, ssh-keys and

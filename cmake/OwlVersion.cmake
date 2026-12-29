@@ -193,7 +193,7 @@ set(OWL_PACKAGE_FILE_VERSION "${OWL_VERSION_DISPLAY}-${_build}")
 
 message(STATUS "OwlSql ${OWL_VERSION_DISPLAY} (build ${_build}, ${_commit}) from ${_source}")
 
-# For scripts and CI (packaging/linux/make-appimage.sh, the release workflows): shell assignments.
+# For scripts and CI (the release workflows): shell assignments.
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     file(WRITE "${CMAKE_BINARY_DIR}/owl-version.env"
         "OWL_VERSION_DISPLAY=${OWL_VERSION_DISPLAY}\n"
