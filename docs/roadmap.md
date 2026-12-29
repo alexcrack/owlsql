@@ -241,7 +241,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       `develop` the default branch, CI on `develop`, `master` and `release/**` — #106.
     - [x] b. The `/opt/owlsql` install with Qt and the drivers deployed; AppImage, .deb and .rpm
       from an Ubuntu 22.04 job, smoke-tested on clean systems (decision 271) — #107.
-    - [ ] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`.
+    - [x] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`
+      (decision 272).
     - [ ] d. Snap (strict confinement).
 - [ ] Docs site, polish, accessibility pass.
 - [ ] **Exit:** OwlSql 1.0.

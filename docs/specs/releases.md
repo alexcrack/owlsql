@@ -1,8 +1,8 @@
 # Spec: Versions, releases and packages
 
-Status: in progress (§6): versioning and the Linux packages built (slices a, b); the release
-workflows and the Snap to come. Decisions 267 (license and distribution), 270 (this spec) and 271
-(the packages).
+Status: in progress (§6): versioning, the Linux packages and the release workflows built (slices
+a–c); the Snap to come. Decisions 267 (license and distribution), 270 (this spec), 271 (the
+packages) and 272 (the release workflows).
 Covers: where OwlSql's version comes from, the branches and tags of a release, the packages, the
 workflows that build and publish them.
 
@@ -58,19 +58,42 @@ CMake takes the first of these that applies:
   (`vX.Y.Z-rc.N`, from `release/X.Y`, or `develop` for the first), **stable** (`vX.Y.Z`, on the
   last RC's commit). The first public release is `v0.9.0-beta.1`.
 
-## 3. Making a release (slice c)
+## 3. Making a release
 
-- **Prepare release** (a workflow run by hand, on the branch to release from): channel, bump
-  (auto from the commit types, or patch / minor / major) or the version itself, dry run. It works
-  out the next version (`tools/next-release.py`), shows the release notes, tags, creates
-  `release/X.Y` for the first RC, and adds a stable release's notes to `CHANGELOG.md`.
-- **Release** (on the tag): a beta or RC is built with the tag's version and published as a
-  GitHub pre-release; a stable release isn't built: it takes the last RC's files, checks they're
-  byte for byte the RC's, and makes a **draft** release, published by hand on GitHub after reading
-  its notes; publishing it moves `master` to its tag (a workflow on the release's `published`
-  event). Every release has `OwlSql-<version>-SHA256SUMS.txt` (not signed yet).
+- **Prepare release** (`.github/workflows/prepare-release.yml`, run by hand from Actions on the
+  branch to release from): channel (beta, rc, stable), bump (auto, patch, minor, major) or the
+  version itself, dry run. `tools/next-release.py` works out the tag and refuses what the rules
+  don't allow:
+  - beta on `develop` or `release/X.Y`; rc on `release/X.Y`, or on `develop` for the first RC of a
+    version, which creates `release/X.Y` (refused once it exists); no more betas of a version
+    once it has an RC; stable only on `release/X.Y`, on the commit of its last RC, which it
+    promotes;
+  - the version: auto takes `VERSION` if it's higher than the last stable tag, otherwise the
+    last stable tag bumped by the commits since (`!` or `BREAKING CHANGE`: major, `feat`:
+    minor, else patch); on `release/X.Y` the next patch. patch / minor / major bump the last
+    stable tag (only patch on `release/X.Y`). N in `-beta.N` / `-rc.N` counts that version's
+    tags. After a version's first RC, `develop` needs a higher `VERSION` for its next beta.
+
+  It shows the version and the notes in the run's summary, then (not in a dry run) pushes
+  `release/X.Y` if it creates one, the annotated tag, and runs Release. A stable release then
+  adds its notes to `CHANGELOG.md`, in a `chore(release)` commit on its release branch and one on
+  `develop` (release branches aren't merged back).
+- **Release** (`.github/workflows/release.yml`, on a `v*` tag pushed by hand, or called by Prepare
+  release, whose own tag push doesn't start workflows):
+  - a beta or RC is built by `packages.yml` with the tag's version (smoke tests included) and
+    published at once as a GitHub pre-release;
+  - a stable release isn't built: it downloads the last RC's files, checks each against GitHub's
+    digest of the RC's asset, and makes a **draft** release whose notes start with the RC it
+    promotes. It's published by hand on GitHub after reading them;
+  - the title is `OwlSql <version> (build <N>)`, N the build number About shows; every release
+    has `OwlSql-<version>-SHA256SUMS.txt` (not signed yet).
+- **Release published** (`.github/workflows/release-published.yml`, on the `published` event): a
+  stable release that is the newest by version moves `master` to its tag (force push).
 - Release notes from git-cliff (`cliff.toml`): new features (`feat`), fixes (`fix`),
-  improvements (`perf`), and the pull requests merged.
+  improvements (`perf`), and the pull requests merged. A beta's or RC's notes cover what's new
+  since the previous tag in its history; a stable release's since the previous stable one,
+  without the commits that one already has as cherry-picks (`git cherry-pick -x`). The first
+  release's notes cover the whole history.
 
 ## 4. Linux packages
 
@@ -130,6 +153,10 @@ CMake takes the first of these that applies:
   `OWL_VERSION` and `OWL_BUILD_NUMBER` set.
 - `tst_version`: the generated values' formats. `tst_ui_smoke::shellShortcutsAndCommands`: About
   shows the build number, commit and date.
+- `tst_next_release` (ctest, Python's unittest, `tests/tools/test_next_release.py`):
+  `tools/next-release.py` in throwaway git repositories with an origin — the first beta from
+  `VERSION`, counting betas, the first RC creating `release/X.Y`, the refusals, stable promoting
+  the last RC, versions after a stable release, notes ranges and cherry-picks left out.
 - The packages (§4): `packaging/linux/check-deploy.py` on the install tree, and
   `packaging/linux/smoke-test.sh`, which installs each package with the system's package manager
   in a clean container and starts it under Xvfb: it must load the three drivers and create
@@ -141,6 +168,6 @@ CMake takes the first of these that applies:
   default branch, CI on `develop`, `master` and `release/**` with the full history. Built.
 - **b.** The install tree with Qt and the driver plugins deployed; AppImage, .deb and .rpm from an
   Ubuntu 22.04 CI job, each smoke-tested on clean systems (decision 271). Built.
-- **c.** The release workflows: Prepare release, Release, `tools/next-release.py`, `cliff.toml`,
-  `CHANGELOG.md`.
+- **c.** The release workflows: Prepare release, Release, Release published,
+  `tools/next-release.py`, `cliff.toml`, `CHANGELOG.md` (decision 272). Built.
 - **d.** The Snap.

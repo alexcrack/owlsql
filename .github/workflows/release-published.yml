@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Release published
+run-name: Release published ${{ github.event.release.tag_name }}
+
+# A stable release's draft (release.yml) was published by hand on GitHub: master moves to its tag,
+# so master is always the newest stable release (specs/releases.md §2). Pre-releases and older
+# patch releases published later (a 0.9.3 after 0.10.0) leave it where it is.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write # master
+
+concurrency:
+  group: release-published
+  cancel-in-progress: false
+
+jobs:
+  master:
+    name: Move master
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Move master to the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          # The newest stable tag: vX.Y.Z only, by version.
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$TAG" != "$newest" ]; then
+            echo "$TAG isn't the newest stable release ($newest): master stays" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git push --force origin "$(git rev-parse "$TAG^{commit}"):refs/heads/master"
+          echo "master is at $TAG ($(git rev-parse --short "$TAG^{commit}"))" >> "$GITHUB_STEP_SUMMARY"

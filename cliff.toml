@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# git-cliff: release notes and CHANGELOG.md from the Conventional Commits (specs/releases.md §3).
+# Only what users notice is listed: feat, fix, perf. chore, ci, build, test, docs, style and
+# refactor are left out. The merged pull requests are listed at the end, from the merge commits
+# ("Merge pull request #452 from ..." with the PR's title as the body).
+
+[changelog]
+header = ""
+body = """
+{%- macro line(commit) -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+  {% if commit.breaking %}**Breaking:** {% endif %}\
+  {{ commit.message | upper_first }}
+{%- endmacro -%}
+
+{%- macro pull_request(commit) -%}
+{%- set lines = commit.message | split(pat="\n") -%}
+{%- set number = lines | first | split(pat=" ") | nth(n=3) | trim_start_matches(pat="#") -%}
+- {{ lines | slice(start=1) | join(sep=" ") | trim }} \
+  ([#{{ number }}](https://github.com/alexcrack/owlsql/pull/{{ number }}))
+{%- endmacro -%}
+
+{% if version %}\
+## {{ version | trim_start_matches(pat="v") }} ({{ timestamp | date(format="%Y-%m-%d") }})
+{% else %}\
+## Unreleased
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+{% if group is containing("Pull requests") %}{{ self::pull_request(commit=commit) }}\
+{% else %}{{ self::line(commit=commit) }}{% endif %}
+{%- endfor %}
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+# Unconventional commits are kept for the merge commits; the parsers skip the rest.
+filter_unconventional = false
+split_commits = false
+protect_breaking_commits = true
+commit_parsers = [
+  { message = "^feat", group = "<!-- 0 -->New features" },
+  { message = "^fix", group = "<!-- 1 -->Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Improvements" },
+  { message = "^Merge pull request #[0-9]+ ", group = "<!-- 9 -->Pull requests" },
+  { message = ".*", skip = true },
+]
+filter_commits = false
+# v0.9.0, v0.9.0-rc.1.
+tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+.*"
+# Betas and RCs don't split the changelog: a stable release lists everything since the previous one.
+ignore_tags = "v[0-9]+\\.[0-9]+\\.[0-9]+-.*"
+topo_order = false
+sort_commits = "oldest"
+
+[bump]
+features_always_bump_minor = true
+breaking_always_bump_major = true

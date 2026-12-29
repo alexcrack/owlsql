@@ -4,7 +4,7 @@ run-name: Linux packages ${{ inputs.version || github.ref_name }}
 
 # The AppImage, .deb and .rpm (specs/releases.md §4, decision 271), x86_64, built on Ubuntu 22.04
 # with GCC 12 so they run on glibc 2.35 and newer. Each is installed and started on clean systems
-# before it's kept as an artifact. The release workflow (slice c) calls it with the tag's version.
+# before it's kept as an artifact. Release (release.yml) calls it with the tag's version.
 
 on:
   push:
