@@ -242,7 +242,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] b. The `/opt/owlsql` install with Qt and the drivers deployed; AppImage, .deb and .rpm
       from an Ubuntu 22.04 job, smoke-tested on clean systems (decision 271) — #107.
     - [x] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`
-      (decision 272).
+      (decision 272) — #108.
     - [ ] d. Snap (strict confinement).
 - [ ] Docs site, polish, accessibility pass.
 - [ ] **Exit:** OwlSql 1.0.
