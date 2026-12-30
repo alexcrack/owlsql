@@ -148,7 +148,10 @@ private slots:
     void initTestCase()
     {
         qputenv("OWL_DRIVER_DIR", OWL_DRIVER_DIR); // the real driver plugins
-        qputenv("OWL_PLUGIN_DIR", OWL_SAMPLE_PLUGIN_DIR); // the sample feature plugin
+        // The sample feature plugin and the fake ones (fake.run: plugin statements).
+        qputenv("OWL_PLUGIN_DIR",
+                QByteArray(QByteArray(OWL_SAMPLE_PLUGIN_DIR) + QDir::listSeparator().toLatin1()
+                           + OWL_TEST_PLUGIN_DIR));
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
         QQuickStyle::setStyle(QStringLiteral("OwlSql.Style"));
         // Isolated settings and owlsql.db for this test run.
@@ -1511,7 +1514,7 @@ private slots:
     // (specs/plugins.md §3.1).
     void pluginCommand()
     {
-        QCOMPARE(m_context->plugins()->commands(), QStringList{u"sample.greet"_s});
+        QVERIFY(m_context->plugins()->commands().contains(u"sample.greet"_s));
         QQmlApplicationEngine engine;
         owl::theme::IconProvider::install(engine);
         QStringList warnings;
@@ -1530,6 +1533,130 @@ private slots:
         QCOMPARE(message->property("title").toString(), u"Sample plugin"_s);
         QVERIFY(message->property("text").toString().startsWith(u"Hello from a plugin"_s));
         saveShot(window, u"plugin-message"_s);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    // A plugin's statements run on the query tab's connection, through its guard; its result
+    // tab shows the plugin's QML until the tab runs again (specs/plugins.md §3.2).
+    void pluginQuery()
+    {
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        owl::app::Settings *settings = m_context->settings();
+        auto *commands = owl::app::CommandRegistry::instance();
+        const auto addLite = [&](const QString &name, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s, QString());
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, u":memory:"_s);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        static QString devId;
+        static QString prodId;
+        if (devId.isEmpty()) {
+            devId = addLite(u"plugin-dev"_s, u"dev"_s);
+            prodId = addLite(u"plugin-prod"_s, u"prod"_s);
+            QVERIFY(!devId.isEmpty() && !prodId.isEmpty());
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        // A query tab, connected by running a statement.
+        const auto openTab = [&](const QString &sessionId, const QString &sql) -> QQuickItem * {
+            if (!QMetaObject::invokeMethod(window, "newQuery", Q_ARG(QString, sessionId)))
+                return nullptr;
+            QQuickItem *tab = nullptr;
+            for (int i = 0; i < 100 && !tab; ++i) {
+                QList<QQuickItem *> tabs;
+                findItems(window->contentItem(), u"queryTab"_s, tabs);
+                for (QQuickItem *t : std::as_const(tabs)) {
+                    if (t->isVisible() && t->property("sessionId").toString() == sessionId)
+                        tab = t;
+                }
+                if (!tab)
+                    QTest::qWait(20);
+            }
+            if (!tab)
+                return nullptr;
+            findItem(tab, u"sqlEditorArea"_s)->setProperty("text", sql);
+            findItem(tab, u"sqlEditorArea"_s)->setProperty("cursorPosition", 3);
+            QTest::qWait(300); // the statement index follows edits after 150 ms
+            QMetaObject::invokeMethod(tab, "run", Q_ARG(QString, u"all"_s));
+            return tab;
+        };
+        const auto runFake = [&](const QString &sql) {
+            settings->setValue(u"fake.outcome"_s, QString());
+            settings->setValue(u"fake.sql"_s, sql);
+            commands->trigger(u"fake.run"_s);
+        };
+
+        QQuickItem *queryTab = openTab(devId, u"SELECT 42 AS answer, 'x' AS name;"_s);
+        QVERIFY(queryTab);
+        QTRY_COMPARE(queryTab->property("resultTabs").toList().size(), 1);
+
+        // Describe Statement: the sample plugin's tab, its QML given its model.
+        commands->trigger(u"sample.describe"_s);
+        QTRY_COMPARE(queryTab->property("pluginTabs").toList().size(), 1);
+        QQuickItem *pluginTab = findItem(queryTab, u"pluginResultTab"_s);
+        QVERIFY(pluginTab);
+        QTRY_VERIFY(pluginTab->property("item").value<QObject *>());
+        auto *model
+            = pluginTab->property("item").value<QObject *>()->property("model").value<QObject *>();
+        QVERIFY(model);
+        const QPointer<QObject> modelAlive(model);
+        QCOMPARE(model->property("columns").toList().size(), 2);
+        QCOMPARE(model->property("columns").toList().first().toMap().value(u"name"_s), u"answer"_s);
+        QTest::qWait(150);
+        saveShot(window, u"plugin-result-tab"_s);
+
+        // Rows past maxRows are cut, and say so.
+        runFake(u"SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3"_s);
+        QTRY_COMPARE(settings->value(u"fake.outcome"_s).toString(),
+                     u"rows:2 truncated:1 columns:a"_s);
+        runFake(u"SELECT * FROM missing_table"_s);
+        QTRY_VERIFY(settings->value(u"fake.outcome"_s).toString().startsWith(u"error:"_s));
+
+        // Running the tab again clears the plugin's tab.
+        QVERIFY(QMetaObject::invokeMethod(queryTab, "run", Q_ARG(QString, u"all"_s)));
+        QTRY_COMPARE(queryTab->property("pluginTabs").toList().size(), 0);
+        QTRY_VERIFY(modelAlive.isNull()); // deleted by the host
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                          Q_ARG(int, window->property("currentTab").toInt()),
+                                          Q_ARG(QVariant, true)));
+
+        // Production: an unbounded write is refused, a write asks first.
+        queryTab = openTab(prodId, u"SELECT 1;"_s);
+        QVERIFY(queryTab);
+        QTRY_COMPARE(queryTab->property("resultTabs").toList().size(), 1);
+        auto *guard = queryTab->findChild<QObject *>(u"runGuardDialog"_s);
+        QVERIFY(guard);
+        runFake(u"DELETE FROM t"_s);
+        QTRY_VERIFY(
+            settings->value(u"fake.outcome"_s).toString().startsWith(u"error:Permission:"_s));
+        QVERIFY(!guard->property("opened").toBool());
+        runFake(u"DELETE FROM t WHERE a = 1"_s);
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(guard, "reject"));
+        QTRY_COMPARE(settings->value(u"fake.outcome"_s).toString(),
+                     u"error:Cancelled:Not run: declined"_s);
+        runFake(u"DELETE FROM t WHERE a = 1"_s);
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(guard, "accept"));
+        QTRY_VERIFY(settings->value(u"fake.outcome"_s).toString().contains(u"no such table"_s));
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab",
+                                          Q_ARG(int, window->property("currentTab").toInt()),
+                                          Q_ARG(QVariant, true)));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 

@@ -40,7 +40,7 @@ private slots:
         QVERIFY(!registry.contains(u"fake-fail.never"_s));
 
         // Commands: in the registry with their shortcut, listed for the window, run on trigger.
-        QCOMPARE(plugins.commands(), QStringList({u"fake.bump"_s, u"fake.say"_s}));
+        QCOMPARE(plugins.commands(), QStringList({u"fake.bump"_s, u"fake.say"_s, u"fake.run"_s}));
         QCOMPARE(registry.title(u"fake.bump"_s), u"Fake: Bump"_s);
         QCOMPARE(registry.shortcut(u"fake.bump"_s), u"Ctrl+Alt+F"_s);
         QVERIFY(!registry.contains(u"other.cmd"_s));
@@ -61,6 +61,13 @@ private slots:
         registry.trigger(u"fake.say"_s);
         QCOMPARE(messages.size(), 1);
         QCOMPARE(messages.first().at(0), u"Fake"_s);
+
+        // A statement with no query tab to run on: the error comes from the event loop.
+        QVERIFY(settings.setValue(u"fake.sql"_s, u"SELECT 1"_s));
+        registry.trigger(u"fake.run"_s);
+        QCOMPARE(settings.value(u"fake.outcome"_s), QVariant(QString()));
+        QTRY_COMPARE(settings.value(u"fake.outcome"_s).toString(),
+                     u"error:Error:No such query tab"_s);
 
         qunsetenv("OWL_FAKE_FEATURE_SHUTDOWN");
         plugins.shutdown();
@@ -95,7 +102,7 @@ private slots:
         PluginManager plugins(&registry, &settings, nullptr);
         plugins.load({QStringLiteral(OWL_SAMPLE_PLUGIN_DIR)});
         QVERIFY2(plugins.problems().isEmpty(), qPrintable(plugins.problems().join(u'\n')));
-        QCOMPARE(plugins.commands(), QStringList{u"sample.greet"_s});
+        QCOMPARE(plugins.commands(), QStringList({u"sample.greet"_s, u"sample.describe"_s}));
         QVERIFY(settings.setValue(u"sample.greeting"_s, u"Hi"_s));
         QSignalSpy messages(&plugins, &PluginManager::messageRequested);
         registry.trigger(u"sample.greet"_s);

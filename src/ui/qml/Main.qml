@@ -857,6 +857,12 @@ ApplicationWindow {
         }
     }
 
+    Binding {
+        target: Plugins
+        property: "currentTab"
+        value: window.currentTabItem
+    }
+
     Connections {
         target: Plugins
 

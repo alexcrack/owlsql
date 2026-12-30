@@ -115,6 +115,13 @@ public:
     // [{ sql, start, params? }] from EditorController::statementsFor() (and bind()). Ignored
     // while running.
     Q_INVOKABLE void run(const QVariantList &statements);
+
+    // Feature plugins (specs/plugins.md §3.2): the runner of a query tab, by its tab id; the
+    // tab's connection (opened for the tab if the session is connected, else null) and the
+    // session's options for a statement.
+    static QueryRunner *forTab(const QString &tabId);
+    ConnectionWorker *pluginWorker() { return tabWorker(true); }
+    ExecOptions execOptions() const;
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void fetchMore();
     // Reads the rest of the paused result (Export of rows that can't be read again).
