@@ -2,7 +2,9 @@
 // Fake feature plugins for tst_plugins (docs/specs/plugins.md): one source, built three ways.
 //   FAKE_FEATURE_FAIL: initialize() fails after adding a command (none must be left behind).
 //   otherwise: a setting "fake.count", commands "fake.bump" (increments it) and "fake.say"
-//   (shows a message); a command outside the prefix and a duplicate are refused.
+//   (shows a message); a command outside the prefix and a duplicate are refused. "fake.run"
+//   runs the setting "fake.sql" on the current query tab (2 rows at most) and writes what came
+//   of it to "fake.outcome": "rows:<n> truncated:<0|1> columns:<a,b>" or "error:<category>:<msg>".
 
 #include "owl/plugin/featureplugin.h"
 
@@ -60,6 +62,19 @@ public:
                  .defaultShortcut = {},
                  .run
                  = [this] { m_host->showMessage(QStringLiteral("Fake"), m_host->appVersion()); }})
+            && host->addSetting({.key = QStringLiteral("sql"),
+                                 .defaultValue = QString(),
+                                 .label = QStringLiteral("SQL"),
+                                 .description = {}})
+            && host->addSetting({.key = QStringLiteral("outcome"),
+                                 .defaultValue = QString(),
+                                 .label = QStringLiteral("Outcome"),
+                                 .description = {}})
+            && host->addCommand({.id = QStringLiteral("fake.run"),
+                                 .title = QStringLiteral("Fake: Run"),
+                                 .category = QStringLiteral("Fake"),
+                                 .defaultShortcut = {},
+                                 .run = [this] { run(); }})
             // Refused: outside the prefix, a built-in id, a duplicate.
             && !host->addCommand({.id = QStringLiteral("other.cmd"),
                                   .title = {},
@@ -83,6 +98,31 @@ public:
     void shutdown() override { qputenv("OWL_FAKE_FEATURE_SHUTDOWN", "1"); }
 
 private:
+    void run()
+    {
+        m_host->runQuery({.tabId = m_host->currentQueryTab().tabId,
+                          .sql = m_host->setting(QStringLiteral("sql")).toString(),
+                          .maxRows = 2,
+                          .done = [this](const owl::plugin::QueryResult &result) {
+                              QString outcome;
+                              if (result.error) {
+                                  outcome
+                                      = QStringLiteral("error:%1:%2")
+                                            .arg(owl::DbError::categoryName(result.error->category),
+                                                 result.error->message);
+                              } else {
+                                  QStringList names;
+                                  for (const owl::ColumnInfo &column : result.columns)
+                                      names << column.name;
+                                  outcome = QStringLiteral("rows:%1 truncated:%2 columns:%3")
+                                                .arg(result.rows.size())
+                                                .arg(result.truncated ? 1 : 0)
+                                                .arg(names.join(u','));
+                              }
+                              m_host->setSetting(QStringLiteral("outcome"), outcome);
+                          }});
+    }
+
     IPluginHost *m_host = nullptr;
 };
 

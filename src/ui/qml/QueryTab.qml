@@ -50,6 +50,14 @@ Rectangle {
                                               ) > 0 && clock.now - runner.txActivity.getTime() > 5
                                           * 60 * 1000
     property var afterTransaction: null // runs once the transaction has ended
+    // Feature plugins' result tabs (specs/plugins.md §3.2), after the results: [{title, icon, qml,
+    // model}]; the next run clears them.
+    property var pluginTabs: []
+    readonly property int shownPluginTab: resultBar.currentIndex >= resultTabs.length
+                                          && resultBar.currentIndex < resultTabs.length
+                                          + pluginTabs.length ? resultBar.currentIndex
+                                                                - resultTabs.length : -1
+    property int pluginGuardRequest: -1 // the plugin statement the guard dialog asks about
     readonly property int shownResult: resultBar.currentIndex < resultTabs.length ? (
                                                                                         resultTabs[resultBar.currentIndex]
                                                                                         ?? -1) : -1
@@ -121,6 +129,7 @@ Rectangle {
 
     function start(statements: var) {
         pendingAsk = null;
+        Plugins.clearResultTabs(bufferId);
         editor.clearError();
         if (!connected) {
             pendingRun = statements;
@@ -221,7 +230,21 @@ Rectangle {
     }
 
     function showMessages() {
-        resultBar.setCurrentIndex(resultTabs.length);
+        resultBar.setCurrentIndex(resultTabs.length + pluginTabs.length);
+    }
+
+    // What a feature plugin's command acts on (PluginManager::currentQueryTab()).
+    function pluginContext(): var {
+        const current = editor.statements(editor.hasSelection ? "selection" : "current");
+        return {
+            tabId: bufferId,
+            sessionId: sessionId,
+            sessionName: session.name ?? "",
+            driver: session.driverId ?? "",
+            database: runner.database,
+            statement: current.length > 0 ? current[0].sql : "",
+            selection: editor.selectedText
+        };
     }
 
     function showEntry(index: int) {
@@ -234,6 +257,7 @@ Rectangle {
         saveTimer.stop();
         save();
         runner.release();
+        Plugins.clearResultTabs(bufferId);
     }
 
     // Snippets (decision 224): insert at the cursor; the SQL to save as one (the selection, else
@@ -478,8 +502,43 @@ Rectangle {
         id: guardDialog
 
         objectName: "runGuardDialog"
-        onConfirmed: root.start(root.pendingAsk)
-        onRejected: root.pendingAsk = null
+        onConfirmed: {
+            if (root.pluginGuardRequest >= 0)
+                Plugins.answerGuard(root.pluginGuardRequest, true);
+            else
+                root.start(root.pendingAsk);
+            root.pluginGuardRequest = -1;
+        }
+        onRejected: {
+            if (root.pluginGuardRequest >= 0)
+                Plugins.answerGuard(root.pluginGuardRequest, false);
+            root.pluginGuardRequest = -1;
+            root.pendingAsk = null;
+        }
+    }
+
+    Connections {
+        target: Plugins
+
+        function onResultTabsChanged(tabId: string, index: int) {
+            if (tabId !== root.bufferId)
+                return;
+            root.pluginTabs = Plugins.resultTabs(tabId);
+            if (index >= 0)
+                resultBar.setCurrentIndex(root.resultTabs.length + index);
+        }
+
+        // A plugin's statement the guard asks about (always this tab's dialog, sql-editor.md §9).
+        function onGuardRequested(requestId: int, tabId: string, review: var) {
+            if (tabId !== root.bufferId)
+                return;
+            if (root.pluginGuardRequest >= 0 || root.pendingAsk !== null) {
+                Plugins.answerGuard(requestId, false); // one question at a time
+                return;
+            }
+            root.pluginGuardRequest = requestId;
+            guardDialog.ask(review, root.session.name ?? "");
+        }
     }
 
     Connections {
@@ -719,22 +778,28 @@ Rectangle {
                             id: resultBar
 
                             objectName: "resultTabs"
-                            visible: runner.results.length > 0
+                            visible: runner.results.length > 0 || root.pluginTabs.length > 0
                             Layout.maximumWidth: parent.width / 2
 
                             Repeater {
-                                model: root.resultTabs.length + 1
+                                model: root.resultTabs.length + root.pluginTabs.length + 1
 
                                 delegate: TabButton {
                                     required property int index
+                                    readonly property var pluginTab: root.pluginTabs[index
+                                                                                     - root.resultTabs.length]
+                                                                     ?? null
 
                                     width: implicitWidth
-                                    text: index < root.resultTabs.length ? (root.resultTabs.length
-                                                                            > 1 ? qsTr(
-                                                                                      "Result %1").arg(
-                                                                                      index + 1) :
-                                                                                  qsTr("Result")) :
-                                                                           qsTr("Messages")
+                                    icon.name: pluginTab?.icon ?? ""
+                                    text: pluginTab ? pluginTab.title : index
+                                                      < root.resultTabs.length ? (
+                                                                                     root.resultTabs.length
+                                                                                     > 1 ? qsTr(
+                                                                                               "Result %1").arg(
+                                                                                               index + 1) :
+                                                                                           qsTr("Result")) :
+                                                                                 qsTr("Messages")
                                 }
                             }
                         }
@@ -839,7 +904,8 @@ Rectangle {
 
                         objectName: "runMessages"
                         anchors.fill: parent
-                        visible: root.shownResult < 0 && runner.results.length > 0
+                        visible: root.shownResult < 0 && root.shownPluginTab < 0 && runner.results.length
+                                 > 0
                         clip: true
                         model: runner.results
                         boundsBehavior: Flickable.StopAtBounds
@@ -905,9 +971,27 @@ Rectangle {
                         }
                     }
 
+                    // A feature plugin's tab: its own QML, given its model.
+                    Loader {
+                        id: pluginTabLoader
+
+                        readonly property var tab: root.pluginTabs[root.shownPluginTab] ?? null
+
+                        objectName: "pluginResultTab"
+                        anchors.fill: parent
+                        active: tab !== null
+                        onTabChanged: {
+                            if (tab)
+                                setSource(tab.qml, {
+                                              model: tab.model
+                                          });
+                        }
+                    }
+
                     EmptyState {
                         anchors.fill: parent
-                        visible: runner.results.length === 0 && !runner.running
+                        visible: runner.results.length === 0 && root.pluginTabs.length === 0 &&
+                                 !runner.running
                         iconName: "player-play"
                         title: qsTr("Run a statement")
                         text: qsTr("%1 runs the statement at the cursor, %2 runs them all.").arg(

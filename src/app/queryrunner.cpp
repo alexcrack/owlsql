@@ -90,9 +90,30 @@ QueryRunner::QueryRunner(SessionManager *sessions, QObject *parent)
     , m_sessions(sessions)
 { }
 
+namespace {
+QHash<QString, QueryRunner *> &runnersByTab()
+{
+    static QHash<QString, QueryRunner *> runners;
+    return runners;
+}
+} // namespace
+
 QueryRunner::~QueryRunner()
 {
+    if (runnersByTab().value(m_tabId) == this)
+        runnersByTab().remove(m_tabId);
     delete m_job; // cancels a running statement
+}
+
+QueryRunner *QueryRunner::forTab(const QString &tabId)
+{
+    return tabId.isEmpty() ? nullptr : runnersByTab().value(tabId);
+}
+
+ExecOptions QueryRunner::execOptions() const
+{
+    const Session *s = session();
+    return s ? s->defaultExecOptions() : ExecOptions{};
 }
 
 void QueryRunner::setSessionId(const QString &id)
@@ -108,7 +129,11 @@ void QueryRunner::setTabId(const QString &id)
 {
     if (id == m_tabId)
         return;
+    if (runnersByTab().value(m_tabId) == this)
+        runnersByTab().remove(m_tabId);
     m_tabId = id;
+    if (!m_tabId.isEmpty())
+        runnersByTab().insert(m_tabId, this);
     emit tabIdChanged();
 }
 

@@ -1,8 +1,9 @@
 # Spec: Feature plugins
 
-Status: in progress (§6): slices a (OwlCore as a shared library) and b (the interface's first
-version, the loader, the sample plugin) built. Decisions 267 (license and distribution), 276 (this
-spec) and 277 (the first interface).
+Status: in progress (§6): slices a (OwlCore as a shared library), b (the interface's first
+version, the loader, the sample plugin) and c (query tabs: statements and result tabs) built.
+Decisions 267 (license and distribution), 276 (this spec), 277 (the first interface) and 278
+(query tabs).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -75,13 +76,41 @@ directory: `OWL_PLUGIN_DIR` (a list, separated like PATH) if set; otherwise `plu
 binary (Windows, macOS), `<build>/plugins` in the build tree, and `<prefix>/lib/owlsql/plugins`
 on Linux. A setting of a plugin that isn't loaded stays in settings.json, reported as unknown.
 
-### 3.2 Next versions
+### 3.2 Version 2: query tabs (built)
 
-- **Sessions**: the open sessions; running SQL on a tab's connection through the safety guard;
-  a plugin-owned connection on a session; the catalog, with a bulk read.
-- **UI contributions**: result tabs in the query tab (a QML component and its data), workspace
-  tabs with saved state, sidebar menu entries, drag and drop of objects; navigation (open an
-  object's, structure or query tab); theme tokens and icons for C++.
+Plugin API 2 adds what the EXPLAIN visualizer needs (decision 278):
+
+- **`currentQueryTab()`**: the window's current tab, if it's a query tab: its id, session (id,
+  name, driver), database, the statement under the cursor (the selection's, if any) and the
+  selected text. The tab answers through its QML `pluginContext()`; Main.qml gives `Plugins` the
+  current tab.
+- **`runQuery({tabId, sql, maxRows, done})`** runs one statement:
+  - on the **query tab's own connection**: it sees the tab's transaction, temporary tables,
+    session settings and database; it waits for what the tab is running, and a result the tab
+    holds open for Fetch more is closed by it (the rows read so far stay);
+  - through the tab's **safety guard** (`QueryRunner::review()`, sql-editor.md §9): on a
+    production session an unbounded write is refused (a Permission error) and a write or DDL
+    asks in the tab's guard dialog first; declining is a Cancelled error. EXPLAIN ANALYZE counts
+    as the statement it runs. A read-only session's connection refuses writes itself;
+  - with the session's options, but whole values (no preview limit) and at most `maxRows` rows
+    of the first result (`truncated` says there were more; the cursor is closed);
+  - as an internal statement: in the Log panel, not in the query history;
+  - `done` gets columns, rows (`owl::Value`), affected rows, server messages or an error, once,
+    from the event loop; `cancelQuery(id)` stops it. Errors from the host: no such tab, not
+    connected (the tab's session must be connected), refused, declined, cancelled. After
+    `shutdown()` no callbacks come.
+- **`addResultTab(tabId, {title, icon, qml, model})`**: a tab in the query tab's result bar,
+  after the results and before Messages, shown at once. `qml` is a component in the plugin's own
+  QML module (compiled into its library, `qrc:/qt/qml/...`), loaded with `model` set; the host
+  owns `model` and deletes it when the tab goes: when the query tab runs again or closes, or the
+  app quits.
+
+### 3.3 Next versions
+
+- **Sessions**: the list of sessions; a plugin-owned connection on a session; the catalog, with a
+  bulk read.
+- **UI contributions**: workspace tabs with saved state, sidebar menu entries, drag and drop of
+  objects; navigation (open an object's, structure or query tab); theme tokens and icons for C++.
 - **QML**: an `OwlSql.Plugin` module with the host objects a plugin's QML uses.
 - Later: two sessions at once, staged DDL into the preview and run flow, files, external tools,
   editor integration (`docs/plugin-ideas.md` §4).
@@ -102,8 +131,14 @@ on Linux. A setting of a plugin that isn't loaded stays in settings.json, report
 - `tst_plugins` loads three fake plugins from `tests/support/fakefeature.cpp` (one good, one
   built for another API, one whose `initialize()` fails) and checks the refusals, commands,
   settings and messages; then it loads the sample plugin.
-- **The sample plugin** (`examples/sample-plugin`, open, GPL): a setting and a command that shows
-  it, built with the tests against `Owl::Plugin` alone, never installed. To try it in the app:
+- **The sample plugin** (`examples/sample-plugin`, open, GPL), built with the tests against
+  `Owl::Plugin` alone, never installed: a setting and a command that shows it, and **Sample:
+  Describe Statement**, which runs the statement under the cursor as
+  `SELECT * FROM (…) WHERE 1 = 0` and shows the columns it returns in a result tab of its own
+  QML module (`OwlSql.Examples.Sample`, importing `OwlSql.Theme` and `OwlSql.Style`).
+- `tst_ui_smoke` loads the sample and the fake plugins: Describe Statement's tab and its model
+  going away on the next run; row limits and errors; on a production session the refusal and
+  the guard dialog, declined and accepted (the fake plugin's `fake.run`). To try it in the app:
   `OWL_PLUGIN_DIR=build/debug/examples/plugins ./build/debug/src/owlsql`.
 - The packages: `packaging/linux/check-deploy.py` requires `lib/libowlcore.so`; the smoke tests
   load the three drivers through it.
@@ -115,9 +150,10 @@ on Linux. A setting of a plugin that isn't loaded stays in settings.json, report
 - **b.** The plugin interface's first version and the loader; commands, settings, messages; fake
   plugins in the tests; the sample plugin (`examples/sample-plugin`, built and loaded in CI, not
   shipped in the packages). Built. The sample gets a result tab with slice c.
-- **c.** Sessions, running SQL, result tabs: enough for the EXPLAIN visualizer, the first real
-  plugin.
-- **d.** Workspace tabs, a plugin's own connections, sidebar entries, the bulk catalog read:
+- **c.** Query tabs: running SQL on a tab's connection through its guard, result tabs: enough
+  for the EXPLAIN visualizer, the first real plugin. Built. The list of sessions moved to d.
+- **d.** The list of sessions, workspace tabs, a plugin's own connections, sidebar entries, the
+  bulk catalog read:
   enough for the activity dashboard and the ERD.
 - **e.** The private repository builds the first closed plugin against a release tag;
   `owlsql-extras` packages later.

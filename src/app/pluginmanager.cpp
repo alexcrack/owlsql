@@ -3,8 +3,11 @@
 
 #include "appcontext.h"
 #include "commandregistry.h"
+#include "owl/core/connectionworker.h"
+#include "owl/core/queryjob.h"
 #include "owl/core/version.h"
 #include "owl/plugin/featureplugin.h"
+#include "queryrunner.h"
 #include "settings.h"
 
 #include <QDir>
@@ -16,9 +19,12 @@
 #include <QPluginLoader>
 #include <QRegularExpression>
 
+#include <limits>
 #include <ranges>
 
 namespace owl::app {
+
+using namespace Qt::StringLiterals;
 
 Q_STATIC_LOGGING_CATEGORY(lcPlugins, "owlsql.plugins")
 
@@ -26,6 +32,30 @@ using plugin::IFeaturePlugin;
 using plugin::IPluginHost;
 using plugin::PluginCommand;
 using plugin::PluginSetting;
+using plugin::QueryRequest;
+using plugin::QueryResult;
+using plugin::QueryTabInfo;
+using plugin::ResultTab;
+
+namespace {
+constexpr int NoPreviewLimit = std::numeric_limits<int>::max() / 2;
+
+DbError hostError(DbError::Category category, const QString &message)
+{
+    DbError error;
+    error.category = category;
+    error.message = message;
+    return error;
+}
+} // namespace
+
+struct PluginManager::Query
+{
+    QueryRequest request;
+    QueryResult result;
+    QPointer<QueryJob> job;
+    bool awaitingGuard = false;
+};
 
 // One plugin's view of OwlSql. Commands are kept until initialize() succeeds, so a plugin that
 // fails leaves none behind; settings are added at once, for setting() during initialize().
@@ -94,6 +124,14 @@ public:
     void showMessage(const QString &title, const QString &text) override
     {
         emit m_manager->messageRequested(title, text);
+    }
+
+    QueryTabInfo currentQueryTab() const override { return m_manager->queryTabInfo(); }
+    quint64 runQuery(const QueryRequest &request) override { return m_manager->runQuery(request); }
+    void cancelQuery(quint64 id) override { m_manager->cancelQuery(id); }
+    bool addResultTab(const QString &tabId, const ResultTab &tab) override
+    {
+        return m_manager->addResultTab(tabId, tab);
     }
 
     // After a successful initialize(): the commands go to the registry.
@@ -225,9 +263,204 @@ void PluginManager::shutdown()
     if (m_shutDown)
         return;
     m_shutDown = true;
+    // Plugins get no callbacks after shutdown(); their models go first.
+    const auto queries = std::exchange(m_queries, {});
+    for (const auto &query : queries)
+        delete query->job.data();
+    for (const QString &tabId : m_tabs.keys())
+        clearResultTabs(tabId);
     for (Loaded &loaded : std::ranges::reverse_view(m_loaded))
         loaded.plugin->shutdown();
     m_handlers.clear();
+}
+
+void PluginManager::setCurrentTab(QObject *tab)
+{
+    if (tab == m_currentTab)
+        return;
+    m_currentTab = tab;
+    emit currentTabChanged();
+}
+
+QueryTabInfo PluginManager::queryTabInfo() const
+{
+    QVariant context;
+    if (!m_currentTab || m_currentTab->metaObject()->indexOfMethod("pluginContext()") < 0
+        || !QMetaObject::invokeMethod(m_currentTab, "pluginContext",
+                                      Q_RETURN_ARG(QVariant, context)))
+        return {};
+    const QVariantMap map = context.toMap();
+    return {.tabId = map.value(u"tabId"_s).toString(),
+            .sessionId = map.value(u"sessionId"_s).toString(),
+            .sessionName = map.value(u"sessionName"_s).toString(),
+            .driver = map.value(u"driver"_s).toString(),
+            .database = map.value(u"database"_s).toString(),
+            .statement = map.value(u"statement"_s).toString(),
+            .selection = map.value(u"selection"_s).toString()};
+}
+
+quint64 PluginManager::runQuery(const QueryRequest &request)
+{
+    const quint64 id = ++m_nextQuery;
+    auto query = std::make_shared<Query>();
+    query->request = request;
+    m_queries.insert(id, query);
+    QueryRunner *runner = QueryRunner::forTab(request.tabId);
+    if (m_shutDown || !runner) {
+        finishQuery(id, hostError(DbError::Category::Other, tr("No such query tab")));
+        return id;
+    }
+    // The tab's safety guard (QueryRunner::review(), sql-editor.md §9).
+    const QVariantMap review
+        = runner->review({QVariantMap{{u"sql"_s, request.sql}, {u"start"_s, 0}}});
+    if (review.value(u"blocked"_s).toBool()) {
+        finishQuery(id,
+                    hostError(DbError::Category::Permission,
+                              tr("A write without WHERE isn't run on a production session")));
+    } else if (review.value(u"confirm"_s).toBool()) {
+        query->awaitingGuard = true;
+        emit guardRequested(static_cast<int>(id), request.tabId, review);
+    } else {
+        startQuery(id);
+    }
+    return id;
+}
+
+void PluginManager::answerGuard(int requestId, bool run)
+{
+    const auto query = m_queries.value(static_cast<quint64>(requestId));
+    if (!query || !query->awaitingGuard)
+        return;
+    query->awaitingGuard = false;
+    if (run)
+        startQuery(static_cast<quint64>(requestId));
+    else
+        finishQuery(static_cast<quint64>(requestId),
+                    hostError(DbError::Category::Cancelled, tr("Not run: declined")));
+}
+
+void PluginManager::startQuery(quint64 id)
+{
+    const auto query = m_queries.value(id);
+    QueryRunner *runner = query ? QueryRunner::forTab(query->request.tabId) : nullptr;
+    ConnectionWorker *worker = runner ? runner->pluginWorker() : nullptr;
+    if (!worker) {
+        finishQuery(id, hostError(DbError::Category::Connection, tr("Not connected")));
+        return;
+    }
+    ExecOptions options = runner->execOptions();
+    const qsizetype maxRows = qMax<qsizetype>(0, query->request.maxRows);
+    options.fetchChunk = maxRows + 1; // one more: whether there are more
+    options.previewLimitBytes = NoPreviewLimit;
+    QueryJob *job = worker->execute(
+        {.sql = query->request.sql, .params = {}, .origin = StatementOrigin::Internal}, options);
+    query->job = job;
+    connect(job, &QueryJob::columnsReady, this,
+            [query](const QList<ColumnInfo> &columns, int resultIndex) {
+                if (resultIndex == 0)
+                    query->result.columns = columns;
+            });
+    connect(job, &QueryJob::rowsReady, this, [query, maxRows](const RowBatch &batch) {
+        for (qsizetype row = 0; row < batch.rowCount(); ++row) {
+            if (query->result.rows.size() >= maxRows) {
+                query->result.truncated = true;
+                return;
+            }
+            query->result.rows.append(batch.cells.mid(row * batch.columnCount, batch.columnCount));
+        }
+    });
+    connect(job, &QueryJob::message, this,
+            [query](const ServerMessage &message) { query->result.messages.append(message); });
+    connect(job, &QueryJob::resultFinished, this, [query](int resultIndex, qint64 affected) {
+        if (resultIndex == 0)
+            query->result.affectedRows = affected;
+    });
+    connect(job, &QueryJob::stateChanged, this, [this, id, job] {
+        switch (job->state()) {
+        case QueryJob::State::Paused: // more rows than wanted: the cursor closes with the job
+            if (const auto q = m_queries.value(id))
+                q->result.truncated = true;
+            finishQuery(id, std::nullopt);
+            break;
+        case QueryJob::State::Finished:
+            finishQuery(id, std::nullopt);
+            break;
+        case QueryJob::State::Failed:
+            finishQuery(id, job->error());
+            break;
+        case QueryJob::State::Cancelled:
+            finishQuery(id, hostError(DbError::Category::Cancelled, tr("Cancelled")));
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void PluginManager::cancelQuery(quint64 id)
+{
+    const auto query = m_queries.value(id);
+    if (!query)
+        return;
+    if (query->job)
+        query->job->cancel();
+    else
+        finishQuery(id, hostError(DbError::Category::Cancelled, tr("Cancelled")));
+}
+
+void PluginManager::finishQuery(quint64 id, const std::optional<DbError> &error)
+{
+    const auto query = m_queries.take(id);
+    if (!query)
+        return;
+    if (query->job)
+        query->job->deleteLater(); // a paused one closes its cursor
+    query->result.error = error;
+    QMetaObject::invokeMethod(
+        this,
+        [this, query] {
+            if (!m_shutDown && query->request.done)
+                query->request.done(query->result);
+        },
+        Qt::QueuedConnection);
+}
+
+bool PluginManager::addResultTab(const QString &tabId, const ResultTab &tab)
+{
+    if (m_shutDown || !QueryRunner::forTab(tabId) || !tab.qml.isValid()) {
+        delete tab.model;
+        return false;
+    }
+    if (tab.model)
+        tab.model->setParent(this);
+    QList<Tab> &tabs = m_tabs[tabId];
+    tabs.append({.title = tab.title, .icon = tab.icon, .qml = tab.qml, .model = tab.model});
+    emit resultTabsChanged(tabId, static_cast<int>(tabs.size() - 1));
+    return true;
+}
+
+QVariantList PluginManager::resultTabs(const QString &tabId) const
+{
+    QVariantList list;
+    for (const Tab &tab : m_tabs.value(tabId)) {
+        list << QVariantMap{{u"title"_s, tab.title},
+                            {u"icon"_s, tab.icon},
+                            {u"qml"_s, tab.qml},
+                            {u"model"_s, QVariant::fromValue(tab.model.data())}};
+    }
+    return list;
+}
+
+void PluginManager::clearResultTabs(const QString &tabId)
+{
+    const QList<Tab> tabs = m_tabs.take(tabId);
+    if (tabs.isEmpty())
+        return;
+    emit resultTabsChanged(tabId, -1);
+    for (const Tab &tab : tabs) {
+        if (tab.model)
+            tab.model->deleteLater(); // the tab's view lets go of it first
+    }
 }
 
 QVariantList PluginManager::plugins() const

@@ -16,18 +16,27 @@
 // hello.json: { "id": "hello", "name": "Hello", "version": "1.0", "pluginApi": 1 }. A plugin
 // whose "pluginApi" isn't pluginApiVersion is never loaded (one number, decision 276).
 
+#include "owl/core/dberror.h"
+#include "owl/core/resultset.h"
+#include "owl/core/value.h"
+
+#include <QList>
+#include <QObject>
 #include <QString>
+#include <QUrl>
 #include <QVariant>
 #include <QtPlugin>
 
 #include <functional>
+#include <optional>
 
 namespace owl::plugin {
 
 // The version of this interface plugins are built against, in their metadata ("pluginApi").
 // Any change to the interface bumps it.
 // 1: IFeaturePlugin, IPluginHost (commands, settings, messages)
-inline constexpr int pluginApiVersion = 1;
+// 2: query tabs: currentQueryTab(), runQuery(), cancelQuery(), addResultTab()
+inline constexpr int pluginApiVersion = 2;
 
 // A command: in the command palette, with a default shortcut that keybindings.json can change
 // (docs/specs/plugins.md §3.2). The id starts with the plugin's id and a dot ("hello.greet").
@@ -48,6 +57,54 @@ struct PluginSetting
     QVariant defaultValue;
     QString label; // the Settings dialog's title for it
     QString description;
+};
+
+// The query tab a command acts on (docs/specs/plugins.md §3.2).
+struct QueryTabInfo
+{
+    QString tabId; // empty: the current tab isn't a query tab
+    QString sessionId;
+    QString sessionName;
+    QString driver; // "postgres", "mysql", "sqlite"
+    QString database; // the database the tab's statements run in (empty: the session's)
+    QString statement; // the statement under the cursor (the selection's, if any)
+    QString selection; // the selected text
+};
+
+struct QueryResult
+{
+    QList<owl::ColumnInfo> columns; // the first result's
+    QList<QList<owl::Value>> rows; // whole values, never cut short for a preview
+    bool truncated = false; // more than maxRows rows
+    qint64 affectedRows = -1;
+    QList<owl::ServerMessage> messages;
+    // The server's, or the host's: not connected, no such tab, refused by the guard (category
+    // Permission), declined by the user or cancelled (Cancelled).
+    std::optional<owl::DbError> error;
+};
+
+// A statement for runQuery(). It runs on the query tab's own connection, after what the tab is
+// running, and through the tab's safety guard: on a production session a write asks first and
+// an unbounded write is refused, as for the user's own statements.
+struct QueryRequest
+{
+    QString tabId;
+    QString sql; // one statement
+    qsizetype maxRows = 1000; // rows kept from the first result; the rest are skipped
+    // Called once on the GUI thread, never from inside runQuery().
+    std::function<void(const QueryResult &)> done;
+};
+
+// A tab in a query tab's result area, next to Result and Messages. `qml` is a component in the
+// plugin's own QML module ("qrc:/qt/qml/Acme/Explain/PlanView.qml"); it gets `model` in a
+// property of that name. The tab lasts until the query tab runs again or closes; then the host
+// deletes `model`, which it owns from here on.
+struct ResultTab
+{
+    QString title;
+    QString icon; // a Tabler icon name ("binary-tree"); may be empty
+    QUrl qml;
+    QObject *model = nullptr;
 };
 
 // What OwlSql offers a plugin; one per plugin, valid from initialize() until shutdown().
@@ -73,6 +130,16 @@ public:
 
     // A message in a dialog over the window.
     virtual void showMessage(const QString &title, const QString &text) = 0;
+
+    // The window's current tab, if it's a query tab.
+    virtual QueryTabInfo currentQueryTab() const = 0;
+    // Runs request.sql; request.done gets the outcome. Returns an id for cancelQuery().
+    virtual quint64 runQuery(const QueryRequest &request) = 0;
+    // done is still called, with a Cancelled error, unless the statement had finished.
+    virtual void cancelQuery(quint64 id) = 0;
+    // Shows the tab in the query tab and switches to it; false (and the model deleted) when
+    // there's no such query tab or the plugin is shutting down.
+    virtual bool addResultTab(const QString &tabId, const ResultTab &tab) = 0;
 };
 
 class IFeaturePlugin
