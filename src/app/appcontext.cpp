@@ -110,12 +110,13 @@ bool AppContext::initialize(QString *error)
     m_snippets
         = new SnippetStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
     loadDrivers();
-    // Feature plugins add commands and settings: keybindings.json is read again for theirs.
-    m_plugins = new PluginManager(CommandRegistry::instance(), m_settings, this);
-    loadPlugins();
-    m_keybindings->reload();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_sessionManager->setSshKnownHostsFile(m_paths.sshKnownHostsFile());
+    // Feature plugins add commands and settings: keybindings.json is read again for theirs.
+    m_plugins = new PluginManager(CommandRegistry::instance(), m_settings, m_sessions,
+                                  m_sessionManager, this);
+    loadPlugins();
+    m_keybindings->reload();
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
     m_log = new LogModel(m_sessionManager, this);
     m_historyStore = new HistoryStore(this);

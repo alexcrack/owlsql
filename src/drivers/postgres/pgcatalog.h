@@ -30,6 +30,7 @@ public:
 
     Result<QList<ObjectNode>> children(const ObjectPath &path) override;
     Result<TableDef> table(const ObjectPath &path) override;
+    Result<QList<TableDef>> tables(const ObjectPath &container) override;
     Result<QString> ddl(const ObjectPath &path) override;
     // pg_get_viewdef() and the view's options (security_barrier, security_invoker,
     // check_option in reloptions).
@@ -75,6 +76,7 @@ private:
     Result<QList<ObjectNode>> relationGroup(const ObjectPath &path, const QString &oid,
                                             const QString &group);
     Result<QString> tableDdl(const QString &oid);
+    Result<QList<TableDef>> tablesByOid(const QStringList &oids);
     Result<QString> typeDdl(const ObjectPath &path);
     Result<QList<DependencyDef>> typeDependencies(const ObjectPath &path);
     // The extensions an extension requires and those requiring it.

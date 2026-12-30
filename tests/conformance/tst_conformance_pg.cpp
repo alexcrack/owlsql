@@ -37,5 +37,23 @@ int main(int argc, char *argv[])
     f.writeStatement = u"CREATE TEMP TABLE owl_conf_ro (x integer)"_s;
     f.createWalkTable = u"CREATE TABLE public.owl_conf_walk (id int PRIMARY KEY)"_s;
     f.dropWalkTable = u"DROP TABLE IF EXISTS public.owl_conf_walk"_s;
+    f.createTablesContainer
+        = {u"CREATE SCHEMA owl_conf_tables"_s,
+           u"CREATE TABLE owl_conf_tables.parent (id int PRIMARY KEY, name text NOT NULL UNIQUE)"_s,
+           u"CREATE TABLE owl_conf_tables.child (id serial PRIMARY KEY, parent_id int "
+           u"REFERENCES owl_conf_tables.parent (id) ON DELETE CASCADE, qty int CHECK (qty > 0))"_s,
+           u"CREATE INDEX child_qty ON owl_conf_tables.child (qty)"_s,
+           u"CREATE FUNCTION owl_conf_tables.touch() RETURNS trigger LANGUAGE plpgsql "
+           u"AS $$BEGIN RETURN NEW; END$$"_s,
+           u"CREATE TRIGGER child_touch BEFORE INSERT ON owl_conf_tables.child "
+           u"FOR EACH ROW EXECUTE FUNCTION owl_conf_tables.touch()"_s,
+           u"CREATE VIEW owl_conf_tables.child_view AS SELECT id, qty FROM owl_conf_tables.child"_s,
+           u"CREATE MATERIALIZED VIEW owl_conf_tables.child_mv AS "
+           u"SELECT id FROM owl_conf_tables.child"_s};
+    f.dropTablesContainer = {u"DROP SCHEMA IF EXISTS owl_conf_tables CASCADE"_s};
+    f.tablesContainer = [database = f.params.database](const QString &name) {
+        return owl::ObjectPath{{{.kind = owl::kind::Database, .name = database, .oid = {}},
+                                {.kind = owl::kind::Schema, .name = name, .oid = {}}}};
+    };
     return owl::conformance::runConformance(argc, argv, f);
 }

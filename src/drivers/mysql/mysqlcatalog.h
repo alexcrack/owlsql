@@ -26,6 +26,7 @@ public:
 
     Result<QList<ObjectNode>> children(const ObjectPath &path) override;
     Result<TableDef> table(const ObjectPath &path) override;
+    Result<QList<TableDef>> tables(const ObjectPath &container) override;
     Result<QString> ddl(const ObjectPath &path) override;
     // information_schema.VIEWS, and the algorithm from SHOW CREATE VIEW.
     Result<ViewDef> view(const ObjectPath &path) override;
@@ -46,6 +47,7 @@ public:
     Result<QList<SearchTable>> searchableColumns(const ObjectPath &container) override;
 
 private:
+    Result<QList<TableDef>> tablesIn(const QString &database, const QString &only);
     bool isMariaDb() const;
     // How this server's accounts work (decision 266).
     AccountFeatures accountFeatures() const;

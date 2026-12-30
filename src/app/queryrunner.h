@@ -4,6 +4,7 @@
 #include "owl/core/connectionworker.h"
 #include "owl/core/queryjob.h"
 #include "resultmodel.h"
+#include "sessioninfo.h"
 
 #include <QDateTime>
 #include <QModelIndexList>
@@ -110,6 +111,9 @@ public:
     // What needs confirming (§9): { level, confirm, blocked, items: [{ index, sql, start,
     // kind ("write", "ddl", "unbounded") }] }. Prod confirms writes and DDL and blocks unbounded
     // writes unless overridden; other levels confirm unbounded writes only.
+    // The same for any session's dialect and level (feature plugins' own connections).
+    static QVariantMap review(const IDialect *dialect, SafetyLevel level,
+                              const QVariantList &statements);
     Q_INVOKABLE QVariantMap review(const QVariantList &statements) const;
 
     // [{ sql, start, params? }] from EditorController::statementsFor() (and bind()). Ignored

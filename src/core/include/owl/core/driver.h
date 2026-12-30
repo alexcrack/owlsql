@@ -42,7 +42,9 @@ namespace owl {
 // 14: ICatalog::editChoices() (decision 217)
 // 15: ICatalog::search(), FoundObject (decision 221)
 // 16: ConnectionParams::tlsHostName (decision 229)
-inline constexpr int coreApiVersion = 29;
+// 17-29: the object editors (database-objects.md)
+// 30: ICatalog::tables() (decision 279)
+inline constexpr int coreApiVersion = 30;
 
 struct SslOptions
 {

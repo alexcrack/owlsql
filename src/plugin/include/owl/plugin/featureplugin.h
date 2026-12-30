@@ -16,6 +16,7 @@
 // hello.json: { "id": "hello", "name": "Hello", "version": "1.0", "pluginApi": 1 }. A plugin
 // whose "pluginApi" isn't pluginApiVersion is never loaded (one number, decision 276).
 
+#include "owl/core/catalog.h"
 #include "owl/core/dberror.h"
 #include "owl/core/resultset.h"
 #include "owl/core/value.h"
@@ -36,7 +37,9 @@ namespace owl::plugin {
 // Any change to the interface bumps it.
 // 1: IFeaturePlugin, IPluginHost (commands, settings, messages)
 // 2: query tabs: currentQueryTab(), runQuery(), cancelQuery(), addResultTab()
-inline constexpr int pluginApiVersion = 2;
+// 3: sessions(), onSessionsChanged(), own connections (openConnection(), closeConnection(),
+//    QueryRequest::connection), readChildren(), readTables()
+inline constexpr int pluginApiVersion = 3;
 
 // A command: in the command palette, with a default shortcut that keybindings.json can change
 // (docs/specs/plugins.md §3.2). The id starts with the plugin's id and a dot ("hello.greet").
@@ -83,12 +86,39 @@ struct QueryResult
     std::optional<owl::DbError> error;
 };
 
-// A statement for runQuery(). It runs on the query tab's own connection, after what the tab is
-// running, and through the tab's safety guard: on a production session a write asks first and
+// A saved session (docs/specs/plugins.md §3.3).
+struct SessionSummary
+{
+    QString id;
+    QString name;
+    QString driver; // "postgres", "mysql", "sqlite"
+    QString level; // "dev", "staging", "prod"
+    QString database; // the session's own database ("" when it has none)
+    bool connected = false;
+    bool readOnly = false;
+};
+
+// A connection of the plugin's own on a session, for openConnection(): the session is opened
+// first if it isn't (asking for its password as usual), then the connection, on `database` (empty:
+// the session's). With the session's "single connection" option it's the session's connection.
+struct ConnectionRequest
+{
+    QString sessionId;
+    QString database;
+    // Once: the connection's id for runQuery() and the catalog reads, or why there is none.
+    std::function<void(quint64 connection, const std::optional<owl::DbError> &error)> opened;
+    // When it goes without closeConnection(): the session disconnected. May be empty.
+    std::function<void()> closed;
+};
+
+// A statement for runQuery(). It runs on a query tab's own connection, after what the tab is
+// running, or on one of the plugin's connections; either way through the session's safety guard:
+// on a production session a write asks first (in the tab's dialog, or one over the window) and
 // an unbounded write is refused, as for the user's own statements.
 struct QueryRequest
 {
     QString tabId;
+    quint64 connection = 0; // instead of tabId: a connection from openConnection()
     QString sql; // one statement
     qsizetype maxRows = 1000; // rows kept from the first result; the rest are skipped
     // Called once on the GUI thread, never from inside runQuery().
@@ -140,6 +170,28 @@ public:
     // Shows the tab in the query tab and switches to it; false (and the model deleted) when
     // there's no such query tab or the plugin is shutting down.
     virtual bool addResultTab(const QString &tabId, const ResultTab &tab) = 0;
+
+    // The saved sessions, in the sidebar's order.
+    virtual QList<SessionSummary> sessions() const = 0;
+    // `changed` is called when sessions are added, removed or edited, or connect or disconnect.
+    virtual void onSessionsChanged(std::function<void()> changed) = 0;
+
+    // Returns the connection's id at once; request.opened says when it can be used.
+    virtual quint64 openConnection(const ConnectionRequest &request) = 0;
+    // Closes it (rolling back what it left open); its `closed` isn't called.
+    virtual void closeConnection(quint64 connection) = 0;
+
+    // The catalog, read on one of the plugin's connections (on PostgreSQL its database's).
+    // `done` is called once from the event loop.
+    // The nodes below `path` (the root: the databases), as the sidebar shows them.
+    virtual void readChildren(quint64 connection, const owl::ObjectPath &path,
+                              std::function<void(const owl::Result<QList<owl::ObjectNode>> &)> done)
+        = 0;
+    // Every table and view in `container` (a PostgreSQL schema, a MySQL or SQLite database) with
+    // its columns, keys, indexes and triggers, read together (ICatalog::tables()).
+    virtual void readTables(quint64 connection, const owl::ObjectPath &container,
+                            std::function<void(const owl::Result<QList<owl::TableDef>> &)> done)
+        = 0;
 };
 
 class IFeaturePlugin

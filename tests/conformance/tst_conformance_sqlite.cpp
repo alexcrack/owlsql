@@ -32,5 +32,17 @@ int main(int argc, char *argv[])
     f.writeStatement = u"CREATE TEMP TABLE owl_conf_ro (x INTEGER)"_s;
     f.createWalkTable = u"CREATE TABLE owl_conf_walk (id INTEGER PRIMARY KEY)"_s;
     f.dropWalkTable = u"DROP TABLE IF EXISTS owl_conf_walk"_s;
+    f.createTablesContainer
+        = {u"CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)"_s,
+           u"CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER "
+           u"REFERENCES parent (id) ON DELETE CASCADE, qty INTEGER CHECK (qty > 0))"_s,
+           u"CREATE INDEX child_qty ON child (qty)"_s,
+           u"CREATE TRIGGER child_touch BEFORE INSERT ON child BEGIN SELECT 1; END"_s,
+           u"CREATE VIEW child_view AS SELECT id, qty FROM child"_s};
+    f.dropTablesContainer = {u"DROP VIEW IF EXISTS child_view"_s, u"DROP TABLE IF EXISTS child"_s,
+                             u"DROP TABLE IF EXISTS parent"_s};
+    f.tablesContainer = [](const QString &) {
+        return owl::ObjectPath{{{.kind = owl::kind::Database, .name = u"main"_s, .oid = {}}}};
+    };
     return owl::conformance::runConformance(argc, argv, f);
 }

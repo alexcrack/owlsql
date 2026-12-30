@@ -529,7 +529,7 @@ Rectangle {
         }
 
         // A plugin's statement the guard asks about (always this tab's dialog, sql-editor.md §9).
-        function onGuardRequested(requestId: int, tabId: string, review: var) {
+        function onGuardRequested(requestId: int, tabId: string, sessionId: string, review: var) {
             if (tabId !== root.bufferId)
                 return;
             if (root.pluginGuardRequest >= 0 || root.pendingAsk !== null) {

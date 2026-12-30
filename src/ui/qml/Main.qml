@@ -871,6 +871,36 @@ ApplicationWindow {
             pluginMessage.text = text;
             pluginMessage.open();
         }
+
+        // A statement on a plugin's own connection that the guard asks about (a query tab's own
+        // are asked in the tab).
+        function onGuardRequested(requestId: int, tabId: string, sessionId: string, review: var) {
+            if (tabId !== "")
+                return;
+            if (pluginGuard.requestId >= 0) {
+                Plugins.answerGuard(requestId, false); // one question at a time
+                return;
+            }
+            pluginGuard.requestId = requestId;
+            pluginGuard.ask(review, Sessions.info(sessionId).name ?? "");
+        }
+    }
+
+    RunGuardDialog {
+        id: pluginGuard
+
+        property int requestId: -1
+
+        objectName: "pluginGuardDialog"
+        anchors.centerIn: parent
+        onConfirmed: {
+            Plugins.answerGuard(requestId, true);
+            requestId = -1;
+        }
+        onRejected: {
+            Plugins.answerGuard(requestId, false);
+            requestId = -1;
+        }
     }
 
     Dialog {

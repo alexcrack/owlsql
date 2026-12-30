@@ -276,9 +276,13 @@ QVariantList QueryRunner::bind(const QVariantList &statements, const QVariantMap
 
 QVariantMap QueryRunner::review(const QVariantList &statements) const
 {
-    const IDialect *d = dialect();
-    const SafetyLevel level
-        = m_sessions ? m_sessions->safetyLevelOf(m_sessionId) : SafetyLevel::Dev;
+    return review(dialect(), m_sessions ? m_sessions->safetyLevelOf(m_sessionId) : SafetyLevel::Dev,
+                  statements);
+}
+
+QVariantMap QueryRunner::review(const IDialect *d, SafetyLevel level,
+                                const QVariantList &statements)
+{
     const bool prod = level == SafetyLevel::Prod;
     QVariantList items;
     bool blocked = false;

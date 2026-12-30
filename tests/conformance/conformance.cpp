@@ -67,6 +67,7 @@ class DriverConformance : public QObject
     DriverRegistry m_registry;
     IDriver *m_driver = nullptr;
     std::unique_ptr<IConnection> m_conn;
+    QString m_tablesContainer; // owl_conf_tables, renamed per run
 
     std::unique_ptr<IConnection> openConnection()
     {
@@ -100,6 +101,12 @@ public:
         const QString own = walkTable();
         m_f.createWalkTable.replace(u"owl_conf_walk"_s, own);
         m_f.dropWalkTable.replace(u"owl_conf_walk"_s, own);
+        const QString container = u"owl_conf_tables_%1"_s.arg(QCoreApplication::applicationPid());
+        for (QString &sql : m_f.createTablesContainer)
+            sql.replace(u"owl_conf_tables"_s, container);
+        for (QString &sql : m_f.dropTablesContainer)
+            sql.replace(u"owl_conf_tables"_s, container);
+        m_tablesContainer = container;
     }
 
 private slots:
@@ -398,6 +405,53 @@ private slots:
         }
         qInfo("visited %d nodes, %d tables / views", visited, tables);
         QVERIFY(tables >= 1);
+    }
+
+    // tables(): every table and view of a container at once, each as table() gives it, in
+    // children()'s order (the default implementation, which uses those two).
+    void bulkTables()
+    {
+        const auto runEach = [this](const QStringList &statements) -> QString {
+            for (const QString &sql : statements) {
+                if (const Result<Rows> r = runAll(*m_conn, sql); !r)
+                    return sql + u": "_s + r.error().toString();
+            }
+            return {};
+        };
+        (void)runEach(m_f.dropTablesContainer);
+        const QString created = runEach(m_f.createTablesContainer);
+        QVERIFY2(created.isEmpty(), qPrintable(created));
+        const auto drop = qScopeGuard([&] { (void)runEach(m_f.dropTablesContainer); });
+        ICatalog &catalog = m_conn->catalog();
+        const ObjectPath container = m_f.tablesContainer(m_tablesContainer);
+
+        const Result<QList<TableDef>> all = catalog.tables(container);
+        QVERIFY2(all, qPrintable(all ? QString() : all.error().toString()));
+        const Result<QList<TableDef>> each = catalog.ICatalog::tables(container);
+        QVERIFY2(each, qPrintable(each ? QString() : each.error().toString()));
+        QStringList names;
+        QStringList eachNames;
+        for (const TableDef &t : *all)
+            names << t.name;
+        for (const TableDef &t : *each)
+            eachNames << t.name;
+        QCOMPARE(names, eachNames);
+        QVERIFY2(names.mid(0, 2) == QStringList({u"child"_s, u"parent"_s})
+                     && names.contains(u"child_view"_s),
+                 qPrintable(names.join(u", "_s)));
+        for (qsizetype i = 0; i < all->size(); ++i)
+            QVERIFY2(all->at(i) == each->at(i), qPrintable(u"differs: "_s + all->at(i).name));
+
+        const TableDef &child = all->first();
+        QCOMPARE(child.foreignKeys.size(), 1);
+        QCOMPARE(child.foreignKeys.first().refTable, u"parent"_s);
+        QCOMPARE(child.foreignKeys.first().columns, QStringList{u"parent_id"_s});
+        QCOMPARE(child.primaryKey, QStringList{u"id"_s});
+        QVERIFY(std::ranges::any_of(child.indexes, [](const IndexDef &i) {
+            return i.columns == QStringList{u"qty"_s} && !i.unique;
+        }));
+        QCOMPARE(child.triggers.size(), 1);
+        QCOMPARE(all->at(1).uniques.size(), 1); // parent.name
     }
 
     void catalogThroughCache()
