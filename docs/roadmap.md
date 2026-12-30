@@ -236,7 +236,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] b. The plugin interface and loader, commands and settings; a fake plugin in the tests;
     the sample plugin — #113.
   - [x] c. Query tabs: running SQL on a tab's connection, result tabs (enough for the EXPLAIN
-    visualizer).
+    visualizer) — #114.
   - [ ] d. Sessions list, workspace tabs, own connections, sidebar entries, bulk catalog read (the
     dashboard, the ERD).
   - [ ] e. The first closed plugin, built in the private repository against a release tag.
