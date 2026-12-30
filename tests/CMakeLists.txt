@@ -10,6 +10,7 @@ function(owl_add_unit_test name)
     qt_add_executable(${name} ${ARG_SOURCES})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
     owl_set_target_options(${name})
+    owl_copy_core_dll(${name})
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 

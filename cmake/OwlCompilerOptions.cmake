@@ -6,7 +6,9 @@ function(owl_set_target_options target)
         # /wd4702: "unreachable code" is emitted by the optimizer after inlining, so /external:W0
         # does not silence it in Qt headers; it fires on qmlsc-generated code (qmetatype.h,
         # qvariant.h, qjsengine.h) and is a known false-positive source.
-        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /wd4702)
+        # /wd4251: OwlCore's exported classes (OWL_CORE_EXPORT) have private members of std types,
+        # which never cross the DLL boundary on their own.
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /wd4702 /wd4251)
         if(OWL_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)
         endif()

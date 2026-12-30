@@ -2,6 +2,7 @@
 #pragma once
 
 #include "owl/core/driver.h"
+#include "owl/core/owlcore_export.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -35,7 +36,7 @@ struct JobShared
 // Results stream in as rowsReady batches. After options.fetchChunk rows the job pauses with the
 // cursor open; fetchMore()/fetchAll() continue. A new statement queued on the same worker closes
 // a paused job (it then finishes with isComplete() == false). Lives on the main thread.
-class QueryJob : public QObject
+class OWL_CORE_EXPORT QueryJob : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged FINAL)

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "owl/core/driver.h"
+#include "owl/core/owlcore_export.h"
 #include "owl/core/queryjob.h"
 
 #include <QDateTime>
@@ -52,7 +53,7 @@ public:
 // One physical connection on its own thread with a FIFO job queue (docs/specs/driver-api.md §6.1,
 // decision 042). Lives on the main thread; the driver's blocking calls run on the worker thread.
 // The IDriver must outlive the worker.
-class ConnectionWorker : public QObject
+class OWL_CORE_EXPORT ConnectionWorker : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged FINAL)
