@@ -130,8 +130,10 @@ CMake takes the first of these that applies:
   feature plugins.
 - **AppImage** (CPack's External generator, `packaging/linux/cpack-appimage.cmake`): the same tree
   as an AppDir's `usr/`, with an `AppRun` script that starts `usr/bin/owlsql`, packed by
-  appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It needs FUSE 2 on the
-  system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
+  appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It also carries
+  Kerberos (`libgssapi_krb5` and its five dependencies, from the build machine, run path `$ORIGIN`
+  set with patchelf): QtNetwork links it, and minimal systems (a clean Ubuntu 24.04 or Debian 12)
+  lack it (decision 273). It needs FUSE 2 on the system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
 - File names: `owlsql_0.9.0+1530_amd64.deb`, `owlsql-0.9.0+1530-1.x86_64.rpm`,
   `OwlSql-0.9.0-1530-x86_64.AppImage`.
 - **Snap** (slice d): strict confinement, with the password-manager-service, network, ssh-keys and
@@ -144,7 +146,7 @@ CMake takes the first of these that applies:
   than 2.35, what must ship there and what mustn't absent), validates the desktop file and the
   AppStream metadata, and keeps the three files as an artifact; then installs and starts each on
   clean systems (`packaging/linux/smoke-test.sh`): the .deb on Ubuntu 22.04 and 24.04 and Debian
-  12, the .rpm on Fedora 41, the AppImage on Ubuntu 22.04 and Fedora 41.
+  12, the .rpm on Fedora 41, the AppImage on Ubuntu 22.04 and 24.04, Debian 12 and Fedora 41.
 
 ## 5. Testing
 

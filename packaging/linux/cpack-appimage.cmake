@@ -41,6 +41,28 @@ file(REMOVE_RECURSE "${appdir}")
 file(MAKE_DIRECTORY "${appdir}")
 file(RENAME "${staged}" "${appdir}/usr")
 
+# System libraries the bundled Qt needs that minimal systems lack (the .deb and .rpm depend on
+# them instead): Kerberos, which QtNetwork links for Negotiate authentication. Taken from the build
+# machine with their own dependencies, each with the run path $ORIGIN so they find each other.
+set(bundled_system_libs
+    libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0 libcom_err.so.2
+    libkeyutils.so.1)
+find_program(patchelf patchelf)
+if(NOT patchelf)
+    message(FATAL_ERROR "The AppImage needs patchelf (apt install patchelf, or pip install patchelf)")
+endif()
+execute_process(COMMAND ldconfig -p OUTPUT_VARIABLE ldconfig COMMAND_ERROR_IS_FATAL ANY)
+foreach(lib IN LISTS bundled_system_libs)
+    string(REPLACE "." "\\." pattern "${lib}")
+    if(NOT ldconfig MATCHES "[\t ]${pattern} \\([^)]*x86-64[^)]*\\) => ([^\n]+)")
+        message(FATAL_ERROR "${lib} isn't on this system (Kerberos: libgssapi-krb5-2 or krb5-libs)")
+    endif()
+    file(REAL_PATH "${CMAKE_MATCH_1}" source)
+    file(COPY_FILE "${source}" "${appdir}/usr/lib/${lib}")
+    execute_process(COMMAND "${patchelf}" --set-rpath "$ORIGIN" "${appdir}/usr/lib/${lib}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+
 # Starts usr/bin/owlsql with its own path as argv[0].
 file(WRITE "${appdir}/AppRun"
      "#!/bin/sh\nhere=$(dirname \"$(readlink -f \"$0\")\")\nexec \"$here/usr/bin/owlsql\" \"$@\"\n")
