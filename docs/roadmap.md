@@ -234,7 +234,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   API number, added to `PLUGIN-INTERFACE`; the app layer stays static.
   - [x] a. OwlCore as a shared library; the drivers, tests and Linux packages use it — #112.
   - [x] b. The plugin interface and loader, commands and settings; a fake plugin in the tests;
-    the sample plugin.
+    the sample plugin — #113.
   - [ ] c. Sessions, running SQL, result tabs (enough for the EXPLAIN visualizer).
   - [ ] d. Workspace tabs, own connections, sidebar entries, bulk catalog read (the dashboard,
     the ERD).
