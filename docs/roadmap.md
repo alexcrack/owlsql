@@ -238,7 +238,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] c. Query tabs: running SQL on a tab's connection, result tabs (enough for the EXPLAIN
     visualizer) — #114.
   - [x] d1. Sessions list, own connections, the catalog with a bulk table read (the dashboard's and
-    the ERD's data).
+    the ERD's data) — #115.
   - [ ] d2. Workspace tabs with saved state, sidebar entries (the dashboard's and the ERD's UI).
   - [ ] e. The first closed plugin, built in the private repository against a release tag.
 - [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
