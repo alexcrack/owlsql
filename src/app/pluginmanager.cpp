@@ -15,6 +15,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QJSEngine>
 #include <QJsonObject>
 #include <QKeySequence>
@@ -35,6 +36,7 @@ Q_STATIC_LOGGING_CATEGORY(lcPlugins, "owlsql.plugins")
 using plugin::ConnectionRequest;
 using plugin::IFeaturePlugin;
 using plugin::IPluginHost;
+using plugin::ObjectAction;
 using plugin::PluginCommand;
 using plugin::PluginSetting;
 using plugin::QueryRequest;
@@ -42,6 +44,8 @@ using plugin::QueryResult;
 using plugin::QueryTabInfo;
 using plugin::ResultTab;
 using plugin::SessionSummary;
+using plugin::TabKind;
+using plugin::WorkspaceTab;
 
 namespace {
 constexpr int NoPreviewLimit = std::numeric_limits<int>::max() / 2;
@@ -53,6 +57,13 @@ DbError hostError(DbError::Category category, const QString &message)
     error.message = message;
     return error;
 }
+
+// A plugin's tab icon if the app bundles it (resources/icons/tabler), else the puzzle piece.
+QString bundledIcon(const QString &name)
+{
+    return QFile::exists(u":/owlsql/icons/tabler/%1.svg"_s.arg(name)) ? name : u"puzzle"_s;
+}
+
 } // namespace
 
 struct PluginManager::Query
@@ -162,6 +173,16 @@ public:
             connection, [path](ICatalog &catalog) { return catalog.children(path); },
             std::move(done));
     }
+    bool addTabKind(const TabKind &kind) override { return m_manager->addTabKind(m_id, kind); }
+    bool openTab(const QString &kind, const QString &state) override
+    {
+        return m_manager->openTab(m_id, kind, state);
+    }
+    bool addObjectAction(const ObjectAction &action) override
+    {
+        return m_manager->addObjectAction(m_id, action);
+    }
+
     void readTables(quint64 connection, const ObjectPath &container,
                     std::function<void(const Result<QList<TableDef>> &)> done) override
     {
@@ -320,6 +341,8 @@ void PluginManager::shutdown()
     for (const quint64 id : m_connections.keys())
         closeConnection(id);
     m_sessionWatchers.clear();
+    for (const WorkspaceEntry &tab : std::exchange(m_workspaceTabs, {}))
+        delete tab.model.data();
     for (const QString &tabId : m_tabs.keys())
         clearResultTabs(tabId);
     for (Loaded &loaded : std::ranges::reverse_view(m_loaded))
@@ -504,6 +527,127 @@ void PluginManager::finishQuery(quint64 id, const std::optional<DbError> &error)
         Qt::QueuedConnection);
 }
 
+bool PluginManager::addTabKind(const QString &pluginId, const TabKind &kind)
+{
+    if (!kind.id.startsWith(pluginId + u'.') || kind.id.size() <= pluginId.size() + 1
+        || m_tabKinds.contains(kind.id) || !kind.create) {
+        qCWarning(lcPlugins) << pluginId << "can't add tab kind" << kind.id
+                             << "(outside its prefix, taken, or without create)";
+        return false;
+    }
+    m_tabKinds.insert(kind.id, {.pluginId = pluginId, .create = kind.create, .save = kind.save});
+    return true;
+}
+
+QString PluginManager::makeWorkspaceTab(const QString &kind, const QString &state)
+{
+    const auto it = m_tabKinds.constFind(kind);
+    if (m_shutDown || it == m_tabKinds.constEnd())
+        return {};
+    const WorkspaceTab tab = it->create(state);
+    if (!tab.qml.isValid()) {
+        delete tab.model;
+        return {};
+    }
+    if (tab.model)
+        tab.model->setParent(this);
+    const QString uid = u"plugin-tab:%1"_s.arg(++m_nextWorkspaceTab);
+    m_workspaceTabs.insert(uid,
+                           {.kind = kind,
+                            .title = tab.title,
+                            .icon = bundledIcon(tab.icon),
+                            .qml = tab.qml,
+                            .model = tab.model});
+    return uid;
+}
+
+QVariantMap PluginManager::workspaceTabMap(const QString &uid, const WorkspaceEntry &entry)
+{
+    return {{u"ok"_s, true},           {u"uid"_s, uid},
+            {u"title"_s, entry.title}, {u"icon"_s, entry.icon},
+            {u"qml"_s, entry.qml},     {u"model"_s, QVariant::fromValue(entry.model.data())}};
+}
+
+bool PluginManager::openTab(const QString &pluginId, const QString &kind, const QString &state)
+{
+    if (m_tabKinds.value(kind).pluginId != pluginId)
+        return false;
+    const QString uid = makeWorkspaceTab(kind, state);
+    if (uid.isEmpty())
+        return false;
+    const WorkspaceEntry &tab = m_workspaceTabs[uid];
+    emit workspaceTabOpened(uid, kind, state, tab.title, tab.icon);
+    return true;
+}
+
+QVariantMap PluginManager::createWorkspaceTab(const QString &kind, const QString &state)
+{
+    const QString uid = makeWorkspaceTab(kind, state);
+    if (uid.isEmpty())
+        return {{u"ok"_s, false}, {u"plugin"_s, kind.section(u'.', 0, 0)}};
+    return workspaceTabMap(uid, m_workspaceTabs[uid]);
+}
+
+QVariantMap PluginManager::workspaceTab(const QString &uid) const
+{
+    const auto it = m_workspaceTabs.constFind(uid);
+    if (it == m_workspaceTabs.constEnd())
+        return {{u"ok"_s, false}};
+    return workspaceTabMap(uid, *it);
+}
+
+QString PluginManager::workspaceTabState(const QString &uid) const
+{
+    const WorkspaceEntry tab = m_workspaceTabs.value(uid);
+    const TabKindEntry kind = m_tabKinds.value(tab.kind);
+    return !m_shutDown && kind.save && tab.model ? kind.save(tab.model) : QString();
+}
+
+void PluginManager::releaseWorkspaceTab(const QString &uid)
+{
+    const WorkspaceEntry tab = m_workspaceTabs.take(uid);
+    if (tab.model)
+        tab.model->deleteLater(); // the tab's view lets go of it first
+}
+
+bool PluginManager::addObjectAction(const QString &pluginId, const ObjectAction &action)
+{
+    const bool taken
+        = std::ranges::any_of(m_actions, [&](const ActionEntry &a) { return a.id == action.id; });
+    if (!action.id.startsWith(pluginId + u'.') || action.id.size() <= pluginId.size() + 1 || taken
+        || !action.run) {
+        qCWarning(lcPlugins) << pluginId << "can't add sidebar entry" << action.id
+                             << "(outside its prefix, taken, or without run)";
+        return false;
+    }
+    m_actions.append({.id = action.id,
+                      .pluginId = pluginId,
+                      .title = action.title,
+                      .kinds = action.kinds,
+                      .run = action.run});
+    emit pluginsChanged();
+    return true;
+}
+
+QVariantList PluginManager::objectActions() const
+{
+    QVariantList out;
+    for (const ActionEntry &a : m_actions)
+        out << QVariantMap{{u"id"_s, a.id}, {u"title"_s, a.title}, {u"kinds"_s, a.kinds}};
+    return out;
+}
+
+void PluginManager::runObjectAction(const QString &id, const QString &sessionId,
+                                    const QVariantList &path)
+{
+    if (m_shutDown)
+        return;
+    for (const ActionEntry &a : std::as_const(m_actions)) {
+        if (a.id == id)
+            a.run(sessionId, ObjectPath::fromVariant(path));
+    }
+}
+
 void PluginManager::later(std::function<void()> call)
 {
     QMetaObject::invokeMethod(
@@ -587,7 +731,10 @@ void PluginManager::updateConnections(const QString &sessionId)
             continue;
         }
         if (state == u"connected"_s && session) {
-            c.worker = session->workerForTab(c.key, c.database);
+            // The database only where there are several (SQLite's "main" isn't a file).
+            const bool multiple
+                = session->driver()->capabilities().has(owl::Capability::MultipleDatabases);
+            c.worker = session->workerForTab(c.key, multiple ? c.database : QString());
             c.open = c.worker != nullptr;
             if (const auto opened = c.opened; opened && c.open)
                 later([id, opened] { opened(id, std::nullopt); });
@@ -650,7 +797,8 @@ bool PluginManager::addResultTab(const QString &tabId, const ResultTab &tab)
     if (tab.model)
         tab.model->setParent(this);
     QList<Tab> &tabs = m_tabs[tabId];
-    tabs.append({.title = tab.title, .icon = tab.icon, .qml = tab.qml, .model = tab.model});
+    tabs.append(
+        {.title = tab.title, .icon = bundledIcon(tab.icon), .qml = tab.qml, .model = tab.model});
     emit resultTabsChanged(tabId, static_cast<int>(tabs.size() - 1));
     return true;
 }

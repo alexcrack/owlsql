@@ -1,9 +1,10 @@
 # Spec: Feature plugins
 
 Status: in progress (§6): slices a (OwlCore as a shared library), b (the interface's first
-version, the loader, the sample plugin), c (query tabs: statements and result tabs) and d1
-(sessions, own connections, the catalog) built. Decisions 267 (license and distribution), 276
-(this spec), 277 (the first interface), 278 (query tabs) and 279 (sessions and connections).
+version, the loader, the sample plugin), c (query tabs: statements and result tabs), d1
+(sessions, own connections, the catalog) and d2 (workspace tabs, sidebar entries) built.
+Decisions 267 (license and distribution), 276 (this spec), 277 (the first interface), 278 (query
+tabs), 279 (sessions and connections) and 280 (workspace tabs, sidebar entries).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -127,10 +128,31 @@ Plugin API 3 adds what the activity dashboard and the ERD read (decision 279):
   indexes, checks and triggers, read together (`ICatalog::tables()`, driver-api.md). Results come
   once, from the event loop.
 
-### 3.4 Next versions
+### 3.4 Version 4: workspace tabs and sidebar entries (built)
 
-- **UI contributions**: workspace tabs with saved state, sidebar menu entries, drag and drop of
-  objects; navigation (open an object's, structure or query tab); theme tokens and icons for C++.
+Plugin API 4 adds the plugin's own place in the window (decision 280):
+
+- **`addTabKind({id, create, save})`**: a kind of workspace tab, next to query and object tabs,
+  its id in the plugin's prefix. **`openTab(kind, state)`** opens one and shows it: `create(state)`
+  gives its title, icon, QML and model (the model is the host's from then on, deleted when the
+  tab closes). The workspace saves each tab's state, from `save(model)`, any text the plugin
+  chooses (JSON, say), and after a restart `create` makes the tab again from it. A restored tab
+  shouldn't connect by itself: it waits until asked (the sample's Read Tables), as the app's own
+  tabs reopen disconnected.
+- **A missing plugin's tab** (uninstalled, failed to load, or built for another API) comes back
+  as a placeholder naming the plugin, which keeps the tab's title and state until the plugin is
+  back; closing it drops them.
+- **`addObjectAction({id, title, kinds, run})`**: an entry in the sidebar's context menu on the
+  rows of the given kinds (`"session"`, or node kinds: `database`, `schema`, `table`, `view`…),
+  after the app's own entries. `run` gets the row's session and catalog path (empty for a
+  session).
+- Tab icons are the Tabler icons the app bundles (`resources/icons/tabler`); another name shows
+  the puzzle piece.
+
+### 3.5 Next versions
+
+- **UI contributions**: drag and drop of objects; navigation (open an object's, structure or
+  query tab); theme tokens and icons for C++.
 - **QML**: an `OwlSql.Plugin` module with the host objects a plugin's QML uses.
 - Later: two sessions at once, staged DDL into the preview and run flow, files, external tools,
   editor integration (`docs/plugin-ideas.md` §4).
@@ -153,7 +175,9 @@ Plugin API 3 adds what the activity dashboard and the ERD read (decision 279):
   settings and messages; then it loads the sample plugin. Without sessions: none listed, no
   connection.
 - **The sample plugin** (`examples/sample-plugin`, open, GPL), built with the tests against
-  `Owl::Plugin` alone, never installed: a setting and a command that shows it, and **Sample:
+  `Owl::Plugin` alone, never installed: a setting and a command that shows it; **Sample: List
+  Tables** in the sidebar's menu on a schema or database, a workspace tab that reads its tables
+  on a connection of its own (`readTables()`) and comes back after a restart; and **Sample:
   Describe Statement**, which runs the statement under the cursor as
   `SELECT * FROM (…) WHERE 1 = 0` and shows the columns it returns in a result tab of its own
   QML module (`OwlSql.Examples.Sample`, importing `OwlSql.Theme` and `OwlSql.Style`). To try it
@@ -162,7 +186,10 @@ Plugin API 3 adds what the activity dashboard and the ERD read (decision 279):
   going away on the next run; row limits and errors; on a production session the refusal and
   the guard dialog, declined and accepted (the fake plugin's `fake.run`). Own connections on a
   SQLite file (`pluginConnection`): the session opened for the plugin, statements, the bulk table
-  read, the window's guard on production, and `closed` when the session disconnects.
+  read, the window's guard on production, and `closed` when the session disconnects. The
+  sidebar's plugin entries per row kind, and List Tables from the menu (`objectTree`); a
+  restored List Tables tab waiting to be asked, a missing plugin's placeholder, and both states
+  saved again (`pluginWorkspaceTabs`).
 - The conformance suite checks `ICatalog::tables()` against `table()` on every server.
 - The packages: `packaging/linux/check-deploy.py` requires `lib/libowlcore.so`; the smoke tests
   load the three drivers through it.
@@ -179,7 +206,6 @@ Plugin API 3 adds what the activity dashboard and the ERD read (decision 279):
 - **d1.** The list of sessions, a plugin's own connections, the catalog with the bulk table read.
   Built.
 - **d2.** Workspace tabs with saved state (a placeholder when the plugin is missing), sidebar
-  entries:
-  enough for the activity dashboard and the ERD.
+  entries: with d1, enough for the activity dashboard and the ERD. Built.
 - **e.** The private repository builds the first closed plugin against a release tag;
   `owlsql-extras` packages later.

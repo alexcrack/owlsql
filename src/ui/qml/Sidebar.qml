@@ -452,6 +452,14 @@ Rectangle {
             return [];
         }
 
+        // The row's kind for feature plugins' entries: "session" or the node's kind.
+        readonly property string pluginKind: onSession ? "session" : onObject ? (row?.kind ?? "") :
+                                                                                ""
+        // Feature plugins' entries offered on this row (specs/plugins.md §3.4).
+        readonly property var pluginActions: pluginKind === "" ? [] : Plugins.objectActions.filter(
+                                                                     a => a.kinds.includes(
+                                                                              pluginKind))
+
         // What Find in Database… / Find in Table… searches from this row, or null.
         readonly property var findTarget: index ? root.findTargetOf(index) : null
 
@@ -704,6 +712,27 @@ Rectangle {
             height: visible ? implicitHeight : 0
             text: qsTr("Copy Message")
             onTriggered: ObjectTree.copyText(contextMenu.row.name)
+        }
+        MenuSeparator {
+            visible: contextMenu.pluginActions.length > 0
+            height: visible ? implicitHeight : 0
+        }
+        Instantiator {
+            model: contextMenu.pluginActions
+
+            delegate: MenuItem {
+                required property var modelData
+
+                objectName: "pluginAction:" + modelData.id
+                text: modelData.title
+                onTriggered: Plugins.runObjectAction(modelData.id, contextMenu.sessionId,
+                                                     contextMenu.onSession ? [] : ObjectTree.pathOf(
+                                                                                 contextMenu.index))
+            }
+            // Before the last separator and Show System Objects.
+            onObjectAdded: (index, object) => contextMenu.insertItem(contextMenu.count - 2,
+                                                                     object as MenuItem)
+            onObjectRemoved: (index, object) => contextMenu.removeItem(object as MenuItem)
         }
         MenuSeparator {}
         MenuItem {

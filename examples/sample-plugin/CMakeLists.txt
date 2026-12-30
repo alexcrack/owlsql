@@ -16,4 +16,4 @@ qt_add_qml_module(owlsql_sample_plugin
     URI OwlSql.Examples.Sample
     VERSION 1.0
     NO_PLUGIN
-    QML_FILES DescribeView.qml)
+    QML_FILES DescribeView.qml TablesView.qml)

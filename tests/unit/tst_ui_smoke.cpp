@@ -554,6 +554,36 @@ private slots:
         QCOMPARE(menuPaths(find(main, u"Triggers"_s)),
                  (QStringList{u"main/triggers"_s, QString()}));
         QCOMPARE(menuPaths(find(main, u"Views"_s)), (QStringList{QString(), QString()}));
+
+        // Feature plugins' entries: the sample's on a database, the fake's on a table and on the
+        // session. Sample: List Tables opens a workspace tab that reads the database's tables.
+        const auto pluginActions = [&](const QModelIndex &index) {
+            menuPaths(index); // points the menu at the row
+            QStringList ids;
+            for (const QVariant &action : treeMenu->property("pluginActions").toList())
+                ids << action.toMap().value(u"id"_s).toString();
+            return ids;
+        };
+        QCOMPARE(pluginActions(main), QStringList{u"sample.listTables"_s});
+        QCOMPARE(pluginActions(find(tablesGroup, u"product"_s)), QStringList{u"fake.where"_s});
+        QCOMPARE(pluginActions(session), QStringList{u"fake.where"_s});
+        pluginActions(main);
+        auto *listTables = treeMenu->findChild<QObject *>(u"pluginAction:sample.listTables"_s);
+        QVERIFY(listTables);
+        const int tabsBeforePlugin = window->property("tabCount").toInt();
+        QVERIFY(QMetaObject::invokeMethod(listTables, "triggered"));
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabsBeforePlugin + 1);
+        QQuickItem *tablesList = nullptr;
+        QTRY_VERIFY((tablesList = findItem(window->contentItem(), u"sampleTablesList"_s)));
+        QTRY_VERIFY2(tablesList->property("count").toInt() == 5, // and the view
+                     qPrintable(findItem(window->contentItem(), u"sampleTablesMessage"_s)
+                                    ->property("text")
+                                    .toString()));
+        QTest::qWait(100);
+        saveShot(window, u"plugin-tables-"_s + theme);
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, tabsBeforePlugin),
+                                          Q_ARG(QVariant, false)));
+        QCOMPARE(window->property("tabCount").toInt(), tabsBeforePlugin);
         treeMenu->setProperty("row", QVariant());
         treeMenu->setProperty("index", QVariant());
 
@@ -1749,6 +1779,73 @@ private slots:
         QTRY_COMPARE(outcome(), u"closed"_s);
         sessions->close(devId);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
+    // A feature plugin's workspace tabs come back after a restart (specs/plugins.md §3.4): the
+    // sample's List Tables tab from its state, waiting to be asked; one whose plugin is missing
+    // as a placeholder that keeps its state.
+    void pluginWorkspaceTabs()
+    {
+        owl::app::UiState *ui = m_context->uiState();
+        const QVariant tabsBefore = ui->value(u"workspace.tabs"_s);
+        const QVariant currentBefore = ui->value(u"workspace.currentTab"_s);
+        const QString tablesState
+            = uR"({"path":[{"kind":"database","name":"main"}],"sessionId":"nowhere"})"_s;
+        ui->setValue(
+            u"workspace.tabs"_s,
+            QVariantList{QVariantMap{{u"kind"_s, u"plugin"_s},
+                                     {u"title"_s, u"Activity"_s},
+                                     {u"icon"_s, u"puzzle"_s},
+                                     {u"path"_s, u"gone.activity"_s},
+                                     {u"viewState"_s, QVariantMap{{u"state"_s, u"keep"_s}}}},
+                         QVariantMap{{u"kind"_s, u"plugin"_s},
+                                     {u"title"_s, u"Tables: main"_s},
+                                     {u"icon"_s, u"table"_s},
+                                     {u"path"_s, u"sample.tables"_s},
+                                     {u"viewState"_s, QVariantMap{{u"state"_s, tablesState}}}}});
+        ui->setValue(u"workspace.currentTab"_s, 0);
+        {
+            QQmlApplicationEngine engine;
+            owl::theme::IconProvider::install(engine);
+            QStringList warnings;
+            connect(&engine, &QQmlEngine::warnings, this,
+                    [&warnings](const QList<QQmlError> &errors) {
+                        for (const QQmlError &e : errors)
+                            warnings << e.toString();
+                    });
+            engine.loadFromModule("OwlSql.Ui", "Main");
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+            QCOMPARE(window->property("tabCount").toInt(), 2);
+            QQuickItem *missing = nullptr;
+            QTRY_VERIFY((missing = findItem(window->contentItem(), u"pluginTabMissing"_s)));
+            QVERIFY(missing->isVisible());
+            QTest::qWait(100);
+            saveShot(window, u"plugin-missing"_s);
+
+            window->setProperty("currentTab", 1);
+            QQuickItem *load = nullptr;
+            QTRY_VERIFY((load = findItem(window->contentItem(), u"sampleTablesLoad"_s)));
+            QTRY_VERIFY(load->isVisible());
+            QCOMPARE(load->property("text").toString(), u"Read Tables"_s);
+            QVERIFY(
+                findItem(window->contentItem(), u"sampleTablesList"_s)->property("count").toInt()
+                == 0); // a restored tab doesn't connect by itself
+
+            QVERIFY(QMetaObject::invokeMethod(window, "saveWorkspace"));
+            const QVariantList saved = ui->value(u"workspace.tabs"_s).toList();
+            QCOMPARE(saved.size(), 2);
+            QCOMPARE(saved.at(0).toMap().value(u"path"_s), u"gone.activity"_s);
+            QCOMPARE(saved.at(0).toMap().value(u"viewState"_s).toMap().value(u"state"_s),
+                     u"keep"_s);
+            QCOMPARE(saved.at(1).toMap().value(u"viewState"_s).toMap().value(u"state"_s),
+                     tablesState);
+            QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+        }
+        ui->setValue(u"workspace.tabs"_s,
+                     tabsBefore.isValid() ? tabsBefore : QVariant(QVariantList{u"welcome"_s}));
+        ui->setValue(u"workspace.currentTab"_s, currentBefore);
     }
 
     void settingsDialog_data()
