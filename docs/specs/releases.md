@@ -140,7 +140,8 @@ CMake takes the first of these that applies:
   personal-files (`~/.ssh`) plugs; SQLite files opened through the desktop portal.
 - Published as files of the GitHub release (slice c); OwlSql's own apt / dnf repositories, and
   signing, come later.
-- **CI** (`.github/workflows/packages.yml`, on every push and pull request, and called by the
+- **CI** (`.github/workflows/packages.yml`, on pull requests that change packaging or the build,
+  by hand on any branch, and called by the
   release workflow with the tag's version): builds them on `ubuntu-22.04`, checks the install
   tree (`packaging/linux/check-deploy.py`: every library found, nothing needing a glibc newer
   than 2.35, what must ship there and what mustn't absent), validates the desktop file and the
@@ -167,7 +168,8 @@ CMake takes the first of these that applies:
 ## 6. Slices
 
 - **a.** Versioning: `cmake/OwlVersion.cmake`, `VERSION`, the build in About; `develop` as the
-  default branch, CI on `develop`, `master` and `release/**` with the full history. Built.
+  default branch, CI with the full history. Built. Workflows run on pull requests, by hand and
+  weekly on `develop`, not on pushes (decision 275).
 - **b.** The install tree with Qt and the driver plugins deployed; AppImage, .deb and .rpm from an
   Ubuntu 22.04 CI job, each smoke-tested on clean systems (decision 271). Built.
 - **c.** The release workflows: Prepare release, Release, Release published,

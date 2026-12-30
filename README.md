@@ -8,7 +8,7 @@
 
 HeidiSQL's speed and directness with pgAdmin's depth, built natively with Qt 6 and QML.
 
-[![CI](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alexcrack/owlsql/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/alexcrack/owlsql?include_prereleases&sort=semver)](https://github.com/alexcrack/owlsql/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Qt 6.12](https://img.shields.io/badge/Qt-6.12-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)

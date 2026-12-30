@@ -4,12 +4,21 @@ run-name: Linux packages ${{ inputs.version || github.ref_name }}
 
 # The AppImage, .deb and .rpm (specs/releases.md §4, decision 271), x86_64, built on Ubuntu 22.04
 # with GCC 12 so they run on glibc 2.35 and newer. Each is installed and started on clean systems
-# before it's kept as an artifact. Release (release.yml) calls it with the tag's version.
+# before it's kept as an artifact. Runs on pull requests that change packaging or the build, by
+# hand on any branch (Actions → Linux packages → Run workflow), and from Release (release.yml)
+# with the tag's version (decision 275).
 
 on:
-  push:
-    branches: [develop, master, 'release/**']
   pull_request:
+    paths:
+      - 'packaging/**'
+      - 'cmake/**'
+      - '**/CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'vcpkg.json'
+      - 'resources/appicon/**'
+      - '.github/workflows/packages.yml'
+      - '.github/actions/**'
   workflow_dispatch:
   workflow_call:
     inputs:
