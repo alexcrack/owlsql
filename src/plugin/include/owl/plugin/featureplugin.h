@@ -39,7 +39,8 @@ namespace owl::plugin {
 // 2: query tabs: currentQueryTab(), runQuery(), cancelQuery(), addResultTab()
 // 3: sessions(), onSessionsChanged(), own connections (openConnection(), closeConnection(),
 //    QueryRequest::connection), readChildren(), readTables()
-inline constexpr int pluginApiVersion = 3;
+// 4: workspace tabs (addTabKind(), openTab()), sidebar entries (addObjectAction())
+inline constexpr int pluginApiVersion = 4;
 
 // A command: in the command palette, with a default shortcut that keybindings.json can change
 // (docs/specs/plugins.md §3.2). The id starts with the plugin's id and a dot ("hello.greet").
@@ -137,6 +138,42 @@ struct ResultTab
     QObject *model = nullptr;
 };
 
+// A workspace tab's content, as TabKind::create makes it: the plugin's QML ("qrc:/qt/qml/..."),
+// given `model` in a property of that name. The host owns `model` and deletes it when the tab
+// closes or the app quits.
+struct WorkspaceTab
+{
+    QString title;
+    QString icon; // a Tabler icon name; may be empty
+    QUrl qml;
+    QObject *model = nullptr;
+};
+
+// A kind of workspace tab (docs/specs/plugins.md §3.4), next to query and object tabs. Its tabs
+// are saved with the workspace and come back after a restart: `save` gives a tab's state, any
+// text (JSON, say), and `create` makes the tab again from it. A tab whose plugin isn't loaded
+// comes back as a placeholder that keeps its state.
+struct TabKind
+{
+    QString id; // starts with the plugin's id and a dot: "dashboard.activity"
+    // A tab from its state: "" for a new one (openTab() passes what it's given).
+    std::function<WorkspaceTab(const QString &state)> create;
+    // The tab's state, from its model, when the workspace is saved. May be empty: no state.
+    std::function<QString(QObject *model)> save;
+};
+
+// An entry in the sidebar's context menu (docs/specs/plugins.md §3.4).
+struct ObjectAction
+{
+    QString id; // starts with the plugin's id and a dot: "erd.show"
+    QString title; // "Show Diagram"
+    // The rows it's offered on: "session", or node kinds (owl::kind: "database", "schema",
+    // "table", "view"…).
+    QStringList kinds;
+    // Called on the GUI thread with the row's session and catalog path (empty for "session").
+    std::function<void(const QString &sessionId, const owl::ObjectPath &path)> run;
+};
+
 // What OwlSql offers a plugin; one per plugin, valid from initialize() until shutdown().
 class IPluginHost
 {
@@ -192,6 +229,13 @@ public:
     virtual void readTables(quint64 connection, const owl::ObjectPath &container,
                             std::function<void(const owl::Result<QList<owl::TableDef>> &)> done)
         = 0;
+
+    // False for an id outside the plugin's prefix, one that exists, or a kind without `create`.
+    virtual bool addTabKind(const TabKind &kind) = 0;
+    // Opens a tab of one of the plugin's kinds and shows it; false for an unknown kind.
+    virtual bool openTab(const QString &kind, const QString &state) = 0;
+    // False for an id outside the plugin's prefix, one that exists, or one without `run`.
+    virtual bool addObjectAction(const ObjectAction &action) = 0;
 };
 
 class IFeaturePlugin

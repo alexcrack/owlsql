@@ -673,7 +673,8 @@ ApplicationWindow {
     }
 
     // Tabs are remembered (decision 179): the Welcome tab by kind, object tabs with their
-    // session and path, Find tabs with their database and form. They reopen disconnected.
+    // session and path, Find tabs with their database and form, feature plugins' tabs with their
+    // kind and state (decision 280). They reopen disconnected.
     function saveTabs() {
         const tabs = [];
         let current = currentTab;
@@ -746,6 +747,8 @@ ApplicationWindow {
             Buffers.remove(tab.bufferId);
         } else if (tab.kind === "find") {
             ((tabRepeater.itemAt(index) as Loader)?.item ?? null)?.release(); // its connection
+        } else if (tab.kind === "plugin") {
+            ((tabRepeater.itemAt(index) as Loader)?.item ?? null)?.release(); // its model
         } else if (["object", "structure", "object-editor"].includes(tab.kind) && !confirmed) {
             const loader = tabRepeater.itemAt(index) as Loader;
             const changes = loader?.item?.changeCount ?? 0;
@@ -785,6 +788,19 @@ ApplicationWindow {
         if (!tabs.includes("welcome"))
             tabsModel.clear();
         for (const tab of tabs) {
+            // A plugin's tab comes back even without its plugin (a placeholder keeps its state).
+            if (typeof tab === "object" && tab.kind === "plugin" && tab.path) {
+                tabsModel.append({
+                                     kind: "plugin",
+                                     title: tab.title ?? "",
+                                     icon: tab.icon || "puzzle",
+                                     sessionId: "",
+                                     path: tab.path,
+                                     bufferId: "",
+                                     viewState: JSON.stringify(tab.viewState ?? {})
+                                 });
+                continue;
+            }
             if (typeof tab !== "object" || !tab.sessionId || Sessions.info(tab.sessionId).id
                     === undefined)
                 continue;
@@ -870,6 +886,24 @@ ApplicationWindow {
             pluginMessage.title = title;
             pluginMessage.text = text;
             pluginMessage.open();
+        }
+
+        // A plugin opened one of its workspace tabs.
+        function onWorkspaceTabOpened(uid: string, kind: string, state: string, title: string, icon:
+                                      string) {
+            tabsModel.append({
+                                 kind: "plugin",
+                                 title: title,
+                                 icon: icon || "puzzle",
+                                 sessionId: "",
+                                 path: kind,
+                                 bufferId: uid,
+                                 viewState: JSON.stringify({
+                                                               state: state
+                                                           })
+                             });
+            window.currentTab = tabsModel.count - 1;
+            window.saveTabs();
         }
 
         // A statement on a plugin's own connection that the guard asks about (a query tab's own
@@ -1434,15 +1468,27 @@ ApplicationWindow {
                             anchors.fill: parent
                             required property string viewState
 
-                            active: ["object", "query", "structure", "find",
-                                "object-editor"].includes(kind)
+                            active: ["object", "query", "structure", "find", "object-editor",
+                                "plugin"].includes(kind)
 
                             visible: index === window.currentTab
-                            sourceComponent: kind === "query" ? queryTab : kind === "structure"
-                                                                ? structureTab : kind === "find"
-                                                                  ? findTab : kind
-                                                                    === "object-editor"
-                                                                    ? objectEditorTab : objectTab
+                            sourceComponent: kind === "plugin" ? pluginTab : kind === "query"
+                                                                 ? queryTab : kind === "structure"
+                                                                   ? structureTab : kind === "find"
+                                                                     ? findTab : kind
+                                                                       === "object-editor"
+                                                                       ? objectEditorTab : objectTab
+
+                            Component {
+                                id: pluginTab
+
+                                PluginTab {
+                                    objectName: "pluginTab"
+                                    kind: tabLoader.path
+                                    uid: tabLoader.bufferId
+                                    savedState: JSON.parse(tabLoader.viewState || "{}").state ?? ""
+                                }
+                            }
 
                             Component {
                                 id: objectEditorTab

@@ -96,6 +96,58 @@ public:
                            m_connection = 0;
                        })
             && command(QStringLiteral("fake.sessions"), [this] { listSessions(); })
+            // A tab kind whose model's objectName is its state; "fake.openTab" opens one with the
+            // "sql" setting as its state.
+            && host->addTabKind({.id = QStringLiteral("fake.tab"),
+                                 .create =
+                                     [](const QString &state) {
+                                         auto *model = new QObject;
+                                         model->setObjectName(state);
+                                         return owl::plugin::WorkspaceTab{
+                                             .title = QStringLiteral("Fake tab"),
+                                             .icon = {},
+                                             .qml = QUrl(QStringLiteral("qrc:/fake/Tab.qml")),
+                                             .model = model};
+                                     },
+                                 .save = [](QObject *model) { return model->objectName(); }})
+            && command(QStringLiteral("fake.openTab"),
+                       [this] {
+                           setOutcome(
+                               m_host->openTab(QStringLiteral("fake.tab"),
+                                               m_host->setting(QStringLiteral("sql")).toString())
+                                   ? QStringLiteral("tab")
+                                   : QStringLiteral("no tab"));
+                       })
+            && host->addObjectAction(
+                {.id = QStringLiteral("fake.where"),
+                 .title = QStringLiteral("Fake: Where"),
+                 .kinds = {QStringLiteral("session"), QStringLiteral("table")},
+                 .run =
+                     [this](const QString &sessionId, const owl::ObjectPath &path) {
+                         setOutcome(QStringLiteral("where:%1:%2").arg(sessionId, path.toString()));
+                     }})
+            // Refused: outside the prefix, a duplicate, without create / run; another plugin's
+            // kind.
+            && !host->addTabKind(
+                {.id = QStringLiteral("other.tab"),
+                 .create = [](const QString &) { return owl::plugin::WorkspaceTab{}; },
+                 .save = {}})
+            && !host->addTabKind(
+                {.id = QStringLiteral("fake.tab"),
+                 .create = [](const QString &) { return owl::plugin::WorkspaceTab{}; },
+                 .save = {}})
+            && !host->addTabKind({.id = QStringLiteral("fake.nothing"), .create = {}, .save = {}})
+            && !host->addObjectAction({.id = QStringLiteral("other.where"),
+                                       .title = {},
+                                       .kinds = {},
+                                       .run = [](const QString &, const owl::ObjectPath &) {}})
+            && !host->addObjectAction({.id = QStringLiteral("fake.where"),
+                                       .title = {},
+                                       .kinds = {},
+                                       .run = [](const QString &, const owl::ObjectPath &) {}})
+            && !host->addObjectAction(
+                {.id = QStringLiteral("fake.norun"), .title = {}, .kinds = {}, .run = {}})
+            && !host->openTab(QStringLiteral("sample.tables"), {})
             // Refused: outside the prefix, a built-in id, a duplicate.
             && !host->addCommand({.id = QStringLiteral("other.cmd"),
                                   .title = {},

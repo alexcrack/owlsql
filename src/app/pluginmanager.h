@@ -50,6 +50,8 @@ class PluginManager : public QObject
     // The window's current tab item; a QueryTab answers pluginContext().
     Q_PROPERTY(
         QObject *currentTab READ currentTab WRITE setCurrentTab NOTIFY currentTabChanged FINAL)
+    // The sidebar's plugin entries: [{id, title, kinds}].
+    Q_PROPERTY(QVariantList objectActions READ objectActions NOTIFY pluginsChanged FINAL)
 
 public:
     // `store` and `sessions` may be null (no sessions for plugins: tests).
@@ -78,6 +80,21 @@ public:
     // The user's answer to guardRequested.
     Q_INVOKABLE void answerGuard(int requestId, bool run);
 
+    // Workspace tabs (specs/plugins.md §3.4). A tab of `kind` made from `state`: {ok, uid, title,
+    // icon, qml, model}, or {ok: false, plugin} (the plugin the kind needs isn't loaded).
+    Q_INVOKABLE QVariantMap createWorkspaceTab(const QString &kind, const QString &state);
+    // The same for a tab a plugin opened (workspaceTabOpened); {ok: false} once released.
+    Q_INVOKABLE QVariantMap workspaceTab(const QString &uid) const;
+    // The tab's state to save.
+    Q_INVOKABLE QString workspaceTabState(const QString &uid) const;
+    // The tab closed: its model goes.
+    Q_INVOKABLE void releaseWorkspaceTab(const QString &uid);
+
+    QVariantList objectActions() const;
+    // A sidebar entry chosen on the row at `path` of `sessionId`.
+    Q_INVOKABLE void runObjectAction(const QString &id, const QString &sessionId,
+                                     const QVariantList &path);
+
 signals:
     void pluginsChanged();
     void messageRequested(const QString &title, const QString &text);
@@ -88,6 +105,9 @@ signals:
     // (tabId "") the window, for a plugin's own connection on `sessionId`.
     void guardRequested(int requestId, const QString &tabId, const QString &sessionId,
                         const QVariantMap &review);
+    // A plugin opened a workspace tab: Main.qml adds it (its content: workspaceTab(uid)).
+    void workspaceTabOpened(const QString &uid, const QString &kind, const QString &state,
+                            const QString &title, const QString &icon);
 
 private:
     friend class PluginHost;
@@ -114,6 +134,28 @@ private:
         std::function<void()> closed;
         QPointer<ConnectionWorker> worker; // set once open; gone with the session
         bool open = false;
+    };
+    struct TabKindEntry
+    {
+        QString pluginId;
+        std::function<plugin::WorkspaceTab(const QString &)> create;
+        std::function<QString(QObject *)> save;
+    };
+    struct WorkspaceEntry
+    {
+        QString kind;
+        QString title;
+        QString icon;
+        QUrl qml;
+        QPointer<QObject> model;
+    };
+    struct ActionEntry
+    {
+        QString id;
+        QString pluginId;
+        QString title;
+        QStringList kinds;
+        std::function<void(const QString &, const ObjectPath &)> run;
     };
     struct Tab
     {
@@ -145,6 +187,12 @@ private:
     template<typename T>
     void readCatalog(quint64 connection, std::function<Result<T>(ICatalog &)> task,
                      std::function<void(const Result<T> &)> done);
+    bool addTabKind(const QString &pluginId, const plugin::TabKind &kind);
+    bool openTab(const QString &pluginId, const QString &kind, const QString &state);
+    bool addObjectAction(const QString &pluginId, const plugin::ObjectAction &action);
+    // Makes a tab of `kind`: its uid, or "" when the kind is unknown or makes no tab.
+    QString makeWorkspaceTab(const QString &kind, const QString &state);
+    static QVariantMap workspaceTabMap(const QString &uid, const WorkspaceEntry &entry);
     // Calls `call` from the event loop, unless the plugins have been shut down by then.
     void later(std::function<void()> call);
 
@@ -163,6 +211,10 @@ private:
     QHash<quint64, std::shared_ptr<Query>> m_queries;
     quint64 m_nextQuery = 0;
     QHash<QString, QList<Tab>> m_tabs;
+    QHash<QString, TabKindEntry> m_tabKinds;
+    QHash<QString, WorkspaceEntry> m_workspaceTabs;
+    quint64 m_nextWorkspaceTab = 0;
+    QList<ActionEntry> m_actions;
     bool m_shutDown = false;
 };
 

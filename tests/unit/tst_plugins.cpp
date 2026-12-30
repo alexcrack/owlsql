@@ -5,11 +5,13 @@
 #include "pluginmanager.h"
 #include "settings.h"
 
+#include <QPointer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
+using owl::ObjectPath;
 using owl::app::CommandRegistry;
 using owl::app::PluginManager;
 using owl::app::Settings;
@@ -82,9 +84,49 @@ private slots:
         QTRY_COMPARE(settings.value(u"fake.outcome"_s).toString(),
                      u"error:Connection:No such connection"_s);
 
+        // Workspace tabs: one the plugin opens, one made again from its saved state, one of a
+        // kind no plugin has (a placeholder).
+        QSignalSpy opened(&plugins, &PluginManager::workspaceTabOpened);
+        QVERIFY(settings.setValue(u"fake.sql"_s, u"state-1"_s));
+        registry.trigger(u"fake.openTab"_s);
+        QCOMPARE(settings.value(u"fake.outcome"_s), QVariant(u"tab"_s));
+        QCOMPARE(opened.size(), 1);
+        const QString uid = opened.first().at(0).toString();
+        QCOMPARE(opened.first().at(1), u"fake.tab"_s);
+        QCOMPARE(opened.first().at(3), u"Fake tab"_s);
+        const QVariantMap tab = plugins.workspaceTab(uid);
+        QVERIFY(tab.value(u"ok"_s).toBool());
+        QCOMPARE(tab.value(u"qml"_s).toUrl(), QUrl(u"qrc:/fake/Tab.qml"_s));
+        QPointer<QObject> model = tab.value(u"model"_s).value<QObject *>();
+        QVERIFY(model);
+        QCOMPARE(plugins.workspaceTabState(uid), u"state-1"_s);
+        model->setObjectName(u"state-2"_s);
+        QCOMPARE(plugins.workspaceTabState(uid), u"state-2"_s);
+        plugins.releaseWorkspaceTab(uid);
+        QTRY_VERIFY(!model);
+        QVERIFY(!plugins.workspaceTab(uid).value(u"ok"_s).toBool());
+        const QVariantMap restored = plugins.createWorkspaceTab(u"fake.tab"_s, u"state-2"_s);
+        QVERIFY(restored.value(u"ok"_s).toBool());
+        QCOMPARE(plugins.workspaceTabState(restored.value(u"uid"_s).toString()), u"state-2"_s);
+        const QVariantMap missing = plugins.createWorkspaceTab(u"gone.tab"_s, u"x"_s);
+        QVERIFY(!missing.value(u"ok"_s).toBool());
+        QCOMPARE(missing.value(u"plugin"_s), u"gone"_s);
+
+        // Sidebar entries.
+        const QVariantList actions = plugins.objectActions();
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.first().toMap().value(u"id"_s), u"fake.where"_s);
+        QCOMPARE(actions.first().toMap().value(u"kinds"_s).toStringList(),
+                 QStringList({u"session"_s, u"table"_s}));
+        plugins.runObjectAction(
+            u"fake.where"_s, u"s1"_s,
+            ObjectPath{{{.kind = u"table"_s, .name = u"t"_s, .oid = {}}}}.toVariant());
+        QCOMPARE(settings.value(u"fake.outcome"_s).toString(), u"where:s1:table:t"_s);
+
         qunsetenv("OWL_FAKE_FEATURE_SHUTDOWN");
         plugins.shutdown();
         QCOMPARE(qgetenv("OWL_FAKE_FEATURE_SHUTDOWN"), "1");
+        QVERIFY(!plugins.createWorkspaceTab(u"fake.tab"_s, {}).value(u"ok"_s).toBool());
         registry.trigger(u"fake.bump"_s); // after shutdown: nothing runs
         QCOMPARE(settings.value(u"fake.count"_s), QVariant(2));
     }
@@ -121,6 +163,12 @@ private slots:
         registry.trigger(u"sample.greet"_s);
         QCOMPARE(messages.size(), 1);
         QVERIFY(messages.first().at(1).toString().startsWith(u"Hi (OwlSql "_s));
+        // A saved List Tables tab comes back, and saves the same state.
+        const QString state = uR"({"path":[{"kind":"database","name":"main"}],"sessionId":"s1"})"_s;
+        const QVariantMap tab = plugins.createWorkspaceTab(u"sample.tables"_s, state);
+        QVERIFY(tab.value(u"ok"_s).toBool());
+        QCOMPARE(tab.value(u"title"_s), u"Tables: main"_s);
+        QCOMPARE(plugins.workspaceTabState(tab.value(u"uid"_s).toString()), state);
     }
 };
 
