@@ -23,6 +23,7 @@ class SecretStore;
 class SessionManager;
 class SessionStore;
 class Keybindings;
+class PluginManager;
 class ObjectTree;
 class Settings;
 class UiState;
@@ -65,10 +66,12 @@ public:
     // Query history (history.db); the store is closed when the file could not be opened.
     HistoryStore *historyStore() const { return m_historyStore; }
     HistoryModel *history() const { return m_history; }
+    PluginManager *plugins() const { return m_plugins; }
 
 private:
     void applyThemeSettings();
     void loadDrivers();
+    void loadPlugins();
 
     AppPaths m_paths;
     std::unique_ptr<AppDatabase> m_database;
@@ -85,6 +88,7 @@ private:
     LogModel *m_log = nullptr;
     HistoryStore *m_historyStore = nullptr;
     HistoryModel *m_history = nullptr;
+    PluginManager *m_plugins = nullptr;
 };
 
 } // namespace owl::app

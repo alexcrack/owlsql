@@ -90,6 +90,7 @@ owlsql/
 ├── src/
 │   ├── main.cpp         # executable: CLI options, single instance, AppContext, QML engine
 │   ├── core/            # OwlCore (QtCore only) — version now; Driver API in M1
+│   ├── plugin/          # Owl::Plugin: the feature plugin interface (headers only)
 │   ├── theme/           # QML module OwlSql.Theme (Theme singleton, icon provider, OwlIcon)
 │   ├── style/           # QML module OwlSql.Style (controls on QtQuick.Templates)
 │   ├── app/             # QML module OwlSql.App (+ migrations/owlsql/*.sql)
@@ -97,6 +98,7 @@ owlsql/
 │   └── drivers/         # driver plugins: postgres/, mysql/, sqlite/ (+ common/ text helpers)
 ├── resources/           # themes/*.json, fonts (Inter, JetBrains Mono), icons (Tabler), logo
 ├── i18n/                # owlsql_<lang>.ts (lupdate)
+├── examples/            # sample-plugin/ (built with the tests, not installed)
 ├── tests/               # unit/, integration/ (real servers), conformance/ (per driver), support/
 ├── tools/               # format.sh, check-format.sh, setup-dev.sh, git-hooks/
 ├── packaging/           # (planned, M4) deb, rpm, snap, windows, macos
@@ -104,5 +106,6 @@ owlsql/
 ```
 
 Module dependencies: `Ui → Style → Theme`, `Ui → App → Theme`, `App → Core` (planned); drivers
-depend only on Core. OwlCore is a shared library, used by the app, the drivers and feature plugins
-(specs/plugins.md); QML modules are static libraries with static plugins imported in `main.cpp`.
+depend only on Core; feature plugins only on Plugin (and through it Core). OwlCore is a shared
+library, used by the app, the drivers and feature plugins (specs/plugins.md); QML modules are
+static libraries with static plugins imported in `main.cpp`.

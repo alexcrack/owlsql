@@ -277,6 +277,16 @@ void Settings::reload()
     }
 }
 
+bool Settings::addKey(const Key &key)
+{
+    if (key.name.isEmpty() || findKey(key.name)
+        || key.defaultValue.metaType().id() != static_cast<int>(key.type))
+        return false;
+    m_schema.append(key);
+    reload();
+    return true;
+}
+
 QVariant Settings::value(const QString &key) const
 {
     if (!findKey(key))

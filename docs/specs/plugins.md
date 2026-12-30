@@ -1,7 +1,8 @@
 # Spec: Feature plugins
 
-Status: in progress (§6): slice a (OwlCore as a shared library) built. Decisions 267 (license and
-distribution) and 276 (this spec).
+Status: in progress (§6): slices a (OwlCore as a shared library) and b (the interface's first
+version, the loader, the sample plugin) built. Decisions 267 (license and distribution), 276 (this
+spec) and 277 (the first interface).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -43,23 +44,47 @@ use.
 
 ## 3. The interface
 
-New headers in `src/plugin/include/owl/plugin/`: abstract classes (pure virtual) and plain
-structs, implemented by the app. First version:
+Headers in `src/plugin/include/owl/plugin/` (CMake target `Owl::Plugin`, headers only; it brings
+the shared OwlCore): abstract classes (pure virtual) and plain structs, implemented by the app.
 
-- **`IFeaturePlugin`**: id, name, version; `initialize(IPluginHost *)`, `shutdown()`. Loaded with
-  QPluginLoader from `lib/owlsql/plugins/` (the app's `plugins/` directory on Windows and macOS),
-  with its own IID and the plugin API number in its metadata, checked before it's loaded, as the
-  drivers are (`coreApiVersion`).
-- **`IPluginHost`**: commands (id, title, category, default shortcut; a handler), settings under
-  the plugin's own prefix, logging, navigation (open an object's, structure or query tab), theme
-  tokens and icons.
+### 3.1 Version 1 (built)
+
+`featureplugin.h`, plugin API 1:
+
+- **`IFeaturePlugin`**: `initialize(IPluginHost *, QString *error)` (false unloads the plugin;
+  the error goes to the log) and `shutdown()`, called once before the app quits.
+- **Metadata** (`Q_PLUGIN_METADATA(IID OWL_FEATURE_PLUGIN_IID FILE "x.json")`): `id` (lowercase
+  letters, digits and dashes), `name`, `version`, `pluginApi`. The loader reads it before loading
+  the library: another IID isn't a feature plugin and is skipped quietly; another `pluginApi`, a
+  bad id or an id that's already loaded is refused, with the reason in the log.
+- **`IPluginHost`**, one per plugin, valid from `initialize()` to `shutdown()`:
+  - `pluginId()`, `appVersion()`;
+  - `addCommand({id, title, category, defaultShortcut, run})`: ids start with the plugin's id and
+    a dot; the command joins the command palette, keybindings.json can change its shortcut, and
+    `run` is called on the GUI thread. Commands added during a failed `initialize()` are dropped;
+  - `addSetting({key, defaultValue, label, description})`: `<id>.<key>` in settings.json, a bool,
+    int or string; the Settings dialog shows it on a **Plugins** page, which appears when a
+    plugin has settings. `setting(key)`, `setSetting(key, value)`;
+  - `showMessage(title, text)`: a dialog over the window.
+- Plugins log with their own `QLoggingCategory` (`owlsql.plugin.<id>`).
+
+In the app, `PluginManager` (the `Plugins` QML singleton, owned by `AppContext`) loads the plugins
+after the drivers, then keybindings.json is read again for their commands. Main.qml makes a
+window action for each plugin command (its shortcut) and shows the messages. The plugins
+directory: `OWL_PLUGIN_DIR` (a list, separated like PATH) if set; otherwise `plugins/` next to the
+binary (Windows, macOS), `<build>/plugins` in the build tree, and `<prefix>/lib/owlsql/plugins`
+on Linux. A setting of a plugin that isn't loaded stays in settings.json, reported as unknown.
+
+### 3.2 Next versions
+
 - **Sessions**: the open sessions; running SQL on a tab's connection through the safety guard;
   a plugin-owned connection on a session; the catalog, with a bulk read.
 - **UI contributions**: result tabs in the query tab (a QML component and its data), workspace
-  tabs with saved state, sidebar menu entries, drag and drop of objects.
+  tabs with saved state, sidebar menu entries, drag and drop of objects; navigation (open an
+  object's, structure or query tab); theme tokens and icons for C++.
 - **QML**: an `OwlSql.Plugin` module with the host objects a plugin's QML uses.
-- Later versions: two sessions at once, staged DDL into the preview and run flow, files, external
-  tools, editor integration (`docs/plugin-ideas.md` §4).
+- Later: two sessions at once, staged DDL into the preview and run flow, files, external tools,
+  editor integration (`docs/plugin-ideas.md` §4).
 
 ## 4. Versioning
 
@@ -74,8 +99,12 @@ structs, implemented by the app. First version:
 
 - The tests and the app link the shared OwlCore; the conformance tests load the driver plugins
   from the build tree, as before.
-- Slice b adds a fake plugin in `tests/support` (loading, API number, refusals) and the sample
-  plugin, built and loaded in CI.
+- `tst_plugins` loads three fake plugins from `tests/support/fakefeature.cpp` (one good, one
+  built for another API, one whose `initialize()` fails) and checks the refusals, commands,
+  settings and messages; then it loads the sample plugin.
+- **The sample plugin** (`examples/sample-plugin`, open, GPL): a setting and a command that shows
+  it, built with the tests against `Owl::Plugin` alone, never installed. To try it in the app:
+  `OWL_PLUGIN_DIR=build/debug/examples/plugins ./build/debug/src/owlsql`.
 - The packages: `packaging/linux/check-deploy.py` requires `lib/libowlcore.so`; the smoke tests
   load the three drivers through it.
 
@@ -83,9 +112,9 @@ structs, implemented by the app. First version:
 
 - **a.** OwlCore as a shared library; the drivers and tests link it; the Linux packages and the
   AppImage carry it. Built.
-- **b.** The plugin interface's first headers and the loader; commands and settings; a fake
-  plugin in the tests; the sample plugin (`examples/sample-plugin`: a command and a small result
-  tab, built and loaded in CI, not shipped in the packages).
+- **b.** The plugin interface's first version and the loader; commands, settings, messages; fake
+  plugins in the tests; the sample plugin (`examples/sample-plugin`, built and loaded in CI, not
+  shipped in the packages). Built. The sample gets a result tab with slice c.
 - **c.** Sessions, running SQL, result tabs: enough for the EXPLAIN visualizer, the first real
   plugin.
 - **d.** Workspace tabs, a plugin's own connections, sidebar entries, the bulk catalog read:

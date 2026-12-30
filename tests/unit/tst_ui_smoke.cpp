@@ -20,6 +20,7 @@
 #include "owl/core/driver.h"
 #include "owl/core/driverregistry.h"
 #include "owl/core/version.h"
+#include "pluginmanager.h"
 #include "resultmodel.h"
 #include "session.h"
 #include "sessionlistmodel.h"
@@ -147,6 +148,7 @@ private slots:
     void initTestCase()
     {
         qputenv("OWL_DRIVER_DIR", OWL_DRIVER_DIR); // the real driver plugins
+        qputenv("OWL_PLUGIN_DIR", OWL_SAMPLE_PLUGIN_DIR); // the sample feature plugin
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
         QQuickStyle::setStyle(QStringLiteral("OwlSql.Style"));
         // Isolated settings and owlsql.db for this test run.
@@ -1505,6 +1507,32 @@ private slots:
         saveShot(window, QStringLiteral("about-dark"));
     }
 
+    // A feature plugin's command runs from the window and shows its message
+    // (specs/plugins.md §3.1).
+    void pluginCommand()
+    {
+        QCOMPARE(m_context->plugins()->commands(), QStringList{u"sample.greet"_s});
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *message = window->findChild<QObject *>(u"pluginMessage"_s);
+        QVERIFY(message);
+        owl::app::CommandRegistry::instance()->trigger(u"sample.greet"_s);
+        QTRY_VERIFY(message->property("opened").toBool());
+        QCOMPARE(message->property("title").toString(), u"Sample plugin"_s);
+        QVERIFY(message->property("text").toString().startsWith(u"Hello from a plugin"_s));
+        saveShot(window, u"plugin-message"_s);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
     void settingsDialog_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");
@@ -1562,11 +1590,15 @@ private slots:
                 item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
         };
 
-        for (const QString &page : {u"appearance"_s, u"editor"_s, u"grid"_s, u"history"_s}) {
+        for (const QString &page :
+             {u"appearance"_s, u"editor"_s, u"grid"_s, u"history"_s, u"plugins"_s}) {
             dialog->setProperty("page", page);
             QTest::qWait(100);
             saveShot(window, u"settings-"_s + page + u"-"_s + theme);
         }
+        // The sample plugin's setting, on the Plugins page (specs/plugins.md §3.1).
+        QVERIFY(findItem(content, u"settingsPage_plugins"_s));
+        QVERIFY(findItem(content, u"setting_sample.greeting"_s));
 
         // A switch writes settings.json at once; the reset button restores the default.
         dialog->setProperty("page", u"appearance"_s);

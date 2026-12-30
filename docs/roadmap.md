@@ -229,11 +229,11 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
         views, routines; GRANT OPTION per object (decision 269) — #105.
 - [x] Licensing: the OwlSql Plugin Exception, `PLUGIN-INTERFACE`, the CLA and
   `CONTRIBUTING.md` (decision 267) — #103.
-- [ ] Feature plugins (specs/plugins.md, decisions 267, 276): a narrow plugin interface
+- [ ] Feature plugins (specs/plugins.md, decisions 267, 276, 277): a narrow plugin interface
   (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
   API number, added to `PLUGIN-INTERFACE`; the app layer stays static.
   - [x] a. OwlCore as a shared library; the drivers, tests and Linux packages use it — #112.
-  - [ ] b. The plugin interface and loader, commands and settings; a fake plugin in the tests;
+  - [x] b. The plugin interface and loader, commands and settings; a fake plugin in the tests;
     the sample plugin.
   - [ ] c. Sessions, running SQL, result tabs (enough for the EXPLAIN visualizer).
   - [ ] d. Workspace tabs, own connections, sidebar entries, bulk catalog read (the dashboard,

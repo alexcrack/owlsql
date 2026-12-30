@@ -15,3 +15,7 @@ src/core/include/owl/core/result.h
 src/core/include/owl/core/resultset.h
 src/core/include/owl/core/sqltokenizer.h
 src/core/include/owl/core/value.h
+#
+# Feature plugins (OWL_FEATURE_PLUGIN_IID, checked against owl::plugin::pluginApiVersion;
+# docs/specs/plugins.md), which may also use the driver plugin files above:
+src/plugin/include/owl/plugin/featureplugin.h

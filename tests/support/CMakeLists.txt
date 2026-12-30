@@ -28,3 +28,19 @@ target_link_libraries(owl_test_server INTERFACE Owl::Core)
 # The SSH test server (sshtestserver.h): tunnels come from the app layer.
 add_library(owl_test_ssh INTERFACE sshtestserver.h)
 target_link_libraries(owl_test_ssh INTERFACE owl_test_server owlsql_app)
+
+# Fake feature plugins (tst_plugins), in their own directory.
+set(OWL_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/test-plugins" CACHE INTERNAL "")
+foreach(variant IN ITEMS ok badapi fail)
+    set(target owl_fake_feature_${variant})
+    qt_add_library(${target} MODULE fakefeature.cpp)
+    target_link_libraries(${target} PRIVATE Owl::Plugin Qt6::Core)
+    if(variant STREQUAL "badapi")
+        target_compile_definitions(${target} PRIVATE FAKE_FEATURE_BADAPI)
+    elseif(variant STREQUAL "fail")
+        target_compile_definitions(${target} PRIVATE FAKE_FEATURE_FAIL)
+    endif()
+    set_target_properties(${target} PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${OWL_TEST_PLUGIN_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${OWL_TEST_PLUGIN_DIR}")
+endforeach()

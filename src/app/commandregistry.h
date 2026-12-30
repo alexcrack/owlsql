@@ -73,6 +73,10 @@ public:
     Q_INVOKABLE bool isEnabled(const QString &id) const;
 
     QKeySequence effectiveShortcut(const QString &id) const;
+    // A command added after startup (a feature plugin's, docs/specs/plugins.md §3.2); false for an
+    // id that exists.
+    bool addCommand(const Command &command);
+
     // keybindings.json support: an empty sequence removes the shortcut.
     void setShortcutOverride(const QString &id, const QKeySequence &sequence);
     void clearShortcutOverrides();

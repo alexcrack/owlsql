@@ -105,6 +105,17 @@ CommandRegistry::CommandRegistry(QList<Command> commands, QObject *parent)
     }
 }
 
+bool CommandRegistry::addCommand(const Command &command)
+{
+    if (command.id.isEmpty() || m_index.contains(command.id))
+        return false;
+    m_index.insert(command.id, m_commands.size());
+    m_commands.append(command);
+    ++m_revision;
+    emit changed();
+    return true;
+}
+
 CommandRegistry *CommandRegistry::instance()
 {
     if (!s_instance)
