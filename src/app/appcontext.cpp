@@ -10,6 +10,7 @@
 #include "logmodel.h"
 #include "objecttree.h"
 #include "owl/core/driverregistry.h"
+#include "pluginmanager.h"
 #include "secretstore.h"
 #include "sessionmanager.h"
 #include "sessionstore.h"
@@ -46,6 +47,8 @@ AppContext::~AppContext()
 {
     QThreadPool::globalInstance()
         ->waitForDone(); // editors split scripts with the drivers' dialects
+    delete m_plugins; // shuts the plugins down while the services they use still exist
+    m_plugins = nullptr;
     delete m_uiState; // flushes into the database before it closes
     m_uiState = nullptr;
     delete m_log;
@@ -107,6 +110,10 @@ bool AppContext::initialize(QString *error)
     m_snippets
         = new SnippetStore(m_database->isOpen() ? m_database->database() : QSqlDatabase(), this);
     loadDrivers();
+    // Feature plugins add commands and settings: keybindings.json is read again for theirs.
+    m_plugins = new PluginManager(CommandRegistry::instance(), m_settings, this);
+    loadPlugins();
+    m_keybindings->reload();
     m_sessionManager = new SessionManager(m_sessions, m_drivers.get(), m_secrets, this);
     m_sessionManager->setSshKnownHostsFile(m_paths.sshKnownHostsFile());
     m_objectTree = new ObjectTree(m_sessions, m_sessionManager, m_uiState, this);
@@ -122,25 +129,41 @@ bool AppContext::initialize(QString *error)
 
     if (auto *app = QCoreApplication::instance())
         connect(app, &QCoreApplication::aboutToQuit, m_uiState, &UiState::flush);
+    if (auto *app = QCoreApplication::instance())
+        connect(app, &QCoreApplication::aboutToQuit, m_plugins, &PluginManager::shutdown);
     return true;
 }
 
+namespace {
+
+// The binary's own directory, through links: the packages start it from /usr/bin/owlsql, a link to
+// /opt/owlsql/bin/owlsql (decision 271), and Qt's path keeps the link.
+QDir binaryDir()
+{
+    const QFileInfo binary(QCoreApplication::applicationFilePath());
+    const QString canonical = binary.canonicalFilePath();
+    return {canonical.isEmpty() ? binary.absolutePath() : QFileInfo(canonical).absolutePath()};
+}
+
+// Where the drivers or the feature plugins are: `name` next to the binary (Windows, macOS
+// bundle), in the build tree, or in <prefix>/lib/owlsql on Linux. `variable` (OWL_DRIVER_DIR,
+// OWL_PLUGIN_DIR) replaces them, a list separated like PATH.
+QStringList libraryDirs(const char *variable, const QString &name)
+{
+    if (const QString env = qEnvironmentVariable(variable); !env.isEmpty())
+        return env.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    if (!QCoreApplication::instance())
+        return {};
+    const QDir app = binaryDir();
+    return {app.filePath(name), app.filePath(QStringLiteral("../") + name),
+            app.filePath(QStringLiteral("../lib/owlsql/") + name)};
+}
+
+} // namespace
+
 void AppContext::loadDrivers()
 {
-    QStringList dirs;
-    if (const QString env = qEnvironmentVariable("OWL_DRIVER_DIR"); !env.isEmpty())
-        dirs << env;
-    else if (QCoreApplication::instance()) {
-        // The binary's own directory, through links: the packages start it from /usr/bin/owlsql,
-        // a link to /opt/owlsql/bin/owlsql (decision 271), and Qt's path keeps the link.
-        const QFileInfo binary(QCoreApplication::applicationFilePath());
-        const QString canonical = binary.canonicalFilePath();
-        const QDir app(canonical.isEmpty() ? binary.absolutePath()
-                                           : QFileInfo(canonical).absolutePath());
-        dirs << app.filePath(QStringLiteral("drivers")) // Windows, macOS bundle
-             << app.filePath(QStringLiteral("../drivers")) // build tree
-             << app.filePath(QStringLiteral("../lib/owlsql/drivers")); // Linux install
-    }
+    const QStringList dirs = libraryDirs("OWL_DRIVER_DIR", QStringLiteral("drivers"));
     for (const QString &dir : std::as_const(dirs)) {
         if (!QDir(dir).exists())
             continue;
@@ -148,6 +171,13 @@ void AppContext::loadDrivers()
             qCWarning(lcApp).noquote() << problem;
     }
     qCInfo(lcApp).noquote() << "Drivers:" << m_drivers->ids().join(u", ");
+}
+
+void AppContext::loadPlugins()
+{
+    QStringList dirs = libraryDirs("OWL_PLUGIN_DIR", QStringLiteral("plugins"));
+    dirs.removeIf([](const QString &dir) { return !QDir(dir).exists(); });
+    m_plugins->load(dirs);
 }
 
 void AppContext::applyThemeSettings()

@@ -46,7 +46,14 @@ Dialog {
             title: qsTr("Keyboard shortcuts"),
             icon: "keyboard"
         }
-    ]
+    ].concat(root.hasPluginSettings ? [root.pluginsPage] : [])
+    // Feature plugins' settings (specs/plugins.md §3.1): a page when there are any.
+    readonly property bool hasPluginSettings: root.allKeys.some(k => k.section === "plugins")
+    readonly property var pluginsPage: ({
+                                            id: "plugins",
+                                            title: qsTr("Plugins"),
+                                            icon: "puzzle"
+                                        })
     readonly property var allKeys: Settings.keys()
     readonly property bool searching: root.query.trim() !== ""
     // Only the current theme's value colors: the dialog shows them over that theme's defaults.

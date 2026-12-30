@@ -56,6 +56,7 @@ qt_add_translations(TARGETS owlsql
 
 if(OWL_BUILD_TESTS)
     enable_testing()
+    add_subdirectory(examples)
     add_subdirectory(tests)
 endif()
 

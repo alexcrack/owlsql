@@ -17,6 +17,7 @@ qt_add_qml_module(owlsql_app
         binaryvalue.h binaryvalue.cpp
         apppaths.h apppaths.cpp
         commandregistry.h commandregistry.cpp
+        pluginmanager.h pluginmanager.cpp
         importers/connectionimporter.h importers/connectionimporter.cpp
         importers/builtinimporters.h importers/builtinimporters.cpp
         importers/dbeaverimporter.h importers/dbeaverimporter.cpp
@@ -78,7 +79,7 @@ target_include_directories(owlsql_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(owlsql_app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/export"
                                               "${CMAKE_CURRENT_SOURCE_DIR}/import")
 target_link_libraries(owlsql_app
-    PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core
+    PUBLIC Qt6::Gui Qt6::Qml Qt6::Sql Owl::Core Owl::Plugin
     PRIVATE Qt6::Network Qt6::Quick Qt6::QuickControls2 owlsql_theme Qt6Keychain::Qt6Keychain
         KF6::SyntaxHighlighting OpenSSL::Crypto ssh)
 owl_set_target_options(owlsql_app)

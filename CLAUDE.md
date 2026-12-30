@@ -62,6 +62,9 @@ Layers, each a CMake target (`src/`):
   `drivers/` output dir via `DriverRegistry`; each has a driver, catalog, dialect and value
   conversion, depends only on Core. Native client libraries (libpq, MariaDB Connector/C,
   sqlite3), never QtSql. SSH tunnels and other connection plumbing stay out of drivers.
+- **`plugin/` (`Owl::Plugin`, headers only).** The feature plugin interface (`IFeaturePlugin`,
+  `IPluginHost`; specs/plugins.md), implemented in the app by `PluginManager`; listed in
+  `PLUGIN-INTERFACE`, any change bumps `pluginApiVersion`. `examples/sample-plugin` uses it.
 - **`app/` (QML module `OwlSql.App`).** C++ exposed to QML. `AppContext` owns the long-lived
   services (`owlsql.db` via `AppDatabase` with SQL migrations in `app/migrations/owlsql/`, the
   stores, `SecretStore` on QtKeychain, `SessionManager`, `HistoryStore`, `Settings`,
@@ -100,8 +103,9 @@ Cross-cutting patterns:
 
 - `tests/unit/` (Qt Test, one executable per `tst_*.cpp`, registered in
   `tests/unit/CMakeLists.txt` with `owl_add_unit_test`), `tests/conformance/` (the same suite per
-  driver), `tests/integration/` (real servers), `tests/support/` (fake driver, test server
-  helpers), `tests/fixtures/` (sample files, e.g. other tools' connection exports).
+  driver), `tests/integration/` (real servers), `tests/support/` (fake driver, fake feature
+  plugins, test server helpers), `tests/fixtures/` (sample files, e.g. other tools' connection
+  exports).
 - In `tst_ui_smoke`, items created by Loaders or in the visual tree aren't reachable with
   `QObject::findChildren`; use the `findItem` / `findItems` helpers, which walk `childItems()`.
   Qt Quick's own FileDialog opens in a separate `QQuickPopupWindow`, not in the main window.

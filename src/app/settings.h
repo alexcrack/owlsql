@@ -72,6 +72,10 @@ public:
     QStringList problems() const { return m_problems; }
     QString filePath() const;
     void reload();
+    // A key added after startup (a feature plugin's setting, docs/specs/plugins.md §3.3); its
+    // value is read from the file at once. False for a name that exists or a default whose type
+    // isn't the key's.
+    bool addKey(const Key &key);
 
 signals:
     void valueChanged(const QString &key, const QVariant &value);

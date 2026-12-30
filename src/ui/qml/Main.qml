@@ -841,6 +841,51 @@ ApplicationWindow {
         }
     }
 
+    // Feature plugins' commands (specs/plugins.md §3.2): window actions for their shortcuts and
+    // the command palette; Plugins runs them.
+    Repeater {
+        model: Plugins.commands
+
+        delegate: Item {
+            id: pluginCommand
+
+            required property string modelData
+
+            CommandAction {
+                command: pluginCommand.modelData
+            }
+        }
+    }
+
+    Connections {
+        target: Plugins
+
+        function onMessageRequested(title: string, text: string) {
+            pluginMessage.title = title;
+            pluginMessage.text = text;
+            pluginMessage.open();
+        }
+    }
+
+    Dialog {
+        id: pluginMessage
+
+        property string text
+
+        objectName: "pluginMessage"
+        modal: true
+        width: 400
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok
+
+        Label {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            text: pluginMessage.text
+            wrapMode: Text.Wrap
+        }
+    }
+
     ListModel {
         id: tabsModel
 
