@@ -1390,38 +1390,95 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
     Result<QString> oid = relationOid(path);
     if (!oid)
         return fail(oid.error());
-    const QList<Value> params{Value::text(*oid)};
-
-    auto head = query(m_conn,
-                      QStringLiteral("SELECT c.relname, n.nspname, c.relkind, "
-                                     "obj_description(c.oid, 'pg_class'), c.reltuples::bigint, "
-                                     "c.relpersistence "
-                                     "FROM pg_catalog.pg_class c "
-                                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                                     "WHERE c.oid = $1::oid"),
-                      params);
-    if (!head)
-        return fail(head.error());
-    if (head->isEmpty()) {
+    Result<QList<TableDef>> tables = tablesByOid({*oid});
+    if (!tables)
+        return fail(tables.error());
+    if (tables->isEmpty()) {
         DbError e;
         e.message = QStringLiteral("No such table or view: %1").arg(path.toString());
         return fail(e);
     }
-    const Row &h = head->first();
-    TableDef t;
-    t.name = text(h.at(0));
-    t.schema = text(h.at(1));
-    const QString relkind = text(h.at(2));
-    t.kind = relkind == u"v" ? QString(kind::View)
-        : relkind == u"m"    ? QString(kind::MaterializedView)
-                             : QString(kind::Table);
-    t.comment = text(h.at(3));
-    if (const qint64 rows = integer(h.at(4)); rows >= 0 && t.kind != kind::View)
-        t.options.insert(QStringLiteral("rows"), rows);
-    if (relkind == u"p")
-        t.options.insert(QStringLiteral("partitioned"), true);
-    if (text(h.at(5)) == u"u")
-        t.options.insert(QStringLiteral("unlogged"), true);
+    return tables->first();
+}
+
+Result<QList<TableDef>> PgCatalog::tables(const ObjectPath &container)
+{
+    if (Result<void> ok = checkDatabase(container); !ok)
+        return fail(ok.error());
+    // The objects children() lists, in its order, read together.
+    QStringList oids;
+    Result<QList<ObjectNode>> groups = children(container);
+    if (!groups)
+        return fail(groups.error());
+    for (const ObjectNode &g : *groups) {
+        if (g.ref.kind != kind::Group
+            || (g.ref.name != group::Tables && g.ref.name != group::Views
+                && g.ref.name != group::MaterializedViews))
+            continue;
+        Result<QList<ObjectNode>> nodes = children(container.child(g.ref));
+        if (!nodes)
+            return fail(nodes.error());
+        for (const ObjectNode &n : *nodes) {
+            if (n.isSystem)
+                continue;
+            Result<QString> oid = relationOid(container.child(g.ref).child(n.ref));
+            if (!oid)
+                return fail(oid.error());
+            oids << *oid;
+        }
+    }
+    return tablesByOid(oids);
+}
+
+// Tables, views and materialized views by pg_class oid, in that order (unknown oids left out):
+// five catalog queries however many there are.
+Result<QList<TableDef>> PgCatalog::tablesByOid(const QStringList &oids)
+{
+    QList<TableDef> out;
+    if (oids.isEmpty())
+        return out;
+    const QList<Value> params{Value::text(u'{' + oids.join(u',') + u'}')};
+    QHash<QString, qsizetype> index; // oid -> position in `out`
+
+    auto head = query(m_conn,
+                      QStringLiteral("SELECT c.relname, n.nspname, c.relkind, "
+                                     "obj_description(c.oid, 'pg_class'), c.reltuples::bigint, "
+                                     "c.relpersistence, c.oid "
+                                     "FROM pg_catalog.pg_class c "
+                                     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                     "WHERE c.oid = ANY($1::oid[])"),
+                      params);
+    if (!head)
+        return fail(head.error());
+    QHash<QString, TableDef> byOid;
+    for (const Row &h : *head) {
+        TableDef t;
+        t.name = text(h.at(0));
+        t.schema = text(h.at(1));
+        const QString relkind = text(h.at(2));
+        t.kind = relkind == u"v" ? QString(kind::View)
+            : relkind == u"m"    ? QString(kind::MaterializedView)
+                                 : QString(kind::Table);
+        t.comment = text(h.at(3));
+        if (const qint64 rows = integer(h.at(4)); rows >= 0 && t.kind != kind::View)
+            t.options.insert(QStringLiteral("rows"), rows);
+        if (relkind == u"p")
+            t.options.insert(QStringLiteral("partitioned"), true);
+        if (text(h.at(5)) == u"u")
+            t.options.insert(QStringLiteral("unlogged"), true);
+        byOid.insert(text(h.at(6)), t);
+    }
+    for (const QString &oid : oids) {
+        if (const auto it = byOid.constFind(oid); it != byOid.constEnd() && !index.contains(oid)) {
+            index.insert(oid, out.size());
+            out.append(*it);
+        }
+    }
+    // Each row's table, by the oid in column `at`.
+    const auto tableOf = [&](const Row &r, qsizetype at) -> TableDef * {
+        const auto it = index.constFind(text(r.at(at)));
+        return it == index.constEnd() ? nullptr : &out[*it];
+    };
 
     auto cols = query(
         m_conn,
@@ -1430,19 +1487,22 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
                        "a.attgenerated, co.collname, col_description(a.attrelid, a.attnum), "
                        // Enum labels in their order, as a JSON array (NULL for other types).
                        "(SELECT json_agg(e.enumlabel ORDER BY e.enumsortorder) "
-                       "FROM pg_catalog.pg_enum e WHERE e.enumtypid = a.atttypid) "
+                       "FROM pg_catalog.pg_enum e WHERE e.enumtypid = a.atttypid), a.attrelid "
                        "FROM pg_catalog.pg_attribute a "
                        "LEFT JOIN pg_catalog.pg_attrdef d "
                        "ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
                        "LEFT JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid "
                        "LEFT JOIN pg_catalog.pg_collation co "
                        "ON co.oid = a.attcollation AND a.attcollation <> ty.typcollation "
-                       "WHERE a.attrelid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped "
-                       "ORDER BY a.attnum"),
+                       "WHERE a.attrelid = ANY($1::oid[]) AND a.attnum > 0 "
+                       "AND NOT a.attisdropped ORDER BY a.attrelid, a.attnum"),
         params);
     if (!cols)
         return fail(cols.error());
     for (const Row &r : *cols) {
+        TableDef *t = tableOf(r, 10);
+        if (!t)
+            continue;
         ColumnDef c;
         c.name = text(r.at(0));
         c.type = text(r.at(1));
@@ -1465,10 +1525,12 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
             for (const auto &label : labels)
                 c.enumValues << label.toString();
         }
-        t.columns.append(c);
+        t->columns.append(c);
     }
-    if (t.kind == kind::View)
-        return t;
+    // Views have no constraints, indexes or triggers here (INSTEAD OF triggers aren't shown).
+    const auto isView = [&](const TableDef *t) {
+        return t && t->kind == kind::View;
+    };
 
     // Constraints, with column names resolved in key order (NOT NULL constraints of PostgreSQL 18
     // are already in ColumnDef::nullable).
@@ -1476,39 +1538,43 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
         = QStringLiteral("ARRAY(SELECT a.attname FROM unnest(%1) WITH ORDINALITY k(attnum, ord) "
                          "JOIN pg_catalog.pg_attribute a ON a.attrelid = %2 AND a.attnum = "
                          "k.attnum ORDER BY k.ord)");
-    auto cons
-        = query(m_conn,
-                QStringLiteral("SELECT c.conname, c.contype, %1, %2, rn.nspname, rc.relname, "
-                               "c.confupdtype, c.confdeltype, pg_get_expr(c.conbin, c.conrelid) "
-                               "FROM pg_catalog.pg_constraint c "
-                               "LEFT JOIN pg_catalog.pg_class rc ON rc.oid = c.confrelid "
-                               "LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace "
-                               "WHERE c.conrelid = $1::oid AND c.contype IN ('p', 'u', 'f', 'c') "
-                               "ORDER BY c.conname")
-                    .arg(keyNames.arg(QStringLiteral("c.conkey"), QStringLiteral("c.conrelid")),
-                         keyNames.arg(QStringLiteral("c.confkey"), QStringLiteral("c.confrelid"))),
-                params);
+    auto cons = query(
+        m_conn,
+        QStringLiteral("SELECT c.conname, c.contype, %1, %2, rn.nspname, rc.relname, "
+                       "c.confupdtype, c.confdeltype, pg_get_expr(c.conbin, c.conrelid), "
+                       "c.conrelid "
+                       "FROM pg_catalog.pg_constraint c "
+                       "LEFT JOIN pg_catalog.pg_class rc ON rc.oid = c.confrelid "
+                       "LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace "
+                       "WHERE c.conrelid = ANY($1::oid[]) "
+                       "AND c.contype IN ('p', 'u', 'f', 'c') ORDER BY c.conrelid, c.conname")
+            .arg(keyNames.arg(QStringLiteral("c.conkey"), QStringLiteral("c.conrelid")),
+                 keyNames.arg(QStringLiteral("c.confkey"), QStringLiteral("c.confrelid"))),
+        params);
     if (!cons)
         return fail(cons.error());
     for (const Row &r : *cons) {
+        TableDef *t = tableOf(r, 9);
+        if (!t || isView(t))
+            continue;
         const QString type = text(r.at(1));
         const QString name = text(r.at(0));
         const QStringList columns = strings(r.at(2));
         if (type == u"p") {
-            t.primaryKeyName = name;
-            t.primaryKey = columns;
+            t->primaryKeyName = name;
+            t->primaryKey = columns;
         } else if (type == u"u") {
-            t.uniques.append({.name = name, .columns = columns, .expression = {}});
+            t->uniques.append({.name = name, .columns = columns, .expression = {}});
         } else if (type == u"c") {
-            t.checks.append({.name = name, .columns = {}, .expression = text(r.at(8))});
+            t->checks.append({.name = name, .columns = {}, .expression = text(r.at(8))});
         } else {
-            t.foreignKeys.append({.name = name,
-                                  .columns = columns,
-                                  .refSchema = text(r.at(4)),
-                                  .refTable = text(r.at(5)),
-                                  .refColumns = strings(r.at(3)),
-                                  .onUpdate = fkAction(text(r.at(6))),
-                                  .onDelete = fkAction(text(r.at(7)))});
+            t->foreignKeys.append({.name = name,
+                                   .columns = columns,
+                                   .refSchema = text(r.at(4)),
+                                   .refTable = text(r.at(5)),
+                                   .refColumns = strings(r.at(3)),
+                                   .onUpdate = fkAction(text(r.at(6))),
+                                   .onDelete = fkAction(text(r.at(7)))});
         }
     }
 
@@ -1517,39 +1583,46 @@ Result<TableDef> PgCatalog::table(const ObjectPath &path)
                 QStringLiteral("SELECT ic.relname, i.indisunique, i.indisprimary, am.amname, "
                                "pg_get_indexdef(i.indexrelid), pg_get_expr(i.indpred, i.indrelid), "
                                "ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) "
-                               "FROM generate_series(1, i.indnkeyatts) k ORDER BY k) "
+                               "FROM generate_series(1, i.indnkeyatts) k ORDER BY k), i.indrelid "
                                "FROM pg_catalog.pg_index i "
                                "JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid "
                                "JOIN pg_catalog.pg_am am ON am.oid = ic.relam "
-                               "WHERE i.indrelid = $1::oid ORDER BY ic.relname"),
+                               "WHERE i.indrelid = ANY($1::oid[]) "
+                               "ORDER BY i.indrelid, ic.relname"),
                 params);
     if (!idx)
         return fail(idx.error());
     for (const Row &r : *idx) {
-        t.indexes.append({.name = text(r.at(0)),
-                          .columns = strings(r.at(6)),
-                          .unique = boolean(r.at(1)),
-                          .primary = boolean(r.at(2)),
-                          .method = text(r.at(3)),
-                          .predicate = text(r.at(5)),
-                          .definition = text(r.at(4))});
+        TableDef *t = tableOf(r, 7);
+        if (!t || isView(t))
+            continue;
+        t->indexes.append({.name = text(r.at(0)),
+                           .columns = strings(r.at(6)),
+                           .unique = boolean(r.at(1)),
+                           .primary = boolean(r.at(2)),
+                           .method = text(r.at(3)),
+                           .predicate = text(r.at(5)),
+                           .definition = text(r.at(4))});
     }
 
     auto trg = query(m_conn,
-                     QStringLiteral("SELECT tgname, pg_get_triggerdef(oid, true), tgtype "
-                                    "FROM pg_catalog.pg_trigger "
-                                    "WHERE tgrelid = $1::oid AND NOT tgisinternal ORDER BY tgname"),
+                     QStringLiteral("SELECT tgname, pg_get_triggerdef(oid, true), tgtype, tgrelid "
+                                    "FROM pg_catalog.pg_trigger WHERE tgrelid = ANY($1::oid[]) "
+                                    "AND NOT tgisinternal ORDER BY tgrelid, tgname"),
                      params);
     if (!trg)
         return fail(trg.error());
     for (const Row &r : *trg) {
+        TableDef *t = tableOf(r, 3);
+        if (!t || isView(t))
+            continue;
         TriggerDef tr;
         tr.name = text(r.at(0));
         tr.definition = text(r.at(1));
         decodeTriggerType(integer(r.at(2)), tr);
-        t.triggers.append(tr);
+        t->triggers.append(tr);
     }
-    return t;
+    return out;
 }
 
 Result<QString> PgCatalog::tableDdl(const QString &oid)

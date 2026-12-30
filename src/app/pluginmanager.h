@@ -19,12 +19,15 @@ class QPluginLoader;
 class QQmlEngine;
 
 namespace owl {
+class ConnectionWorker;
 class QueryJob;
-}
+} // namespace owl
 
 namespace owl::app {
 
 class CommandRegistry;
+class SessionManager;
+class SessionStore;
 class Settings;
 class PluginHost;
 
@@ -49,7 +52,9 @@ class PluginManager : public QObject
         QObject *currentTab READ currentTab WRITE setCurrentTab NOTIFY currentTabChanged FINAL)
 
 public:
-    PluginManager(CommandRegistry *commands, Settings *settings, QObject *parent);
+    // `store` and `sessions` may be null (no sessions for plugins: tests).
+    PluginManager(CommandRegistry *commands, Settings *settings, SessionStore *store,
+                  SessionManager *sessions, QObject *parent);
     ~PluginManager() override;
 
     static PluginManager *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
@@ -79,8 +84,10 @@ signals:
     void currentTabChanged();
     // `index` is the new tab's, to switch to; -1 when the tabs were cleared.
     void resultTabsChanged(const QString &tabId, int index);
-    // A plugin's statement needs the user's yes (QueryRunner::review()): the query tab asks.
-    void guardRequested(int requestId, const QString &tabId, const QVariantMap &review);
+    // A plugin's statement needs the user's yes (QueryRunner::review()): the query tab asks, or
+    // (tabId "") the window, for a plugin's own connection on `sessionId`.
+    void guardRequested(int requestId, const QString &tabId, const QString &sessionId,
+                        const QVariantMap &review);
 
 private:
     friend class PluginHost;
@@ -97,6 +104,17 @@ private:
     };
 
     struct Query;
+    struct Connection
+    {
+        QString pluginId;
+        QString sessionId;
+        QString database;
+        QString key; // the session's name for it: "plugin:<id>:<n>"
+        std::function<void(quint64, const std::optional<DbError> &)> opened;
+        std::function<void()> closed;
+        QPointer<ConnectionWorker> worker; // set once open; gone with the session
+        bool open = false;
+    };
     struct Tab
     {
         QString title;
@@ -116,8 +134,27 @@ private:
     void finishQuery(quint64 id, const std::optional<DbError> &error);
     bool addResultTab(const QString &tabId, const plugin::ResultTab &tab);
 
+    QList<plugin::SessionSummary> sessionSummaries() const;
+    void notifySessionsChanged();
+    quint64 openConnection(const QString &pluginId, const plugin::ConnectionRequest &request);
+    void closeConnection(quint64 id);
+    // The session's state changed: pending connections open or fail, open ones may go.
+    void updateConnections(const QString &sessionId);
+    // Runs `task` on the connection's worker thread; its result comes back to `done` (GUI
+    // thread, from the event loop), unless the manager is gone or shut down.
+    template<typename T>
+    void readCatalog(quint64 connection, std::function<Result<T>(ICatalog &)> task,
+                     std::function<void(const Result<T> &)> done);
+    // Calls `call` from the event loop, unless the plugins have been shut down by then.
+    void later(std::function<void()> call);
+
     CommandRegistry *m_registry;
     Settings *m_settings;
+    SessionStore *m_store;
+    SessionManager *m_sessions;
+    QList<std::function<void()>> m_sessionWatchers;
+    QHash<quint64, Connection> m_connections;
+    quint64 m_nextConnection = 0;
     std::vector<Loaded> m_loaded;
     QHash<QString, std::function<void()>> m_handlers;
     QStringList m_commandIds;

@@ -248,6 +248,33 @@ Result<QList<SearchTable>> ICatalog::searchableColumns(const ObjectPath &contain
     return out;
 }
 
+Result<QList<TableDef>> ICatalog::tables(const ObjectPath &container)
+{
+    QList<TableDef> out;
+    Result<QList<ObjectNode>> groups = children(container);
+    if (!groups)
+        return fail(groups.error());
+    for (const ObjectNode &g : *groups) {
+        if (g.ref.kind != kind::Group
+            || (g.ref.name != group::Tables && g.ref.name != group::Views
+                && g.ref.name != group::MaterializedViews))
+            continue;
+        const ObjectPath groupPath = container.child(g.ref);
+        Result<QList<ObjectNode>> nodes = children(groupPath);
+        if (!nodes)
+            return fail(nodes.error());
+        for (const ObjectNode &n : *nodes) {
+            if (n.isSystem)
+                continue;
+            Result<TableDef> def = table(groupPath.child(n.ref));
+            if (!def)
+                return fail(def.error());
+            out.append(std::move(*def));
+        }
+    }
+    return out;
+}
+
 Result<ViewDef> ICatalog::view(const ObjectPath &path)
 {
     (void)path;

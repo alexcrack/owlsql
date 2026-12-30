@@ -1434,46 +1434,112 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
     const std::optional<Target> target = targetOf(path);
     if (!target)
         return fail(badPath(path));
-    const QList<Value> params{Value::text(target->database), Value::text(target->name)};
-
-    auto head = query(m_conn,
-                      QStringLiteral("SELECT TABLE_TYPE, ENGINE, TABLE_ROWS, TABLE_COLLATION, "
-                                     "TABLE_COMMENT, AUTO_INCREMENT FROM information_schema.TABLES "
-                                     "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"),
-                      params);
-    if (!head)
-        return fail(head.error());
-    if (head->isEmpty()) {
+    Result<QList<TableDef>> tables = tablesIn(target->database, target->name);
+    if (!tables)
+        return fail(tables.error());
+    if (tables->isEmpty()) {
         DbError e;
         e.message = QStringLiteral("No such table or view: %1").arg(target->name);
         return fail(e);
     }
-    const Row &h = head->first();
-    TableDef t;
-    t.schema = target->database;
-    t.name = target->name;
-    t.kind = text(h.at(0)) == u"VIEW" ? QString(kind::View) : QString(kind::Table);
-    if (t.kind == kind::Table) {
-        t.comment = text(h.at(4));
-        t.options.insert(QStringLiteral("engine"), text(h.at(1)));
-        t.options.insert(QStringLiteral("collation"), text(h.at(3)));
-        if (!h.at(2).isNull())
-            t.options.insert(QStringLiteral("rows"), integer(h.at(2)));
-        if (!h.at(5).isNull())
-            t.options.insert(QStringLiteral("autoIncrement"), integer(h.at(5)));
+    return tables->first();
+}
+
+Result<QList<TableDef>> MySqlCatalog::tables(const ObjectPath &container)
+{
+    const QString database = container.find(kind::Database);
+    if (database.isEmpty() || container.last().kind != kind::Database)
+        return fail(badPath(container));
+    Result<QList<TableDef>> all = tablesIn(database, {});
+    if (!all)
+        return fail(all.error());
+    // In children()'s order: tables, then views, each by name.
+    QHash<QString, qsizetype> byName;
+    for (qsizetype i = 0; i < all->size(); ++i)
+        byName.insert(all->at(i).name, i);
+    QList<TableDef> out;
+    Result<QList<ObjectNode>> groups = children(container);
+    if (!groups)
+        return fail(groups.error());
+    for (const ObjectNode &g : *groups) {
+        if (g.ref.kind != kind::Group
+            || (g.ref.name != group::Tables && g.ref.name != group::Views))
+            continue;
+        Result<QList<ObjectNode>> nodes = children(container.child(g.ref));
+        if (!nodes)
+            return fail(nodes.error());
+        for (const ObjectNode &n : *nodes) {
+            if (const auto it = byName.constFind(n.ref.name);
+                !n.isSystem && it != byName.constEnd())
+                out.append(all->at(*it));
+        }
     }
+    return out;
+}
+
+// The tables and views of `database` (`only`: just that one), read together: six catalog queries
+// however many there are. In no particular order.
+Result<QList<TableDef>> MySqlCatalog::tablesIn(const QString &database, const QString &only)
+{
+    QList<Value> params{Value::text(database)};
+    if (!only.isEmpty())
+        params << Value::text(only);
+    // The condition on each query's schema and table columns.
+    const auto where = [&](QLatin1StringView schemaColumn, QLatin1StringView tableColumn) {
+        return only.isEmpty() ? QStringLiteral("%1 = ?").arg(schemaColumn)
+                              : QStringLiteral("%1 = ? AND %2 = ?").arg(schemaColumn, tableColumn);
+    };
+
+    auto head = query(m_conn,
+                      QStringLiteral("SELECT TABLE_TYPE, ENGINE, TABLE_ROWS, TABLE_COLLATION, "
+                                     "TABLE_COMMENT, AUTO_INCREMENT, TABLE_NAME "
+                                     "FROM information_schema.TABLES WHERE %1")
+                          .arg(where("TABLE_SCHEMA"_L1, "TABLE_NAME"_L1)),
+                      params);
+    if (!head)
+        return fail(head.error());
+    QList<TableDef> out;
+    QHash<QString, qsizetype> index; // table name -> position in `out`
+    for (const Row &h : *head) {
+        TableDef t;
+        t.schema = database;
+        t.name = text(h.at(6));
+        t.kind = text(h.at(0)) == u"VIEW" ? QString(kind::View) : QString(kind::Table);
+        if (t.kind == kind::Table) {
+            t.comment = text(h.at(4));
+            t.options.insert(QStringLiteral("engine"), text(h.at(1)));
+            t.options.insert(QStringLiteral("collation"), text(h.at(3)));
+            if (!h.at(2).isNull())
+                t.options.insert(QStringLiteral("rows"), integer(h.at(2)));
+            if (!h.at(5).isNull())
+                t.options.insert(QStringLiteral("autoIncrement"), integer(h.at(5)));
+        }
+        index.insert(t.name, out.size());
+        out.append(t);
+    }
+    // Each row's table, by the name in column `at`; views get columns only.
+    const auto tableOf = [&](const Row &r, qsizetype at, bool viewsToo) -> TableDef * {
+        const auto it = index.constFind(text(r.at(at)));
+        if (it == index.constEnd() || (!viewsToo && out.at(*it).kind == kind::View))
+            return nullptr;
+        return &out[*it];
+    };
 
     const bool mariadb = isMariaDb();
     auto cols = query(m_conn,
                       QStringLiteral("SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, "
                                      "COLUMN_DEFAULT, EXTRA, COLLATION_NAME, COLUMN_COMMENT, "
-                                     "GENERATION_EXPRESSION FROM information_schema.COLUMNS "
-                                     "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
-                                     "ORDER BY ORDINAL_POSITION"),
+                                     "GENERATION_EXPRESSION, TABLE_NAME "
+                                     "FROM information_schema.COLUMNS WHERE %1 "
+                                     "ORDER BY TABLE_NAME, ORDINAL_POSITION")
+                          .arg(where("TABLE_SCHEMA"_L1, "TABLE_NAME"_L1)),
                       params);
     if (!cols)
         return fail(cols.error());
     for (const Row &r : *cols) {
+        TableDef *t = tableOf(r, 9, true);
+        if (!t)
+            continue;
         ColumnDef c;
         c.name = text(r.at(0));
         c.type = text(r.at(1));
@@ -1513,41 +1579,45 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
             else
                 c.defaultExpr = dialect().quoteLiteral(Value::text(def));
         }
-        t.columns.append(c);
+        t->columns.append(c);
     }
-    if (t.kind == kind::View)
-        return t;
 
     auto stats
         = query(m_conn,
-                QStringLiteral("SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART "
-                               "FROM information_schema.STATISTICS "
-                               "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
-                               "ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, SEQ_IN_INDEX"),
+                QStringLiteral("SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART, "
+                               "TABLE_NAME FROM information_schema.STATISTICS WHERE %1 "
+                               "ORDER BY TABLE_NAME, INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, "
+                               "SEQ_IN_INDEX")
+                    .arg(where("TABLE_SCHEMA"_L1, "TABLE_NAME"_L1)),
                 params);
     if (!stats)
         return fail(stats.error());
     for (const Row &r : *stats) {
+        TableDef *t = tableOf(r, 5, false);
+        if (!t)
+            continue;
         const QString name = text(r.at(0));
-        if (t.indexes.isEmpty() || t.indexes.last().name != name) {
+        if (t->indexes.isEmpty() || t->indexes.last().name != name) {
             IndexDef i;
             i.name = name;
             i.unique = integer(r.at(1)) == 0;
             i.primary = name == u"PRIMARY";
             i.method = text(r.at(3));
-            t.indexes.append(i);
+            t->indexes.append(i);
         }
         QString column = r.at(2).isNull() ? QStringLiteral("<expression>") : text(r.at(2));
         if (!r.at(4).isNull())
             column += QStringLiteral("(%1)").arg(integer(r.at(4))); // prefix length
-        t.indexes.last().columns.append(column);
+        t->indexes.last().columns.append(column);
     }
-    for (const IndexDef &i : std::as_const(t.indexes)) {
-        if (i.primary) {
-            t.primaryKeyName = i.name;
-            t.primaryKey = i.columns;
-        } else if (i.unique) {
-            t.uniques.append({.name = i.name, .columns = i.columns, .expression = {}});
+    for (TableDef &t : out) {
+        for (const IndexDef &i : std::as_const(t.indexes)) {
+            if (i.primary) {
+                t.primaryKeyName = i.name;
+                t.primaryKey = i.columns;
+            } else if (i.unique) {
+                t.uniques.append({.name = i.name, .columns = i.columns, .expression = {}});
+            }
         }
     }
 
@@ -1555,30 +1625,33 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
         m_conn,
         QStringLiteral("SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, "
                        "k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, "
-                       "r.DELETE_RULE FROM information_schema.KEY_COLUMN_USAGE k "
+                       "r.DELETE_RULE, k.TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE k "
                        "JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
                        "ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA "
                        "AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME "
                        "AND r.TABLE_NAME = k.TABLE_NAME "
-                       "WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? "
-                       "AND k.REFERENCED_TABLE_NAME IS NOT NULL "
-                       "ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION"),
+                       "WHERE %1 AND k.REFERENCED_TABLE_NAME IS NOT NULL "
+                       "ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION")
+            .arg(where("k.TABLE_SCHEMA"_L1, "k.TABLE_NAME"_L1)),
         params);
     if (!fks)
         return fail(fks.error());
     for (const Row &r : *fks) {
+        TableDef *t = tableOf(r, 7, false);
+        if (!t)
+            continue;
         const QString name = text(r.at(0));
-        if (t.foreignKeys.isEmpty() || t.foreignKeys.last().name != name) {
-            t.foreignKeys.append({.name = name,
-                                  .columns = {},
-                                  .refSchema = text(r.at(2)),
-                                  .refTable = text(r.at(3)),
-                                  .refColumns = {},
-                                  .onUpdate = text(r.at(5)),
-                                  .onDelete = text(r.at(6))});
+        if (t->foreignKeys.isEmpty() || t->foreignKeys.last().name != name) {
+            t->foreignKeys.append({.name = name,
+                                   .columns = {},
+                                   .refSchema = text(r.at(2)),
+                                   .refTable = text(r.at(3)),
+                                   .refColumns = {},
+                                   .onUpdate = text(r.at(5)),
+                                   .onDelete = text(r.at(6))});
         }
-        t.foreignKeys.last().columns.append(text(r.at(1)));
-        t.foreignKeys.last().refColumns.append(text(r.at(4)));
+        t->foreignKeys.last().columns.append(text(r.at(1)));
+        t->foreignKeys.last().refColumns.append(text(r.at(4)));
     }
 
     // CHECK constraints: MySQL 8.0.16+, MariaDB (whose check names are unique per table only).
@@ -1586,41 +1659,48 @@ Result<TableDef> MySqlCatalog::table(const ObjectPath &path)
     if (mariadb || info.versionNumber >= 80016) {
         auto checks = query(
             m_conn,
-            QStringLiteral("SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE "
+            QStringLiteral("SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE, tc.TABLE_NAME "
                            "FROM information_schema.TABLE_CONSTRAINTS tc "
                            "JOIN information_schema.CHECK_CONSTRAINTS cc "
                            "ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA "
                            "AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME %1"
-                           "WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? "
-                           "AND tc.CONSTRAINT_TYPE = 'CHECK' "
-                           "ORDER BY tc.CONSTRAINT_NAME")
-                .arg(mariadb ? QStringLiteral("AND cc.TABLE_NAME = tc.TABLE_NAME ") : QString()),
+                           "WHERE %2 AND tc.CONSTRAINT_TYPE = 'CHECK' "
+                           "ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME")
+                .arg(mariadb ? QStringLiteral("AND cc.TABLE_NAME = tc.TABLE_NAME ") : QString(),
+                     where("tc.TABLE_SCHEMA"_L1, "tc.TABLE_NAME"_L1)),
             params);
         if (!checks)
             return fail(checks.error());
-        for (const Row &r : *checks)
-            t.checks.append({.name = text(r.at(0)), .columns = {}, .expression = text(r.at(1))});
+        for (const Row &r : *checks) {
+            if (TableDef *t = tableOf(r, 2, false))
+                t->checks.append(
+                    {.name = text(r.at(0)), .columns = {}, .expression = text(r.at(1))});
+        }
     }
 
     auto triggers = query(m_conn,
                           QStringLiteral("SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, "
-                                         "ACTION_STATEMENT FROM information_schema.TRIGGERS "
-                                         "WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? "
-                                         "ORDER BY TRIGGER_NAME"),
+                                         "ACTION_STATEMENT, EVENT_OBJECT_TABLE "
+                                         "FROM information_schema.TRIGGERS WHERE %1 "
+                                         "ORDER BY EVENT_OBJECT_TABLE, TRIGGER_NAME")
+                              .arg(where("EVENT_OBJECT_SCHEMA"_L1, "EVENT_OBJECT_TABLE"_L1)),
                           params);
     if (!triggers)
         return fail(triggers.error());
     for (const Row &r : *triggers) {
+        TableDef *t = tableOf(r, 4, false);
+        if (!t)
+            continue;
         TriggerDef tr;
         tr.name = text(r.at(0));
         tr.timing = text(r.at(1));
         tr.events = {text(r.at(2))};
         tr.definition = QStringLiteral("CREATE TRIGGER %1 %2 %3 ON %4 FOR EACH ROW %5")
                             .arg(ident(tr.name), tr.timing, tr.events.first(),
-                                 qualified(t.schema, t.name), text(r.at(3)));
-        t.triggers.append(tr);
+                                 qualified(t->schema, t->name), text(r.at(3)));
+        t->triggers.append(tr);
     }
-    return t;
+    return out;
 }
 
 Result<QString> MySqlCatalog::showCreate(const QString &what, const QString &name, int column)

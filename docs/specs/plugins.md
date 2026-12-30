@@ -1,9 +1,9 @@
 # Spec: Feature plugins
 
 Status: in progress (§6): slices a (OwlCore as a shared library), b (the interface's first
-version, the loader, the sample plugin) and c (query tabs: statements and result tabs) built.
-Decisions 267 (license and distribution), 276 (this spec), 277 (the first interface) and 278
-(query tabs).
+version, the loader, the sample plugin), c (query tabs: statements and result tabs) and d1
+(sessions, own connections, the catalog) built. Decisions 267 (license and distribution), 276
+(this spec), 277 (the first interface), 278 (query tabs) and 279 (sessions and connections).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -105,10 +105,30 @@ Plugin API 2 adds what the EXPLAIN visualizer needs (decision 278):
   owns `model` and deletes it when the tab goes: when the query tab runs again or closes, or the
   app quits.
 
-### 3.3 Next versions
+### 3.3 Version 3: sessions, own connections, the catalog (built)
 
-- **Sessions**: the list of sessions; a plugin-owned connection on a session; the catalog, with a
-  bulk read.
+Plugin API 3 adds what the activity dashboard and the ERD read (decision 279):
+
+- **`sessions()`**: the saved sessions in the sidebar's order (id, name, driver, safety level,
+  database, connected, read-only); **`onSessionsChanged()`** registers a callback for sessions
+  added, removed or edited, connecting or disconnecting.
+- **`openConnection({sessionId, database, opened, closed})`**: a connection of the plugin's own,
+  for polling without touching a query tab. The session is opened first if it isn't (asking for
+  its password, or its SSH host key, as usual); then the connection, on `database` (empty: the
+  session's), named `plugin:<id>:<n>` in the Log. `opened` gets its id or why there is none;
+  `closed` is called when it goes because the session disconnected. With the session's "single
+  connection" option it's the session's shared connection. `closeConnection()` closes it; all
+  are closed when the app quits.
+- **`runQuery()`** takes `connection` instead of `tabId`: the same rules (§3.2), with the
+  session's safety guard asking in a dialog over the window.
+- **The catalog** on one of the plugin's connections (on PostgreSQL, its database's):
+  `readChildren(connection, path, done)` (the sidebar's nodes) and **`readTables(connection,
+  container, done)`**: every table and view of a schema or database with columns, keys,
+  indexes, checks and triggers, read together (`ICatalog::tables()`, driver-api.md). Results come
+  once, from the event loop.
+
+### 3.4 Next versions
+
 - **UI contributions**: workspace tabs with saved state, sidebar menu entries, drag and drop of
   objects; navigation (open an object's, structure or query tab); theme tokens and icons for C++.
 - **QML**: an `OwlSql.Plugin` module with the host objects a plugin's QML uses.
@@ -130,16 +150,20 @@ Plugin API 2 adds what the EXPLAIN visualizer needs (decision 278):
   from the build tree, as before.
 - `tst_plugins` loads three fake plugins from `tests/support/fakefeature.cpp` (one good, one
   built for another API, one whose `initialize()` fails) and checks the refusals, commands,
-  settings and messages; then it loads the sample plugin.
+  settings and messages; then it loads the sample plugin. Without sessions: none listed, no
+  connection.
 - **The sample plugin** (`examples/sample-plugin`, open, GPL), built with the tests against
   `Owl::Plugin` alone, never installed: a setting and a command that shows it, and **Sample:
   Describe Statement**, which runs the statement under the cursor as
   `SELECT * FROM (…) WHERE 1 = 0` and shows the columns it returns in a result tab of its own
-  QML module (`OwlSql.Examples.Sample`, importing `OwlSql.Theme` and `OwlSql.Style`).
+  QML module (`OwlSql.Examples.Sample`, importing `OwlSql.Theme` and `OwlSql.Style`). To try it
+  in the app: `OWL_PLUGIN_DIR=build/debug/examples/plugins ./build/debug/src/owlsql`.
 - `tst_ui_smoke` loads the sample and the fake plugins: Describe Statement's tab and its model
   going away on the next run; row limits and errors; on a production session the refusal and
-  the guard dialog, declined and accepted (the fake plugin's `fake.run`). To try it in the app:
-  `OWL_PLUGIN_DIR=build/debug/examples/plugins ./build/debug/src/owlsql`.
+  the guard dialog, declined and accepted (the fake plugin's `fake.run`). Own connections on a
+  SQLite file (`pluginConnection`): the session opened for the plugin, statements, the bulk table
+  read, the window's guard on production, and `closed` when the session disconnects.
+- The conformance suite checks `ICatalog::tables()` against `table()` on every server.
 - The packages: `packaging/linux/check-deploy.py` requires `lib/libowlcore.so`; the smoke tests
   load the three drivers through it.
 
@@ -152,8 +176,10 @@ Plugin API 2 adds what the EXPLAIN visualizer needs (decision 278):
   shipped in the packages). Built. The sample gets a result tab with slice c.
 - **c.** Query tabs: running SQL on a tab's connection through its guard, result tabs: enough
   for the EXPLAIN visualizer, the first real plugin. Built. The list of sessions moved to d.
-- **d.** The list of sessions, workspace tabs, a plugin's own connections, sidebar entries, the
-  bulk catalog read:
+- **d1.** The list of sessions, a plugin's own connections, the catalog with the bulk table read.
+  Built.
+- **d2.** Workspace tabs with saved state (a placeholder when the plugin is missing), sidebar
+  entries:
   enough for the activity dashboard and the ERD.
 - **e.** The private repository builds the first closed plugin against a release tag;
   `owlsql-extras` packages later.

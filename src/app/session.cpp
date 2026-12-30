@@ -272,7 +272,8 @@ ConnectionWorker *Session::workerForTab(const QString &tabId, const QString &dat
     std::unique_ptr<ConnectionWorker> &worker = m_tabs[tabId];
     if (!worker) {
         worker = std::make_unique<ConnectionWorker>(m_driver);
-        watch(worker.get(), QStringLiteral("tab:") + tabId);
+        // Feature plugins' connections are named "plugin:<id>:<n>" (PluginManager).
+        watch(worker.get(), tabId.startsWith(u"plugin:") ? tabId : QStringLiteral("tab:") + tabId);
         openWorker(worker.get(), database.isEmpty() ? m_info.params.database : database);
     }
     return worker.get();

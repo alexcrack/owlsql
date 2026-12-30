@@ -455,6 +455,14 @@ public:
 > `routineCall()` (`SqlDialect`: changes unsupported, a generic drop and call);
 > `ObjectEditFeatures::routines`, `routineOptions`, `routineCharacteristics`, `replaceRoutine`,
 > `routineRename`, `routineOverloads`.
+>
+> **`coreApiVersion` 30 (feature plugins, decision 279):** `ICatalog::tables(container)` gives
+> every table, view and materialized view of a PostgreSQL schema or a MySQL / SQLite database,
+> each exactly as `table()` gives it, in `children()`'s order, for feature plugins that read a
+> whole schema (the ERD). PostgreSQL and MySQL read them in one set of catalog queries, and
+> `table()` is that read for one object, so the two can't drift; SQLite, and engines by default,
+> walk `children()` and call `table()`. The conformance suite checks they agree on every server.
+> (Versions 23–29 came with the other object editors, specs/database-objects.md.)
 
 ---
 

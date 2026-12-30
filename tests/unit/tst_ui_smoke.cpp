@@ -1660,6 +1660,97 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
     }
 
+    // A plugin's own connections (specs/plugins.md §3.3): the session opened for it, statements
+    // through the session's guard (a dialog over the window), the bulk table read, and the
+    // connection going when the session disconnects.
+    void pluginConnection()
+    {
+        owl::app::SessionManager *sessions = m_context->sessionManager();
+        owl::app::Settings *settings = m_context->settings();
+        auto *commands = owl::app::CommandRegistry::instance();
+        static QTemporaryDir files;
+        const QString file = files.filePath(u"plugin.db"_s);
+        if (QFile db(file); !db.exists()) // SQLite sessions open existing files
+            QVERIFY(db.open(QIODevice::WriteOnly));
+        const auto addLite = [&](const QString &name, const QString &level) {
+            QVariantMap d = sessions->newDraft(u"sqlite"_s, QString());
+            d.insert(u"name"_s, name);
+            d.insert(u"level"_s, level);
+            QVariantMap v = d.value(u"values"_s).toMap();
+            v.insert(u"database"_s, file);
+            d.insert(u"values"_s, v);
+            return sessions->save(d).value(u"id"_s).toString();
+        };
+        static QString devId;
+        static QString prodId;
+        if (devId.isEmpty()) {
+            devId = addLite(u"own-dev"_s, u"dev"_s);
+            prodId = addLite(u"own-prod"_s, u"prod"_s);
+            QVERIFY(!devId.isEmpty() && !prodId.isEmpty());
+        }
+
+        QQmlApplicationEngine engine;
+        owl::theme::IconProvider::install(engine);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &e : errors)
+                warnings << e.toString();
+        });
+        engine.loadFromModule("OwlSql.Ui", "Main");
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const auto fake
+            = [&](const QString &command, const QString &key = {}, const QString &value = {}) {
+                  settings->setValue(u"fake.outcome"_s, QString());
+                  if (!key.isEmpty())
+                      settings->setValue(u"fake."_s + key, value);
+                  commands->trigger(u"fake."_s + command);
+              };
+        const auto outcome = [&] {
+            return settings->value(u"fake.outcome"_s).toString();
+        };
+
+        // The session isn't open: the host opens it for the plugin.
+        QCOMPARE(sessions->state(devId), QString());
+        fake(u"open"_s, u"session"_s, u"own-dev"_s);
+        QTRY_COMPARE(outcome(), u"opened"_s);
+        QCOMPARE(sessions->state(devId), u"connected"_s);
+        fake(u"sessions"_s);
+        QTRY_VERIFY2(outcome().contains(u"own-dev:dev:1"_s), qPrintable(outcome()));
+        QVERIFY(outcome().contains(u"own-prod:prod:0"_s));
+
+        fake(u"runOwn"_s, u"sql"_s, u"CREATE TABLE parent (id INTEGER PRIMARY KEY)"_s);
+        QTRY_VERIFY2(outcome().startsWith(u"rows:0"_s), qPrintable(outcome()));
+        fake(u"runOwn"_s, u"sql"_s,
+             u"CREATE TABLE child (id INTEGER PRIMARY KEY, "
+             u"parent_id INTEGER REFERENCES parent (id))"_s);
+        QTRY_VERIFY2(outcome().startsWith(u"rows:0"_s), qPrintable(outcome()));
+        fake(u"tables"_s, u"container"_s, u"main"_s);
+        QTRY_COMPARE(outcome(), u"tables:child,parent"_s);
+        fake(u"close"_s);
+
+        // Production: a write asks over the window, an unbounded one is refused.
+        fake(u"open"_s, u"session"_s, u"own-prod"_s);
+        QTRY_COMPARE(outcome(), u"opened"_s);
+        auto *guard = window->findChild<QObject *>(u"pluginGuardDialog"_s);
+        QVERIFY(guard);
+        fake(u"runOwn"_s, u"sql"_s, u"DELETE FROM child"_s);
+        QTRY_VERIFY2(outcome().startsWith(u"error:Permission:"_s), qPrintable(outcome()));
+        fake(u"runOwn"_s, u"sql"_s, u"DELETE FROM child WHERE id = 1"_s);
+        QTRY_VERIFY(guard->property("opened").toBool());
+        QTest::qWait(150);
+        saveShot(window, u"plugin-guard"_s);
+        QVERIFY(QMetaObject::invokeMethod(guard, "accept"));
+        QTRY_VERIFY2(outcome().startsWith(u"rows:0"_s), qPrintable(outcome()));
+
+        // Disconnecting the session closes the plugin's connection.
+        sessions->close(prodId);
+        QTRY_COMPARE(outcome(), u"closed"_s);
+        sessions->close(devId);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
+    }
+
     void settingsDialog_data()
     {
         QTest::addColumn<ThemeManager::Mode>("mode");

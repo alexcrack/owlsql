@@ -4,6 +4,7 @@
 // calls runConformance().
 #pragma once
 
+#include "owl/core/catalog.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/driver.h"
 
@@ -47,6 +48,13 @@ struct Fixtures
     // drop it again
     QString createWalkTable;
     QString dropWalkTable;
+    // ICatalog::tables() (decision 279): statements that make a container of its own (a schema or
+    // database named owl_conf_tables, renamed per run) with a table `parent`, a table `child`
+    // with a foreign key to it, an index, a check and a trigger, and a view; statements that drop
+    // it; and its catalog path.
+    QStringList createTablesContainer;
+    QStringList dropTablesContainer;
+    std::function<ObjectPath(const QString &name)> tablesContainer;
 };
 
 int runConformance(int argc, char **argv, const Fixtures &fixtures);

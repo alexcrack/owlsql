@@ -8,8 +8,12 @@
 #include "owl/core/version.h"
 #include "owl/plugin/featureplugin.h"
 #include "queryrunner.h"
+#include "session.h"
+#include "sessionmanager.h"
+#include "sessionstore.h"
 #include "settings.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QJSEngine>
 #include <QJsonObject>
@@ -28,6 +32,7 @@ using namespace Qt::StringLiterals;
 
 Q_STATIC_LOGGING_CATEGORY(lcPlugins, "owlsql.plugins")
 
+using plugin::ConnectionRequest;
 using plugin::IFeaturePlugin;
 using plugin::IPluginHost;
 using plugin::PluginCommand;
@@ -36,6 +41,7 @@ using plugin::QueryRequest;
 using plugin::QueryResult;
 using plugin::QueryTabInfo;
 using plugin::ResultTab;
+using plugin::SessionSummary;
 
 namespace {
 constexpr int NoPreviewLimit = std::numeric_limits<int>::max() / 2;
@@ -134,6 +140,36 @@ public:
         return m_manager->addResultTab(tabId, tab);
     }
 
+    QList<SessionSummary> sessions() const override { return m_manager->sessionSummaries(); }
+    void onSessionsChanged(std::function<void()> changed) override
+    {
+        if (changed)
+            m_manager->m_sessionWatchers.append(std::move(changed));
+    }
+    quint64 openConnection(const ConnectionRequest &request) override
+    {
+        return m_manager->openConnection(m_id, request);
+    }
+    void closeConnection(quint64 connection) override
+    {
+        if (m_manager->m_connections.value(connection).pluginId == m_id)
+            m_manager->closeConnection(connection);
+    }
+    void readChildren(quint64 connection, const ObjectPath &path,
+                      std::function<void(const Result<QList<ObjectNode>> &)> done) override
+    {
+        m_manager->readCatalog<QList<ObjectNode>>(
+            connection, [path](ICatalog &catalog) { return catalog.children(path); },
+            std::move(done));
+    }
+    void readTables(quint64 connection, const ObjectPath &container,
+                    std::function<void(const Result<QList<TableDef>> &)> done) override
+    {
+        m_manager->readCatalog<QList<TableDef>>(
+            connection, [container](ICatalog &catalog) { return catalog.tables(container); },
+            std::move(done));
+    }
+
     // After a successful initialize(): the commands go to the registry.
     void commitCommands()
     {
@@ -164,12 +200,26 @@ private:
     bool m_committed = false;
 };
 
-PluginManager::PluginManager(CommandRegistry *commands, Settings *settings, QObject *parent)
+PluginManager::PluginManager(CommandRegistry *commands, Settings *settings, SessionStore *store,
+                             SessionManager *sessions, QObject *parent)
     : QObject(parent)
     , m_registry(commands)
     , m_settings(settings)
+    , m_store(store)
+    , m_sessions(sessions)
 {
     connect(m_registry, &CommandRegistry::triggered, this, &PluginManager::run);
+    if (m_store)
+        connect(m_store, &SessionStore::changed, this, &PluginManager::notifySessionsChanged);
+    if (m_sessions) {
+        connect(m_sessions, &SessionManager::sessionStateChanged, this,
+                [this](const QString &sessionId) {
+                    updateConnections(sessionId);
+                    notifySessionsChanged();
+                });
+        connect(m_sessions, &SessionManager::sessionFailed, this,
+                [this](const QString &sessionId) { updateConnections(sessionId); });
+    }
 }
 
 PluginManager::~PluginManager()
@@ -267,6 +317,9 @@ void PluginManager::shutdown()
     const auto queries = std::exchange(m_queries, {});
     for (const auto &query : queries)
         delete query->job.data();
+    for (const quint64 id : m_connections.keys())
+        closeConnection(id);
+    m_sessionWatchers.clear();
     for (const QString &tabId : m_tabs.keys())
         clearResultTabs(tabId);
     for (Loaded &loaded : std::ranges::reverse_view(m_loaded))
@@ -305,21 +358,36 @@ quint64 PluginManager::runQuery(const QueryRequest &request)
     auto query = std::make_shared<Query>();
     query->request = request;
     m_queries.insert(id, query);
-    QueryRunner *runner = QueryRunner::forTab(request.tabId);
-    if (m_shutDown || !runner) {
-        finishQuery(id, hostError(DbError::Category::Other, tr("No such query tab")));
-        return id;
+    const QVariantList statements{QVariantMap{{u"sql"_s, request.sql}, {u"start"_s, 0}}};
+    QVariantMap review;
+    QString sessionId;
+    if (request.connection != 0) {
+        const Connection c = m_connections.value(request.connection);
+        if (m_shutDown || !c.worker || !m_sessions) {
+            finishQuery(id, hostError(DbError::Category::Connection, tr("No such connection")));
+            return id;
+        }
+        sessionId = c.sessionId;
+        review = QueryRunner::review(m_sessions->dialectOf(sessionId),
+                                     m_sessions->safetyLevelOf(sessionId), statements);
+    } else {
+        QueryRunner *runner = QueryRunner::forTab(request.tabId);
+        if (m_shutDown || !runner) {
+            finishQuery(id, hostError(DbError::Category::Other, tr("No such query tab")));
+            return id;
+        }
+        sessionId = runner->sessionId();
+        // The tab's safety guard (QueryRunner::review(), sql-editor.md §9).
+        review = runner->review(statements);
     }
-    // The tab's safety guard (QueryRunner::review(), sql-editor.md §9).
-    const QVariantMap review
-        = runner->review({QVariantMap{{u"sql"_s, request.sql}, {u"start"_s, 0}}});
     if (review.value(u"blocked"_s).toBool()) {
         finishQuery(id,
                     hostError(DbError::Category::Permission,
                               tr("A write without WHERE isn't run on a production session")));
     } else if (review.value(u"confirm"_s).toBool()) {
         query->awaitingGuard = true;
-        emit guardRequested(static_cast<int>(id), request.tabId, review);
+        emit guardRequested(static_cast<int>(id),
+                            request.connection != 0 ? QString() : request.tabId, sessionId, review);
     } else {
         startQuery(id);
     }
@@ -342,13 +410,24 @@ void PluginManager::answerGuard(int requestId, bool run)
 void PluginManager::startQuery(quint64 id)
 {
     const auto query = m_queries.value(id);
-    QueryRunner *runner = query ? QueryRunner::forTab(query->request.tabId) : nullptr;
-    ConnectionWorker *worker = runner ? runner->pluginWorker() : nullptr;
+    if (!query)
+        return;
+    ConnectionWorker *worker = nullptr;
+    ExecOptions options;
+    if (query->request.connection != 0) {
+        const Connection c = m_connections.value(query->request.connection);
+        const Session *session = m_sessions ? m_sessions->session(c.sessionId) : nullptr;
+        worker = session ? c.worker.data() : nullptr;
+        if (worker)
+            options = session->defaultExecOptions();
+    } else if (QueryRunner *runner = QueryRunner::forTab(query->request.tabId)) {
+        worker = runner->pluginWorker();
+        options = runner->execOptions();
+    }
     if (!worker) {
         finishQuery(id, hostError(DbError::Category::Connection, tr("Not connected")));
         return;
     }
-    ExecOptions options = runner->execOptions();
     const qsizetype maxRows = qMax<qsizetype>(0, query->request.maxRows);
     options.fetchChunk = maxRows + 1; // one more: whether there are more
     options.previewLimitBytes = NoPreviewLimit;
@@ -423,6 +502,143 @@ void PluginManager::finishQuery(quint64 id, const std::optional<DbError> &error)
                 query->request.done(query->result);
         },
         Qt::QueuedConnection);
+}
+
+void PluginManager::later(std::function<void()> call)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, call = std::move(call)] {
+            if (!m_shutDown)
+                call();
+        },
+        Qt::QueuedConnection);
+}
+
+QList<SessionSummary> PluginManager::sessionSummaries() const
+{
+    QList<SessionSummary> out;
+    if (!m_store)
+        return out;
+    for (const SessionInfo &info : m_store->sessions()) {
+        out.append({.id = info.id,
+                    .name = info.name,
+                    .driver = info.driverId,
+                    .level = safetyLevelName(info.safetyLevel),
+                    .database = info.params.database,
+                    .connected = m_sessions && m_sessions->state(info.id) == u"connected"_s,
+                    .readOnly = info.options.readOnly});
+    }
+    return out;
+}
+
+void PluginManager::notifySessionsChanged()
+{
+    if (m_shutDown)
+        return;
+    const QList<std::function<void()>> watchers = m_sessionWatchers;
+    for (const auto &watcher : watchers)
+        watcher();
+}
+
+quint64 PluginManager::openConnection(const QString &pluginId, const ConnectionRequest &request)
+{
+    const quint64 id = ++m_nextConnection;
+    const auto failLater = [this, id, opened = request.opened](const DbError &error) {
+        if (opened)
+            later([id, opened, error] { opened(id, error); });
+    };
+    if (m_shutDown || !m_store || !m_sessions || !m_store->session(request.sessionId)) {
+        failLater(hostError(DbError::Category::Other, tr("No such session")));
+        return id;
+    }
+    m_connections.insert(id,
+                         {.pluginId = pluginId,
+                          .sessionId = request.sessionId,
+                          .database = request.database,
+                          .key = u"plugin:%1:%2"_s.arg(pluginId).arg(id),
+                          .opened = request.opened,
+                          .closed = request.closed,
+                          .worker = {},
+                          .open = false});
+    if (m_sessions->state(request.sessionId) == u"connected"_s)
+        updateConnections(request.sessionId);
+    else
+        m_sessions->open(request.sessionId); // asks for a password as usual
+    return id;
+}
+
+void PluginManager::updateConnections(const QString &sessionId)
+{
+    if (!m_sessions)
+        return;
+    const QString state = m_sessions->state(sessionId);
+    Session *session = m_sessions->session(sessionId);
+    for (const quint64 id : m_connections.keys()) {
+        Connection &c = m_connections[id];
+        if (c.sessionId != sessionId)
+            continue;
+        if (c.open) { // it goes with the session's connections
+            if (state != u"connected"_s || !c.worker) {
+                if (const auto closed = c.closed)
+                    later(closed);
+                m_connections.remove(id);
+            }
+            continue;
+        }
+        if (state == u"connected"_s && session) {
+            c.worker = session->workerForTab(c.key, c.database);
+            c.open = c.worker != nullptr;
+            if (const auto opened = c.opened; opened && c.open)
+                later([id, opened] { opened(id, std::nullopt); });
+            if (c.open)
+                continue;
+        } else if (state != u"failed"_s && !state.isEmpty()) {
+            continue; // connecting, or asking for a password or host key
+        }
+        const QString error = m_sessions->info(sessionId).value(u"error"_s).toString();
+        if (const auto opened = c.opened) {
+            const DbError e = hostError(DbError::Category::Connection,
+                                        error.isEmpty() ? tr("Not connected") : error);
+            later([id, opened, e] { opened(id, e); });
+        }
+        m_connections.remove(id);
+    }
+}
+
+void PluginManager::closeConnection(quint64 id)
+{
+    const Connection c = m_connections.take(id);
+    if (!c.open || !m_sessions)
+        return;
+    if (Session *session = m_sessions->session(c.sessionId))
+        session->releaseTab(c.key); // nothing with the "single connection" option
+}
+
+template<typename T>
+void PluginManager::readCatalog(quint64 connection, std::function<Result<T>(ICatalog &)> task,
+                                std::function<void(const Result<T> &)> done)
+{
+    if (!done)
+        return;
+    const Connection c = m_connections.value(connection);
+    if (m_shutDown || !c.worker) {
+        later([done] { done(fail(DbError::Category::Connection, tr("No such connection"))); });
+        return;
+    }
+    const QPointer<PluginManager> self(this);
+    c.worker->runTask([self, task = std::move(task), done = std::move(done)](IConnection *conn) {
+        Result<T> result = conn
+            ? task(conn->catalog())
+            : Result<T>(fail(DbError::Category::Connection, tr("Not connected")));
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [self, done, result = std::move(result)] {
+                if (self && !self->m_shutDown)
+                    done(result);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 bool PluginManager::addResultTab(const QString &tabId, const ResultTab &tab)

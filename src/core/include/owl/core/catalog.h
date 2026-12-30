@@ -694,6 +694,12 @@ public:
     virtual Result<QList<ObjectNode>> children(const ObjectPath &path) = 0;
     // A table, view or materialized view.
     virtual Result<TableDef> table(const ObjectPath &path) = 0;
+    // Every table, view and materialized view in `container` (a PostgreSQL schema, a MySQL or
+    // SQLite database), each as table() gives it, in children()'s order: tables, views, then
+    // materialized views, each by name; system ones left out. For whole-schema readers (feature
+    // plugins: the ERD, decision 279). Engines read them together where they can; by default
+    // children() and table() for each.
+    virtual Result<QList<TableDef>> tables(const ObjectPath &container);
     // CREATE … text for the DDL tab: tables include their indexes, triggers and comments.
     virtual Result<QString> ddl(const ObjectPath &path) = 0;
     // Fills schema / table / tableColumn of result columns that carry only the engine's ids

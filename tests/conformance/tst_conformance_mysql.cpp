@@ -43,5 +43,20 @@ int main(int argc, char *argv[])
     f.writeStatement = u"CREATE TEMPORARY TABLE owl_conf_ro (x INT)"_s;
     f.createWalkTable = u"CREATE TABLE owl_conf_walk (id INT PRIMARY KEY)"_s;
     f.dropWalkTable = u"DROP TABLE IF EXISTS owl_conf_walk"_s;
+    f.createTablesContainer = {
+        u"CREATE DATABASE owl_conf_tables"_s,
+        u"CREATE TABLE owl_conf_tables.parent (id INT PRIMARY KEY, "
+        u"name VARCHAR(50) NOT NULL UNIQUE)"_s,
+        u"CREATE TABLE owl_conf_tables.child (id INT AUTO_INCREMENT PRIMARY KEY, parent_id INT, "
+        u"qty INT, CONSTRAINT child_parent FOREIGN KEY (parent_id) "
+        u"REFERENCES owl_conf_tables.parent (id) ON DELETE CASCADE, "
+        u"CONSTRAINT child_qty_positive CHECK (qty > 0), INDEX child_qty (qty))"_s,
+        u"CREATE TRIGGER owl_conf_tables.child_touch BEFORE INSERT ON owl_conf_tables.child "
+        u"FOR EACH ROW SET NEW.qty = NEW.qty"_s,
+        u"CREATE VIEW owl_conf_tables.child_view AS SELECT id, qty FROM owl_conf_tables.child"_s};
+    f.dropTablesContainer = {u"DROP DATABASE IF EXISTS owl_conf_tables"_s};
+    f.tablesContainer = [](const QString &name) {
+        return owl::ObjectPath{{{.kind = owl::kind::Database, .name = name, .oid = {}}}};
+    };
     return owl::conformance::runConformance(argc, argv, f);
 }

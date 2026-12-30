@@ -5,6 +5,10 @@
 //   (shows a message); a command outside the prefix and a duplicate are refused. "fake.run"
 //   runs the setting "fake.sql" on the current query tab (2 rows at most) and writes what came
 //   of it to "fake.outcome": "rows:<n> truncated:<0|1> columns:<a,b>" or "error:<category>:<msg>".
+//   Own connections: "fake.open" opens one on the session named in "fake.session" ("opened",
+//   later "closed"), "fake.runOwn" runs "fake.sql" on it, "fake.tables" reads the tables of the
+//   database named in "fake.container" ("tables:<a,b>"), "fake.close" closes it, and
+//   "fake.sessions" lists the sessions ("<name>:<level>:<0|1 connected>;…").
 
 #include "owl/plugin/featureplugin.h"
 
@@ -75,6 +79,23 @@ public:
                                  .category = QStringLiteral("Fake"),
                                  .defaultShortcut = {},
                                  .run = [this] { run(); }})
+            && host->addSetting({.key = QStringLiteral("session"),
+                                 .defaultValue = QString(),
+                                 .label = QStringLiteral("Session"),
+                                 .description = {}})
+            && host->addSetting({.key = QStringLiteral("container"),
+                                 .defaultValue = QString(),
+                                 .label = QStringLiteral("Container"),
+                                 .description = {}})
+            && command(QStringLiteral("fake.open"), [this] { open(); })
+            && command(QStringLiteral("fake.runOwn"), [this] { runOwn(); })
+            && command(QStringLiteral("fake.tables"), [this] { tables(); })
+            && command(QStringLiteral("fake.close"),
+                       [this] {
+                           m_host->closeConnection(m_connection);
+                           m_connection = 0;
+                       })
+            && command(QStringLiteral("fake.sessions"), [this] { listSessions(); })
             // Refused: outside the prefix, a built-in id, a duplicate.
             && !host->addCommand({.id = QStringLiteral("other.cmd"),
                                   .title = {},
@@ -98,9 +119,86 @@ public:
     void shutdown() override { qputenv("OWL_FAKE_FEATURE_SHUTDOWN", "1"); }
 
 private:
-    void run()
+    bool command(const QString &id, std::function<void()> run)
     {
-        m_host->runQuery({.tabId = m_host->currentQueryTab().tabId,
+        return m_host->addCommand({.id = id,
+                                   .title = id,
+                                   .category = QStringLiteral("Fake"),
+                                   .defaultShortcut = {},
+                                   .run = std::move(run)});
+    }
+
+    void setOutcome(const QString &outcome)
+    {
+        m_host->setSetting(QStringLiteral("outcome"), outcome);
+    }
+
+    static QString errorText(const owl::DbError &error)
+    {
+        return QStringLiteral("error:%1:%2")
+            .arg(owl::DbError::categoryName(error.category), error.message);
+    }
+
+    void open()
+    {
+        const QString name = m_host->setting(QStringLiteral("session")).toString();
+        QString id;
+        for (const owl::plugin::SessionSummary &s : m_host->sessions()) {
+            if (s.name == name)
+                id = s.id;
+        }
+        m_host->openConnection(
+            {.sessionId = id,
+             .database = {},
+             .opened =
+                 [this](quint64 connection, const std::optional<owl::DbError> &error) {
+                     if (error) {
+                         setOutcome(errorText(*error));
+                         return;
+                     }
+                     m_connection = connection;
+                     setOutcome(QStringLiteral("opened"));
+                 },
+             .closed =
+                 [this] {
+                     m_connection = 0;
+                     setOutcome(QStringLiteral("closed"));
+                 }});
+    }
+
+    void runOwn() { run(m_connection); }
+
+    void tables()
+    {
+        const owl::ObjectPath container{
+            {{.kind = owl::kind::Database,
+              .name = m_host->setting(QStringLiteral("container")).toString(),
+              .oid = {}}}};
+        m_host->readTables(m_connection, container,
+                           [this](const owl::Result<QList<owl::TableDef>> &result) {
+                               if (!result) {
+                                   setOutcome(errorText(result.error()));
+                                   return;
+                               }
+                               QStringList names;
+                               for (const owl::TableDef &t : *result)
+                                   names << t.name;
+                               setOutcome(QStringLiteral("tables:") + names.join(u','));
+                           });
+    }
+
+    void listSessions()
+    {
+        QStringList out;
+        for (const owl::plugin::SessionSummary &s : m_host->sessions())
+            out << QStringLiteral("%1:%2:%3").arg(s.name, s.level).arg(s.connected ? 1 : 0);
+        setOutcome(out.join(u';'));
+    }
+
+    void run(quint64 connection = 0)
+    {
+        m_host->runQuery({.tabId = connection != 0 ? QString() : m_host->currentQueryTab().tabId,
+                          .connection = connection,
                           .sql = m_host->setting(QStringLiteral("sql")).toString(),
                           .maxRows = 2,
                           .done = [this](const owl::plugin::QueryResult &result) {
@@ -124,6 +222,7 @@ private:
     }
 
     IPluginHost *m_host = nullptr;
+    quint64 m_connection = 0;
 };
 
 #include "fakefeature.moc"
