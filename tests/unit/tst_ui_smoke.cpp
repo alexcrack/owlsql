@@ -573,8 +573,8 @@ private slots:
         const int tabsBeforePlugin = window->property("tabCount").toInt();
         QVERIFY(QMetaObject::invokeMethod(listTables, "triggered"));
         QTRY_COMPARE(window->property("tabCount").toInt(), tabsBeforePlugin + 1);
-        QQuickItem *tablesList = nullptr;
-        QTRY_VERIFY((tablesList = findItem(window->contentItem(), u"sampleTablesList"_s)));
+        QTRY_VERIFY(findItem(window->contentItem(), u"sampleTablesList"_s));
+        QQuickItem *tablesList = findItem(window->contentItem(), u"sampleTablesList"_s);
         QTRY_VERIFY2(tablesList->property("count").toInt() == 5, // and the view
                      qPrintable(findItem(window->contentItem(), u"sampleTablesMessage"_s)
                                     ->property("text")
@@ -1818,15 +1818,15 @@ private slots:
             QVERIFY(window);
             QVERIFY(QTest::qWaitForWindowExposed(window));
             QCOMPARE(window->property("tabCount").toInt(), 2);
-            QQuickItem *missing = nullptr;
-            QTRY_VERIFY((missing = findItem(window->contentItem(), u"pluginTabMissing"_s)));
+            QTRY_VERIFY(findItem(window->contentItem(), u"pluginTabMissing"_s));
+            QQuickItem *missing = findItem(window->contentItem(), u"pluginTabMissing"_s);
             QVERIFY(missing->isVisible());
             QTest::qWait(100);
             saveShot(window, u"plugin-missing"_s);
 
             window->setProperty("currentTab", 1);
-            QQuickItem *load = nullptr;
-            QTRY_VERIFY((load = findItem(window->contentItem(), u"sampleTablesLoad"_s)));
+            QTRY_VERIFY(findItem(window->contentItem(), u"sampleTablesLoad"_s));
+            QQuickItem *load = findItem(window->contentItem(), u"sampleTablesLoad"_s);
             QTRY_VERIFY(load->isVisible());
             QCOMPARE(load->property("text").toString(), u"Read Tables"_s);
             QVERIFY(
