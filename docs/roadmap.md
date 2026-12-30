@@ -232,7 +232,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 - [ ] Feature plugins (specs/plugins.md, decisions 267, 276): a narrow plugin interface
   (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
   API number, added to `PLUGIN-INTERFACE`; the app layer stays static.
-  - [x] a. OwlCore as a shared library; the drivers, tests and Linux packages use it.
+  - [x] a. OwlCore as a shared library; the drivers, tests and Linux packages use it — #112.
   - [ ] b. The plugin interface and loader, commands and settings; a fake plugin in the tests;
     the sample plugin.
   - [ ] c. Sessions, running SQL, result tabs (enough for the EXPLAIN visualizer).
