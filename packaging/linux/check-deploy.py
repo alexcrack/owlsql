@@ -22,6 +22,7 @@ MAX_GLIBC = tuple(int(p) for p in os.environ.get("OWL_MAX_GLIBC", "2.35").split(
 REQUIRED = [
     "bin/owlsql",
     "bin/qt.conf",
+    "lib/libowlcore.so",
     "lib/libQt6Core.so.6",
     "lib/libQt6Quick.so.6",
     "lib/libQt6QuickControls2Basic.so.6",

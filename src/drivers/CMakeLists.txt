@@ -17,6 +17,8 @@ function(owl_add_driver_plugin target)
     # macOS builds come with their signed builds.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         install(TARGETS ${target} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/owlsql/drivers)
+        # libowlcore in <prefix>/lib, two levels up.
+        set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN/../..")
     endif()
 endfunction()
 

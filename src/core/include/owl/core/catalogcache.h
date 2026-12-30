@@ -3,6 +3,7 @@
 
 #include "owl/core/catalog.h"
 #include "owl/core/dialect.h"
+#include "owl/core/owlcore_export.h"
 
 #include <QHash>
 #include <QObject>
@@ -16,7 +17,7 @@ class ConnectionWorker;
 // Lazily loaded catalog of one connection (driver-api.md §4, decision 050), for the object tree,
 // object tabs and completion. Lives on the main thread; loads run as tasks on the
 // ConnectionWorker. A load of something that is invalidated while it runs is dropped.
-class CatalogCache : public QObject
+class OWL_CORE_EXPORT CatalogCache : public QObject
 {
     Q_OBJECT
 

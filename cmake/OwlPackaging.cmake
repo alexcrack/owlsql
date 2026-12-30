@@ -56,7 +56,7 @@ set(CPACK_RPM_PACKAGE_GROUP "Applications/Databases")
 set(CPACK_RPM_PACKAGE_RELOCATABLE OFF)
 set(CPACK_RPM_PACKAGE_AUTOREQPROV ON)
 set(CPACK_RPM_SPEC_MORE_DEFINE
-    "%global __requires_exclude ^lib(Qt6|icu)[^ ]*\\\\.so.*$
+    "%global __requires_exclude ^lib(Qt6|icu|owlcore)[^ ]*\\\\.so.*$
 %global __provides_exclude_from ^${CMAKE_INSTALL_PREFIX}/.*$
 %define _build_id_links none")
 # /usr/bin, /usr/share and its directories belong to the system's packages, not OwlSql's.

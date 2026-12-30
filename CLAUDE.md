@@ -6,7 +6,7 @@ OwlSql is a desktop database client (PostgreSQL, MySQL / MariaDB, SQLite) in C++
 Design lives in `docs/`: `architecture.md`, `roadmap.md` (milestones and checkboxes),
 `decisions.md` (every design decision, numbered), and `specs/` (driver API, data grid, SQL editor,
 design system, app store, SSH tunnels, find in database, export and import, database objects,
-releases).
+releases, plugins).
 Read the relevant spec before changing a feature.
 
 ## Build, lint, test
@@ -53,10 +53,11 @@ cmake --preset package && cmake --build build/package --target package
 
 Layers, each a CMake target (`src/`):
 
-- **`core/` (OwlCore, QtCore only).** Driver API (`driver.h`), `ConnectionWorker` (one blocking
-  connection per worker thread; the UI never blocks), `QueryJob` / `ResultSet` streaming,
-  `Catalog` (introspection behind `ObjectPath`, a list of `{kind, name}`), `Dialect` (quoting,
-  types, DDL), `SqlTokenizer`. Errors travel as `Result<T>` (tl-expected) with `DbError`.
+- **`core/` (OwlCore, QtCore only, a shared library: specs/plugins.md).** Driver API (`driver.h`),
+  `ConnectionWorker` (one blocking connection per worker thread; the UI never blocks), `QueryJob` /
+  `ResultSet` streaming, `Catalog` (introspection behind `ObjectPath`, a list of `{kind, name}`),
+  `Dialect` (quoting, types, DDL), `SqlTokenizer`. Errors travel as `Result<T>` (tl-expected) with
+  `DbError`.
 - **`drivers/` (postgres, mysql, sqlite).** Plugins loaded with QPluginLoader from the
   `drivers/` output dir via `DriverRegistry`; each has a driver, catalog, dialect and value
   conversion, depends only on Core. Native client libraries (libpq, MariaDB Connector/C,
@@ -78,7 +79,8 @@ Layers, each a CMake target (`src/`):
   (welcome, object, structure, query tabs), saving and restoring tabs through `UiState`, and
   `handleCommand()` for every command.
 
-All QML modules are static libraries whose plugins are imported in `main.cpp`
+OwlCore is the only shared library (on Windows `owl_copy_core_dll()` puts it next to each
+executable). All QML modules are static libraries whose plugins are imported in `main.cpp`
 (`Q_IMPORT_QML_PLUGIN`); tests import the same plugins.
 
 Cross-cutting patterns:

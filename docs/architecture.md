@@ -104,4 +104,5 @@ owlsql/
 ```
 
 Module dependencies: `Ui → Style → Theme`, `Ui → App → Theme`, `App → Core` (planned); drivers
-depend only on Core. QML modules are static libraries with static plugins imported in `main.cpp`.
+depend only on Core. OwlCore is a shared library, used by the app, the drivers and feature plugins
+(specs/plugins.md); QML modules are static libraries with static plugins imported in `main.cpp`.

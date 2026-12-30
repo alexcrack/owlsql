@@ -32,6 +32,7 @@ target_link_libraries(owlsql PRIVATE
     Qt6::QuickControls2)
 
 owl_set_target_options(owlsql)
+owl_copy_core_dll(owlsql)
 
 set_target_properties(owlsql PROPERTIES
     OUTPUT_NAME owlsql
