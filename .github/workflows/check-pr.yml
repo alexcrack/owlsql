@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-name: CI
+name: Check PR
 
+# The pull request check: build, tests, format and clang-tidy on Linux, Windows and macOS. Runs on
+# pull requests that change more than docs, by hand on any branch (Actions → Check PR → Run
+# workflow), and weekly on develop: that keeps the caches pull requests start from (vcpkg, the
+# built dependencies, clang-tidy) fresh, and shows when something outside the repository broke
+# the build (decision 275).
 on:
-  push:
-    # develop: where pull requests land; master: the latest stable release; release/X.Y: a
-    # release's RCs and patches (decision 270).
-    branches: [develop, master, 'release/**']
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  schedule:
+    - cron: '0 3 * * 1' # Mondays, 03:00 UTC, on the default branch (develop)
   workflow_dispatch:
 
 permissions:

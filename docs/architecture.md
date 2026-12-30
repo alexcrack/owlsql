@@ -86,7 +86,7 @@ key, agent; `~/.ssh/config` and jump hosts — libssh, decisions 229–233, spec
 ```
 owlsql/
 ├── CMakeLists.txt  CMakePresets.json  vcpkg.json
-├── .github/workflows/ci.yml
+├── .github/workflows/        # check-pr.yml, packages.yml, prepare-release.yml, release.yml
 ├── src/
 │   ├── main.cpp         # executable: CLI options, single instance, AppContext, QML engine
 │   ├── core/            # OwlCore (QtCore only) — version now; Driver API in M1

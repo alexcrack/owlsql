@@ -102,7 +102,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
 
 ## Carried over from M0
 - [ ] Windows CI pins aqtinstall to an unreleased commit (Qt 6.12 layout) — switch back to a
-  release (> 3.3.0) when available (`.github/workflows/ci.yml` TODO).
+  release (> 3.3.0) when available (`.github/workflows/check-pr.yml` TODO).
 - [x] Merged feature branches remain on GitHub — "Automatically delete head branches" is on; older
   merged branches are deleted after 1.0.
 - [ ] Crash reporting library — decide before 1.0 (decision 070).
