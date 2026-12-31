@@ -25,6 +25,9 @@ set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_STRIP_FILES ON)
 set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_SOURCE_DIR}/packaging/linux/cpack-linux.cmake")
 set(CPACK_GENERATOR DEB RPM External)
+# One install of everything but the components left out of it (the plugin SDK: cmake/OwlSdk.cmake),
+# staged as one tree: the AppImage script expects <staging>/<prefix>/bin/owlsql.
+set(CPACK_MONOLITHIC_INSTALL ON)
 
 # The AppImage (packaging/linux/cpack-appimage.cmake). The External generator also writes its
 # metadata, <package>.json, next to the packages.

@@ -1,0 +1,36 @@
+# The OwlSql plugin SDK (OwlSql's docs/specs/plugins.md §5): find_package(OwlSqlPlugin).
+#
+#   Owl::Plugin           the feature plugin interface; link it (it brings Owl::Core and QtCore)
+#   OWL_PLUGIN_API_VERSION  the plugin API number this SDK's OwlSql loads (the plugin's JSON
+#                         "pluginApi" must equal it)
+#   OWL_CORE_API_VERSION  OwlCore's API number
+#   OWL_SDK_QML_DIR       OwlSql.Theme and OwlSql.Style for qmllint: give it as a QML module's
+#                         IMPORT_PATH
+#   owl_add_feature_plugin(<target> CLASS_NAME <class> [OUTPUT_DIRECTORY <dir>] SOURCES ...)
+#                         a plugin library linking Owl::Plugin (qt_add_plugin)
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Qt6 6.12 COMPONENTS Core)
+
+include("${CMAKE_CURRENT_LIST_DIR}/OwlSqlPluginTargets.cmake")
+
+set(OWL_PLUGIN_API_VERSION @OWL_SDK_PLUGIN_API@)
+set(OWL_CORE_API_VERSION @OWL_SDK_CORE_API@)
+set_and_check(OWL_SDK_QML_DIR "${PACKAGE_PREFIX_DIR}/qml")
+
+function(owl_add_feature_plugin target)
+    cmake_parse_arguments(ARG "" "CLASS_NAME;OUTPUT_DIRECTORY" "SOURCES" ${ARGN})
+    if(NOT ARG_CLASS_NAME)
+        message(FATAL_ERROR "owl_add_feature_plugin(${target}): CLASS_NAME is required")
+    endif()
+    qt_add_plugin(${target} CLASS_NAME ${ARG_CLASS_NAME} ${ARG_SOURCES})
+    target_link_libraries(${target} PRIVATE Owl::Plugin)
+    if(ARG_OUTPUT_DIRECTORY)
+        set_target_properties(${target} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${ARG_OUTPUT_DIRECTORY}"
+            RUNTIME_OUTPUT_DIRECTORY "${ARG_OUTPUT_DIRECTORY}")
+    endif()
+endfunction()
+
+check_required_components(OwlSqlPlugin)

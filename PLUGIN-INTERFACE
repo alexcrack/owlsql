@@ -19,3 +19,7 @@ src/core/include/owl/core/value.h
 # Feature plugins (OWL_FEATURE_PLUGIN_IID, checked against owl::plugin::pluginApiVersion;
 # docs/specs/plugins.md), which may also use the driver plugin files above:
 src/plugin/include/owl/plugin/featureplugin.h
+#
+# The plugin SDK (cmake/OwlSdk.cmake, released as OwlSql-SDK-*.tar.gz) ships the files above
+# with libowlcore, and the QML type descriptions of OwlSql.Theme and OwlSql.Style, whose QML API
+# a plugin's QML may use (docs/specs/plugins.md §2, §5).

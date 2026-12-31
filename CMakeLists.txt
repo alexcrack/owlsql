@@ -46,6 +46,7 @@ set(QT_QML_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qml")
 include(OwlDependencies)
 
 add_subdirectory(src)
+include(OwlSdk)
 
 # Translations (decision 027): `cmake --build <dir> --target update_translations` runs lupdate.
 # English is the source language, so i18n/owlsql_en.ts only carries plural forms; real

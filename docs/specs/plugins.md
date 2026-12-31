@@ -1,10 +1,11 @@
 # Spec: Feature plugins
 
-Status: in progress (§6): slices a (OwlCore as a shared library), b (the interface's first
+Status: in progress (§7): slices a (OwlCore as a shared library), b (the interface's first
 version, the loader, the sample plugin), c (query tabs: statements and result tabs), d1
-(sessions, own connections, the catalog) and d2 (workspace tabs, sidebar entries) built.
-Decisions 267 (license and distribution), 276 (this spec), 277 (the first interface), 278 (query
-tabs), 279 (sessions and connections) and 280 (workspace tabs, sidebar entries).
+(sessions, own connections, the catalog), d2 (workspace tabs, sidebar entries) and e1 (the
+plugin SDK) built. Decisions 267 (license
+and distribution), 276 (this spec), 277 (the first interface), 278 (query tabs), 279 (sessions
+and connections), 280 (workspace tabs, sidebar entries) and 281 (building a closed plugin).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -166,7 +167,35 @@ Plugin API 4 adds the plugin's own place in the window (decision 280):
 - `PLUGIN-INTERFACE` lists the plugin headers, the QML modules' APIs and the published
   `.qmltypes`, with the driver API.
 
-## 5. Testing
+## 5. Building a closed plugin
+
+A closed plugin builds against **the plugin SDK** (decision 281), not OwlSql's sources: each
+release has `OwlSql-SDK-<version>-<build>-linux-x86_64.tar.gz` next to its packages, built in the
+same job from the same `libowlcore` (specs/releases.md §4). Windows and macOS SDKs come with
+those releases.
+
+- **Contents** (`cmake/OwlSdk.cmake`, the install component `sdk`, left out of the app's install
+  and packages):
+  - `include/owl/plugin/featureplugin.h` and the OwlCore headers `PLUGIN-INTERFACE` lists (none
+    includes another OwlCore header), and tl-expected's single header, so the SDK needs nothing
+    from vcpkg;
+  - `lib/libowlcore`, for linking; at run time the plugin uses the copy OwlSql ships;
+  - `lib/cmake/OwlSqlPlugin`: `find_package(OwlSqlPlugin)` gives `Owl::Plugin` (which brings
+    `Owl::Core` and QtCore), `OWL_PLUGIN_API_VERSION`, `OWL_CORE_API_VERSION`,
+    `OWL_SDK_QML_DIR` and `owl_add_feature_plugin(<target> CLASS_NAME … SOURCES …)`; its version
+    file accepts the same minor release only;
+  - `qml/OwlSql/{Theme,Style}`: their `qmldir`, `.qmltypes` and QML, so a plugin's qmllint knows
+    the app's modules (`IMPORT_PATH "${OWL_SDK_QML_DIR}"`; §2);
+  - `licenses/`: OwlSql's license, the Plugin Exception, `PLUGIN-INTERFACE`, tl-expected's.
+- **Building it**: `cmake --build <build> --target sdk` installs it into `<build>/sdk/` and packs
+  the archive; `cmake --install <build> --component sdk --prefix <dir>` installs it anywhere. A
+  development build's SDK comes from a local build, or from the Linux packages workflow run by
+  hand on a branch (its artifact).
+- **Checked**: `tst_sdk_sample` installs it into a throwaway directory and builds the sample
+  plugin against it alone, with `-Werror`, and lints its QML against the SDK's descriptions; the
+  sample's `CMakeLists.txt` builds either way.
+
+## 6. Testing
 
 - The tests and the app link the shared OwlCore; the conformance tests load the driver plugins
   from the build tree, as before.
@@ -194,7 +223,7 @@ Plugin API 4 adds the plugin's own place in the window (decision 280):
 - The packages: `packaging/linux/check-deploy.py` requires `lib/libowlcore.so`; the smoke tests
   load the three drivers through it.
 
-## 6. Slices
+## 7. Slices
 
 - **a.** OwlCore as a shared library; the drivers and tests link it; the Linux packages and the
   AppImage carry it. Built.
@@ -207,5 +236,7 @@ Plugin API 4 adds the plugin's own place in the window (decision 280):
   Built.
 - **d2.** Workspace tabs with saved state (a placeholder when the plugin is missing), sidebar
   entries: with d1, enough for the activity dashboard and the ERD. Built.
-- **e.** The private repository builds the first closed plugin against a release tag;
-  `owlsql-extras` packages later.
+- **e1.** The plugin SDK (§5), released next to the packages. Built.
+- **e2.** The private repository (`owlsql-extras`) builds the first closed plugin, the activity
+  dashboard, against the SDK: a development SDK until a release has plugin API 4, then that
+  release's. Its packages come with the packaging work.

@@ -3,6 +3,8 @@
 # (specs/plugins.md §2): the app, the drivers and feature plugins use one copy, and a closed plugin
 # may link it but not contain it (decision 267).
 
+include(GNUInstallDirs)
+
 # The version from git (cmake/OwlVersion.cmake): a generated source, so a new commit rebuilds only it.
 configure_file(src/version.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/src/version.cpp" @ONLY)
 
@@ -47,11 +49,13 @@ qt_add_library(owlcore SHARED
 )
 add_library(Owl::Core ALIAS owlcore)
 
+# Installed with the plugin SDK (cmake/OwlSdk.cmake), which carries tl-expected's header itself.
 target_include_directories(owlcore PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_BINARY_DIR}/include")
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 
-target_link_libraries(owlcore PUBLIC Qt6::Core tl::expected)
+target_link_libraries(owlcore PUBLIC Qt6::Core "$<BUILD_INTERFACE:tl::expected>")
 owl_set_target_options(owlcore)
 
 # Windows: every function is exported (on Linux and macOS they are by default); classes with
@@ -66,7 +70,6 @@ set_target_properties(owlcore PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 # Linux: next to Qt's libraries in <prefix>/lib, where bin/owlsql's $ORIGIN/../lib run path and the
 # drivers' (src/drivers/CMakeLists.txt) find it.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include(GNUInstallDirs)
     install(TARGETS owlcore LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 

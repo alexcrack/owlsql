@@ -28,6 +28,7 @@ build/debug/tests/unit/tst_ui_smoke sessionManager:light  # one Qt Test function
 ./build/debug/src/owlsql --gallery                        # component gallery
 cmake --preset package && cmake --build build/package --target package
                                           # Linux .deb, .rpm, AppImage (CPack; needs rpm, patchelf)
+cmake --build build/debug --target sdk    # the plugin SDK archive (specs/plugins.md §5)
 ```
 
 - **UI tests** need `QT_QPA_PLATFORM=offscreen` (a locked or missing display breaks them).
@@ -64,7 +65,9 @@ Layers, each a CMake target (`src/`):
   sqlite3), never QtSql. SSH tunnels and other connection plumbing stay out of drivers.
 - **`plugin/` (`Owl::Plugin`, headers only).** The feature plugin interface (`IFeaturePlugin`,
   `IPluginHost`; specs/plugins.md), implemented in the app by `PluginManager`; listed in
-  `PLUGIN-INTERFACE`, any change bumps `pluginApiVersion`. `examples/sample-plugin` uses it.
+  `PLUGIN-INTERFACE`, any change bumps `pluginApiVersion`. `examples/sample-plugin` uses it;
+  closed plugins build against the plugin SDK (`cmake/OwlSdk.cmake`), which `tst_sdk_sample`
+  checks by building the sample against it alone.
 - **`app/` (QML module `OwlSql.App`).** C++ exposed to QML. `AppContext` owns the long-lived
   services (`owlsql.db` via `AppDatabase` with SQL migrations in `app/migrations/owlsql/`, the
   stores, `SecretStore` on QtKeychain, `SessionManager`, `HistoryStore`, `Settings`,
