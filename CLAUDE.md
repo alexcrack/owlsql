@@ -6,7 +6,7 @@ OwlSql is a desktop database client (PostgreSQL, MySQL / MariaDB, SQLite) in C++
 Design lives in `docs/`: `architecture.md`, `roadmap.md` (milestones and checkboxes),
 `decisions.md` (every design decision, numbered), and `specs/` (driver API, data grid, SQL editor,
 design system, app store, SSH tunnels, find in database, export and import, database objects,
-releases, plugins).
+releases, plugins), and `plugin-ideas.md` (post-1.0 plugins, not specs yet).
 Read the relevant spec before changing a feature.
 
 ## Build, lint, test

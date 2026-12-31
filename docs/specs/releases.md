@@ -1,7 +1,7 @@
 # Spec: Versions, releases and packages
 
 Status: in progress (§6): versioning, the Linux packages and the release workflows built (slices
-a–c); the Snap to come. Decisions 267 (license and distribution), 270 (this spec), 271 (the
+a–c); the Snap postponed. Decisions 267 (license and distribution), 270 (this spec), 271 (the
 packages) and 272 (the release workflows).
 Covers: where OwlSql's version comes from, the branches and tags of a release, the packages, the
 workflows that build and publish them.
@@ -139,7 +139,7 @@ CMake takes the first of these that applies:
 - **The plugin SDK** (`OwlSql-SDK-0.9.0-1530-linux-x86_64.tar.gz`, specs/plugins.md §5): built in
   the same job (`cmake --build build/package --target sdk`), so its `libowlcore` is the packaged
   one, and released with the packages; a stable release takes its RC's, like the packages.
-- **Snap** (slice d): strict confinement, with the password-manager-service, network, ssh-keys and
+- **Snap** (slice d, postponed, decision 274): strict confinement, with the password-manager-service, network, ssh-keys and
   personal-files (`~/.ssh`) plugs; SQLite files opened through the desktop portal.
 - Published as files of the GitHub release (slice c); OwlSql's own apt / dnf repositories, and
   signing, come later.
@@ -177,4 +177,4 @@ CMake takes the first of these that applies:
   Ubuntu 22.04 CI job, each smoke-tested on clean systems (decision 271). Built.
 - **c.** The release workflows: Prepare release, Release, Release published,
   `tools/next-release.py`, `cliff.toml`, `CHANGELOG.md` (decision 272). Built.
-- **d.** The Snap.
+- **d.** The Snap: postponed after the first beta (decision 274).
