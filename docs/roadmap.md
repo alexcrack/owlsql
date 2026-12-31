@@ -252,16 +252,26 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       from an Ubuntu 22.04 job, smoke-tested on clean systems (decision 271) — #107.
     - [x] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`
       (decision 272) — #108.
-    - [ ] d. Snap (strict confinement).
 - [ ] Docs site, polish, accessibility pass.
 - [ ] **Exit:** OwlSql 1.0.
 
 ## Post-1.0
+Plugins (ideas in [`plugin-ideas.md`](plugin-ideas.md), decision 274):
 - [ ] EXPLAIN visualizer (closed plugin, decision 267)
 - [ ] Activity dashboard
 - [ ] ERD
 - [ ] Schema diff (closed plugin, decision 267)
 - [ ] Backup / restore
+- [ ] Change sets: staged changes as migrations, replayed on another session, undo scripts
+- [ ] Health check and index advisor
+- [ ] Data compare and sync; subset and mask copies; copy across engines
+- [ ] SQL notebooks and runbooks
+- [ ] Test data generator
+- [ ] Schema documentation
+
+Other:
+- [ ] Snap (strict confinement): postponed after the first beta, the AppImage, .deb and .rpm are
+  enough for now (decision 274; specs/releases.md §6 d)
 - [ ] XLSX export (specs/export-import.md §8, decision 252)
 - [ ] SQL Server, DuckDB, ClickHouse, ODBC drivers
 - [ ] Public plugin SDK
