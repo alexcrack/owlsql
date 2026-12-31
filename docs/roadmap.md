@@ -241,7 +241,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     the ERD's data) — #115.
   - [x] d2. Workspace tabs with saved state, sidebar entries (the dashboard's and the ERD's UI) — #116.
   - [x] e1. The plugin SDK: headers, `libowlcore`, a CMake package and the Theme / Style QML
-    descriptions, released next to the packages.
+    descriptions, released next to the packages — #117.
   - [ ] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
     repository.
 - [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
