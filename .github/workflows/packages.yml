@@ -95,12 +95,15 @@ jobs:
           desktop-file-validate resources/appicon/org.owlsql.OwlSql.desktop
           appstreamcli validate --no-net --pedantic resources/appicon/org.owlsql.OwlSql.metainfo.xml
 
-      # The .deb, .rpm and AppImage (cmake/OwlPackaging.cmake).
+      # The .deb, .rpm and AppImage (cmake/OwlPackaging.cmake), and the plugin SDK built from the
+      # same libowlcore (cmake/OwlSdk.cmake): released together.
       - name: Package
         run: |
           cmake --build build/package --target package
+          cmake --build build/package --target sdk
           mkdir -p dist
           cp build/package/*.deb build/package/*.rpm build/package/*.AppImage dist/
+          cp build/package/OwlSql-SDK-*.tar.gz dist/
           ls -la dist
           { echo '| Package | Size |'; echo '|---|---|'
             for f in dist/*; do echo "| $(basename "$f") | $(du -h "$f" | cut -f1) |"; done; } >> "$GITHUB_STEP_SUMMARY"

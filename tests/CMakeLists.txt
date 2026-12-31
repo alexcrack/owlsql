@@ -41,6 +41,18 @@ add_test(NAME tst_version_cmake
     COMMAND ${CMAKE_COMMAND} -DOWL_SOURCE_DIR=${CMAKE_SOURCE_DIR}
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/version_cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
 
+# The plugin SDK builds the sample plugin on its own (cmake/OwlSdk.cmake; Linux, as released).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    get_filename_component(owl_qt_prefix "${Qt6_DIR}/../../.." ABSOLUTE)
+    add_test(NAME tst_sdk_sample
+        COMMAND ${CMAKE_COMMAND} -DOWL_BUILD_DIR=${CMAKE_BINARY_DIR}
+            -DOWL_SOURCE_DIR=${PROJECT_SOURCE_DIR} -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sdk_sample
+            -DQT_PREFIX=${owl_qt_prefix} -DGENERATOR=${CMAKE_GENERATOR}
+            -DBUILD_TYPE=${CMAKE_BUILD_TYPE} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdk.cmake)
+    # It installs owlcore and the QML modules' descriptions: built by then (ctest runs after).
+    set_tests_properties(tst_sdk_sample PROPERTIES LABELS sdk TIMEOUT 600)
+endif()
+
 # tools/next-release.py (the Prepare release workflow) against throwaway git repositories.
 find_package(Python3 3.10 COMPONENTS Interpreter)
 if(Python3_FOUND)

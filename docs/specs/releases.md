@@ -136,6 +136,9 @@ CMake takes the first of these that applies:
   lack it (decision 273). It needs FUSE 2 on the system, or `APPIMAGE_EXTRACT_AND_RUN=1`.
 - File names: `owlsql_0.9.0+1530_amd64.deb`, `owlsql-0.9.0+1530-1.x86_64.rpm`,
   `OwlSql-0.9.0-1530-x86_64.AppImage`.
+- **The plugin SDK** (`OwlSql-SDK-0.9.0-1530-linux-x86_64.tar.gz`, specs/plugins.md §5): built in
+  the same job (`cmake --build build/package --target sdk`), so its `libowlcore` is the packaged
+  one, and released with the packages; a stable release takes its RC's, like the packages.
 - **Snap** (slice d): strict confinement, with the password-manager-service, network, ssh-keys and
   personal-files (`~/.ssh`) plugs; SQLite files opened through the desktop portal.
 - Published as files of the GitHub release (slice c); OwlSql's own apt / dnf repositories, and

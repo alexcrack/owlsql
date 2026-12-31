@@ -79,7 +79,7 @@ jobs:
           git-cliff $range "${skip[@]}" --tag "$TAG" --strip all > release-notes.md
           cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
 
-      # The .deb, .rpm and AppImage from packages.yml, smoke-tested there.
+      # The .deb, .rpm, AppImage and plugin SDK from packages.yml, smoke-tested there.
       - name: Download the packages
         if: steps.notes.outputs.prerelease == 'true'
         uses: actions/download-artifact@v4
