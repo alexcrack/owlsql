@@ -229,7 +229,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
         views, routines; GRANT OPTION per object (decision 269) — #105.
 - [x] Licensing: the OwlSql Plugin Exception, `PLUGIN-INTERFACE`, the CLA and
   `CONTRIBUTING.md` (decision 267) — #103.
-- [ ] Feature plugins (specs/plugins.md, decisions 267, 276–282): a narrow plugin interface
+- [x] Feature plugins (specs/plugins.md, decisions 267, 276–283): a narrow plugin interface
   (commands, tabs and panels, actions on results, QML modules loaded from plugins) with its own
   API number, added to `PLUGIN-INTERFACE`; the app layer stays static.
   - [x] a. OwlCore as a shared library; the drivers, tests and Linux packages use it — #112.
@@ -244,8 +244,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     entries per driver (the dashboard's last slice) — #118.
   - [x] e1. The plugin SDK: headers, `libowlcore`, a CMake package and the Theme / Style QML
     descriptions, released next to the packages — #117.
-  - [ ] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
-    repository.
+  - [x] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
+    repository (decision 283).
 - [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
   repositories, Snap; Windows and macOS builds with the closed plugins, built and signed in the
   private repository (Developer ID and notarization, Authenticode); update check + auto-updater

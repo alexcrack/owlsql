@@ -35,6 +35,9 @@ keyboard use, and knowing the full object model of each database.
 
 ### 1.2 Activity dashboard
 
+Built as the first closed plugin (decision 283); its spec is in `owlsql-extras`
+(`docs/specs/activity-dashboard.md`). The notes below are the idea it started from.
+
 - A workspace tab per connected server, polling every 1–10 s (paused while hidden) on **its own
   connection**.
 - Tiles with 15-minute sparklines: connections against the limit, active sessions, lock waits,
