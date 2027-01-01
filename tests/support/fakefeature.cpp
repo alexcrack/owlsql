@@ -9,6 +9,10 @@
 //   later "closed"), "fake.runOwn" runs "fake.sql" on it, "fake.tables" reads the tables of the
 //   database named in "fake.container" ("tables:<a,b>"), "fake.close" closes it, and
 //   "fake.sessions" lists the sessions ("<name>:<level>:<0|1 connected>;…").
+//   Plugin API 5: with "fake.history" on, "fake.run" / "fake.runOwn" go to the query history;
+//   "fake.openTab" opens its tab with "fake.key" as the key; "fake.openQuery" opens a query tab
+//   on the session named in "fake.session" with "fake.sql" ("query tab" / "no query tab"); the
+//   sidebar entry "fake.pg" is offered on PostgreSQL sessions only.
 
 #include "owl/plugin/featureplugin.h"
 
@@ -45,10 +49,11 @@ public:
         return false;
 #else
         Q_UNUSED(error)
-        const bool ok = host->addSetting({.key = QStringLiteral("count"),
-                                          .defaultValue = 0,
-                                          .label = QStringLiteral("Count"),
-                                          .description = {}})
+        const bool ok
+            = host->addSetting({.key = QStringLiteral("count"),
+                                .defaultValue = 0,
+                                .label = QStringLiteral("Count"),
+                                .description = {}})
             && host->addCommand({.id = QStringLiteral("fake.bump"),
                                  .title = QStringLiteral("Fake: Bump"),
                                  .category = QStringLiteral("Fake"),
@@ -83,6 +88,24 @@ public:
                                  .defaultValue = QString(),
                                  .label = QStringLiteral("Session"),
                                  .description = {}})
+            && host->addSetting({.key = QStringLiteral("history"),
+                                 .defaultValue = false,
+                                 .label = QStringLiteral("History"),
+                                 .description = {}})
+            && host->addSetting({.key = QStringLiteral("key"),
+                                 .defaultValue = QString(),
+                                 .label = QStringLiteral("Key"),
+                                 .description = {}})
+            && command(
+                  QStringLiteral("fake.openQuery"),
+                  [this] {
+                      setOutcome(
+                          m_host->openQueryTab(
+                              sessionNamed(m_host->setting(QStringLiteral("session")).toString()),
+                              {}, m_host->setting(QStringLiteral("sql")).toString())
+                              ? QStringLiteral("query tab")
+                              : QStringLiteral("no query tab"));
+                  })
             && host->addSetting({.key = QStringLiteral("container"),
                                  .defaultValue = QString(),
                                  .label = QStringLiteral("Container"),
@@ -114,7 +137,8 @@ public:
                        [this] {
                            setOutcome(
                                m_host->openTab(QStringLiteral("fake.tab"),
-                                               m_host->setting(QStringLiteral("sql")).toString())
+                                               m_host->setting(QStringLiteral("sql")).toString(),
+                                               m_host->setting(QStringLiteral("key")).toString())
                                    ? QStringLiteral("tab")
                                    : QStringLiteral("no tab"));
                        })
@@ -125,7 +149,18 @@ public:
                  .run =
                      [this](const QString &sessionId, const owl::ObjectPath &path) {
                          setOutcome(QStringLiteral("where:%1:%2").arg(sessionId, path.toString()));
-                     }})
+                     },
+                 .drivers = {}})
+            && host->addObjectAction(
+                {.id = QStringLiteral("fake.pg"),
+                 .title = QStringLiteral("Fake: PostgreSQL Only"),
+                 .kinds = {QStringLiteral("session")},
+                 .run =
+                     [this](const QString &sessionId, const owl::ObjectPath &) {
+                         setOutcome(QStringLiteral("pg:%1").arg(sessionId));
+                     },
+                 .drivers
+                 = { QStringLiteral("postgres") }})
             // Refused: outside the prefix, a duplicate, without create / run; another plugin's
             // kind.
             && !host->addTabKind(
@@ -140,14 +175,21 @@ public:
             && !host->addObjectAction({.id = QStringLiteral("other.where"),
                                        .title = {},
                                        .kinds = {},
-                                       .run = [](const QString &, const owl::ObjectPath &) {}})
+                                       .run = [](const QString &, const owl::ObjectPath &){},
+                                       .drivers = {}})
             && !host->addObjectAction({.id = QStringLiteral("fake.where"),
                                        .title = {},
                                        .kinds = {},
-                                       .run = [](const QString &, const owl::ObjectPath &) {}})
-            && !host->addObjectAction(
-                {.id = QStringLiteral("fake.norun"), .title = {}, .kinds = {}, .run = {}})
-            && !host->openTab(QStringLiteral("sample.tables"), {})
+                                       .run = [](const QString &, const owl::ObjectPath &){},
+                                       .drivers = {}})
+            && !host->addObjectAction({.id = QStringLiteral("fake.norun"),
+                                       .title = {},
+                                       .kinds = {},
+                                       .run = {},
+                                       .drivers = {}})
+            && !host->openTab(QStringLiteral("sample.tables"), {}, {})
+            && !host->openQueryTab(QStringLiteral("no-such-session"), {},
+                                   QStringLiteral("SELECT 1"))
             // Refused: outside the prefix, a built-in id, a duplicate.
             && !host->addCommand({.id = QStringLiteral("other.cmd"),
                                   .title = {},
@@ -191,16 +233,19 @@ private:
             .arg(owl::DbError::categoryName(error.category), error.message);
     }
 
-    void open()
+    QString sessionNamed(const QString &name) const
     {
-        const QString name = m_host->setting(QStringLiteral("session")).toString();
-        QString id;
         for (const owl::plugin::SessionSummary &s : m_host->sessions()) {
             if (s.name == name)
-                id = s.id;
+                return s.id;
         }
+        return {};
+    }
+
+    void open()
+    {
         m_host->openConnection(
-            {.sessionId = id,
+            {.sessionId = sessionNamed(m_host->setting(QStringLiteral("session")).toString()),
              .database = {},
              .opened =
                  [this](quint64 connection, const std::optional<owl::DbError> &error) {
@@ -249,28 +294,30 @@ private:
 
     void run(quint64 connection = 0)
     {
-        m_host->runQuery({.tabId = connection != 0 ? QString() : m_host->currentQueryTab().tabId,
-                          .connection = connection,
-                          .sql = m_host->setting(QStringLiteral("sql")).toString(),
-                          .maxRows = 2,
-                          .done = [this](const owl::plugin::QueryResult &result) {
-                              QString outcome;
-                              if (result.error) {
-                                  outcome
-                                      = QStringLiteral("error:%1:%2")
-                                            .arg(owl::DbError::categoryName(result.error->category),
-                                                 result.error->message);
-                              } else {
-                                  QStringList names;
-                                  for (const owl::ColumnInfo &column : result.columns)
-                                      names << column.name;
-                                  outcome = QStringLiteral("rows:%1 truncated:%2 columns:%3")
-                                                .arg(result.rows.size())
-                                                .arg(result.truncated ? 1 : 0)
-                                                .arg(names.join(u','));
-                              }
-                              m_host->setSetting(QStringLiteral("outcome"), outcome);
-                          }});
+        m_host->runQuery(
+            {.tabId = connection != 0 ? QString() : m_host->currentQueryTab().tabId,
+             .connection = connection,
+             .sql = m_host->setting(QStringLiteral("sql")).toString(),
+             .maxRows = 2,
+             .done =
+                 [this](const owl::plugin::QueryResult &result) {
+                     QString outcome;
+                     if (result.error) {
+                         outcome = QStringLiteral("error:%1:%2")
+                                       .arg(owl::DbError::categoryName(result.error->category),
+                                            result.error->message);
+                     } else {
+                         QStringList names;
+                         for (const owl::ColumnInfo &column : result.columns)
+                             names << column.name;
+                         outcome = QStringLiteral("rows:%1 truncated:%2 columns:%3")
+                                       .arg(result.rows.size())
+                                       .arg(result.truncated ? 1 : 0)
+                                       .arg(names.join(u','));
+                     }
+                     m_host->setSetting(QStringLiteral("outcome"), outcome);
+                 },
+             .history = m_host->setting(QStringLiteral("history")).toBool()});
     }
 
     IPluginHost *m_host = nullptr;

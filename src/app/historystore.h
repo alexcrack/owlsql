@@ -33,6 +33,7 @@ public:
         QString error;
         qint64 durationMs = -1;
         qint64 rows = -1;
+        QString source; // a feature plugin's name when it ran the statement; empty: the user
     };
 
     struct Entry
@@ -49,6 +50,7 @@ public:
         qint64 durationMs = -1;
         qint64 rows = -1;
         int runCount = 1;
+        QString source;
     };
 
     struct Query

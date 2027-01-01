@@ -17,13 +17,16 @@ Rectangle {
     property string uid
     // The state it was saved with (a restored tab), or opened with.
     property string savedState
+    // The key the plugin opened it with (openTab(): one tab per key); kept with the state.
+    property string savedKey
     // Plugins.workspaceTab() / createWorkspaceTab(): {ok, uid, qml, model} or {ok: false, plugin}.
     property var content: ({})
 
     // Saved with the workspace: the plugin's state, or the one kept for a missing plugin.
     function viewState(): var {
         return {
-            state: root.content.ok ? Plugins.workspaceTabState(root.content.uid) : root.savedState
+            state: root.content.ok ? Plugins.workspaceTabState(root.content.uid) : root.savedState,
+            key: root.savedKey
         };
     }
 
@@ -35,7 +38,7 @@ Rectangle {
     color: Theme.color.bgCanvas
     Component.onCompleted: {
         root.content = root.uid !== "" ? Plugins.workspaceTab(root.uid) : Plugins.createWorkspaceTab(
-                                             root.kind, root.savedState);
+                                             root.kind, root.savedState, root.savedKey);
         if (root.content.ok)
             view.setSource(root.content.qml, {
                                model: root.content.model

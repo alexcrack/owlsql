@@ -2,10 +2,11 @@
 
 Status: in progress (§7): slices a (OwlCore as a shared library), b (the interface's first
 version, the loader, the sample plugin), c (query tabs: statements and result tabs), d1
-(sessions, own connections, the catalog), d2 (workspace tabs, sidebar entries) and e1 (the
-plugin SDK) built. Decisions 267 (license
+(sessions, own connections, the catalog), d2 (workspace tabs, sidebar entries), d3 (history,
+query tabs, tab keys, entries per driver) and e1 (the plugin SDK) built. Decisions 267 (license
 and distribution), 276 (this spec), 277 (the first interface), 278 (query tabs), 279 (sessions
-and connections), 280 (workspace tabs, sidebar entries) and 281 (building a closed plugin).
+and connections), 280 (workspace tabs, sidebar entries), 281 (building a closed plugin) and 282
+(plugin API 5).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -150,7 +151,28 @@ Plugin API 4 adds the plugin's own place in the window (decision 280):
 - Tab icons are the Tabler icons the app bundles (`resources/icons/tabler`); another name shows
   the puzzle piece.
 
-### 3.5 Next versions
+### 3.5 Version 5: history, query tabs, tab keys, entries per driver (built)
+
+Plugin API 5 adds what the activity dashboard's last slice needs (decision 282):
+
+- **`QueryRequest::history`**: the statement goes to the query history (history.db) once it ends,
+  as one the user ran in a query tab of that session (status, time, rows; not on production
+  sessions with `history.skipProd`), with **the plugin's name as its source** (the `source`
+  column, app-store.md §4), shown next to the statement in the History panel. For what the user
+  asked the plugin to run (a cancel, a kill), not its polling; off by default. A statement the
+  guard refused or the user declined isn't recorded: it never reached the server. The same
+  statement again right after counts as a repeat only from the same source.
+- **`openQueryTab(sessionId, database, sql)`**: a new query tab on the session holding `sql`, not
+  run, in `database` (empty: the session's), shown at once (the app's own "new query with this
+  text"); false for an unknown session.
+- **`openTab(kind, state, key)`**: with a key, a tab of that kind already open with the same key
+  is shown instead of a new one (its state unused): one dashboard per session, one table list per
+  schema in the sample. The key is saved with the tab's state and comes back with it, a
+  placeholder's too; it frees when the tab closes. Empty: always a new tab.
+- **`ObjectAction::drivers`**: the session drivers a sidebar entry is offered for (`"postgres"`,
+  `"mysql"`, `"sqlite"`); empty: all.
+
+### 3.6 Next versions
 
 - **UI contributions**: drag and drop of objects; navigation (open an object's, structure or
   query tab); theme tokens and icons for C++.
@@ -201,7 +223,8 @@ those releases.
   from the build tree, as before.
 - `tst_plugins` loads three fake plugins from `tests/support/fakefeature.cpp` (one good, one
   built for another API, one whose `initialize()` fails) and checks the refusals, commands,
-  settings and messages; then it loads the sample plugin. Without sessions: none listed, no
+  settings and messages, tab keys (shown again, kept by a restored tab, freed on close) and entries
+  per driver; then it loads the sample plugin. Without sessions: none listed, no
   connection.
 - **The sample plugin** (`examples/sample-plugin`, open, GPL), built with the tests against
   `Owl::Plugin` alone, never installed: a setting and a command that shows it; **Sample: List
@@ -215,7 +238,8 @@ those releases.
   going away on the next run; row limits and errors; on a production session the refusal and
   the guard dialog, declined and accepted (the fake plugin's `fake.run`). Own connections on a
   SQLite file (`pluginConnection`): the session opened for the plugin, statements, the bulk table
-  read, the window's guard on production, and `closed` when the session disconnects. The
+  read, a statement recorded in the history with its source and one that isn't, a query tab the
+  plugin opens, the window's guard on production, and `closed` when the session disconnects. The
   sidebar's plugin entries per row kind, and List Tables from the menu (`objectTree`); a
   restored List Tables tab waiting to be asked, a missing plugin's placeholder, and both states
   saved again (`pluginWorkspaceTabs`).
@@ -236,6 +260,8 @@ those releases.
   Built.
 - **d2.** Workspace tabs with saved state (a placeholder when the plugin is missing), sidebar
   entries: with d1, enough for the activity dashboard and the ERD. Built.
+- **d3.** Plugin API 5 (§3.5): history, query tabs, tab keys, sidebar entries per driver: the
+  activity dashboard's slice f. Built.
 - **e1.** The plugin SDK (§5), released next to the packages. Built.
 - **e2.** The private repository (`owlsql-extras`) builds the first closed plugin, the activity
   dashboard, against the SDK: a development SDK until a release has plugin API 4, then that

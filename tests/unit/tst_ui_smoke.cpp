@@ -556,7 +556,8 @@ private slots:
         QCOMPARE(menuPaths(find(main, u"Views"_s)), (QStringList{QString(), QString()}));
 
         // Feature plugins' entries: the sample's on a database, the fake's on a table and on the
-        // session. Sample: List Tables opens a workspace tab that reads the database's tables.
+        // session (not its PostgreSQL-only one: a SQLite session). Sample: List Tables opens a
+        // workspace tab that reads the database's tables; asked again, it shows that tab.
         const auto pluginActions = [&](const QModelIndex &index) {
             menuPaths(index); // points the menu at the row
             QStringList ids;
@@ -581,6 +582,10 @@ private slots:
                                     .toString()));
         QTest::qWait(100);
         saveShot(window, u"plugin-tables-"_s + theme);
+        window->setProperty("currentTab", 0);
+        QVERIFY(QMetaObject::invokeMethod(listTables, "triggered"));
+        QTRY_COMPARE(window->property("currentTab").toInt(), tabsBeforePlugin);
+        QCOMPARE(window->property("tabCount").toInt(), tabsBeforePlugin + 1);
         QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, tabsBeforePlugin),
                                           Q_ARG(QVariant, false)));
         QCOMPARE(window->property("tabCount").toInt(), tabsBeforePlugin);
@@ -1758,6 +1763,34 @@ private slots:
         QTRY_VERIFY2(outcome().startsWith(u"rows:0"_s), qPrintable(outcome()));
         fake(u"tables"_s, u"container"_s, u"main"_s);
         QTRY_COMPARE(outcome(), u"tables:child,parent"_s);
+
+        // Asked for (plugin API 5), a statement goes to the query history with the plugin's name.
+        owl::app::HistoryStore *history = m_context->historyStore();
+        settings->setValue(u"fake.history"_s, true);
+        fake(u"runOwn"_s, u"sql"_s, u"SELECT 'plugin history' AS marker"_s);
+        QTRY_VERIFY2(outcome().startsWith(u"rows:1"_s), qPrintable(outcome()));
+        settings->setValue(u"fake.history"_s, false);
+        fake(u"runOwn"_s, u"sql"_s, u"SELECT 'plugin polling' AS marker"_s);
+        QTRY_VERIFY2(outcome().startsWith(u"rows:1"_s), qPrintable(outcome()));
+        history->flush();
+        const QList<owl::app::HistoryStore::Entry> recorded = history->search(
+            {.text = u"plugin"_s, .sessionId = devId, .errorsOnly = false, .limit = 10});
+        QCOMPARE(recorded.size(), 1);
+        QCOMPARE(recorded.first().sql, u"SELECT 'plugin history' AS marker"_s);
+        QCOMPARE(recorded.first().source, u"Fake feature"_s);
+        QCOMPARE(recorded.first().sessionName, u"own-dev"_s);
+        QCOMPARE(recorded.first().status, u"ok"_s);
+        QCOMPARE(recorded.first().rows, 1);
+
+        // A query tab with the plugin's statement, not run.
+        const int tabsBefore = window->property("tabCount").toInt();
+        fake(u"openQuery"_s, u"sql"_s, u"SELECT 'from a plugin'"_s);
+        QCOMPARE(outcome(), u"query tab"_s);
+        QTRY_COMPARE(window->property("tabCount").toInt(), tabsBefore + 1);
+        QCOMPARE(window->property("currentTab").toInt(), tabsBefore);
+        QVERIFY(QMetaObject::invokeMethod(window, "closeTab", Q_ARG(int, tabsBefore),
+                                          Q_ARG(QVariant, true))); // its text: no question
+        QCOMPARE(window->property("tabCount").toInt(), tabsBefore); // the workspace as it was
         fake(u"close"_s);
 
         // Production: a write asks over the window, an unbounded one is refused.
@@ -1802,7 +1835,9 @@ private slots:
                                      {u"title"_s, u"Tables: main"_s},
                                      {u"icon"_s, u"table"_s},
                                      {u"path"_s, u"sample.tables"_s},
-                                     {u"viewState"_s, QVariantMap{{u"state"_s, tablesState}}}}});
+                                     {u"viewState"_s,
+                                      QVariantMap{{u"state"_s, tablesState},
+                                                  {u"key"_s, u"nowhere/main"_s}}}}});
         ui->setValue(u"workspace.currentTab"_s, 0);
         {
             QQmlApplicationEngine engine;
@@ -1841,6 +1876,8 @@ private slots:
                      u"keep"_s);
             QCOMPARE(saved.at(1).toMap().value(u"viewState"_s).toMap().value(u"state"_s),
                      tablesState);
+            QCOMPARE(saved.at(1).toMap().value(u"viewState"_s).toMap().value(u"key"_s),
+                     u"nowhere/main"_s); // its key too: still one tab per key
             QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(u'\n')));
         }
         ui->setValue(u"workspace.tabs"_s,

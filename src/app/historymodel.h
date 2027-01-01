@@ -49,6 +49,7 @@ public:
         DurationRole, // ms, -1 unknown
         RowsRole, // -1 unknown
         RunCountRole,
+        SourceRole, // a feature plugin's name; "": the user
     };
     Q_ENUM(Role)
 

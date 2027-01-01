@@ -455,10 +455,16 @@ Rectangle {
         // The row's kind for feature plugins' entries: "session" or the node's kind.
         readonly property string pluginKind: onSession ? "session" : onObject ? (row?.kind ?? "") :
                                                                                 ""
-        // Feature plugins' entries offered on this row (specs/plugins.md §3.4).
-        readonly property var pluginActions: pluginKind === "" ? [] : Plugins.objectActions.filter(
-                                                                     a => a.kinds.includes(
-                                                                              pluginKind))
+        // Feature plugins' entries offered on this row (specs/plugins.md §3.4), for its session's
+        // driver (§3.5).
+        readonly property var pluginActions: {
+            if (pluginKind === "")
+                return [];
+            const driver = Sessions.info(contextMenu.sessionId).driverId ?? "";
+            return Plugins.objectActions.filter(a => a.kinds.includes(pluginKind) && (
+                                                         a.drivers.length === 0
+                                                         || a.drivers.includes(driver)));
+        }
 
         // What Find in Database… / Find in Table… searches from this row, or null.
         readonly property var findTarget: index ? root.findTargetOf(index) : null

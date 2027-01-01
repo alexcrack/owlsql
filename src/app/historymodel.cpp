@@ -98,6 +98,8 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
         return e.rows;
     case RunCountRole:
         return e.runCount;
+    case SourceRole:
+        return e.source;
     default:
         return {};
     }
@@ -117,7 +119,8 @@ QHash<int, QByteArray> HistoryModel::roleNames() const
             {ErrorRole, "error"},
             {DurationRole, "durationMs"},
             {RowsRole, "rows"},
-            {RunCountRole, "runCount"}};
+            {RunCountRole, "runCount"},
+            {SourceRole, "source"}};
 }
 
 void HistoryModel::setSearch(const QString &search)

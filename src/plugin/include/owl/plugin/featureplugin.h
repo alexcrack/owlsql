@@ -40,7 +40,8 @@ namespace owl::plugin {
 // 3: sessions(), onSessionsChanged(), own connections (openConnection(), closeConnection(),
 //    QueryRequest::connection), readChildren(), readTables()
 // 4: workspace tabs (addTabKind(), openTab()), sidebar entries (addObjectAction())
-inline constexpr int pluginApiVersion = 4;
+// 5: QueryRequest::history, openQueryTab(), openTab()'s key, ObjectAction::drivers
+inline constexpr int pluginApiVersion = 5;
 
 // A command: in the command palette, with a default shortcut that keybindings.json can change
 // (docs/specs/plugins.md §3.2). The id starts with the plugin's id and a dot ("hello.greet").
@@ -115,7 +116,8 @@ struct ConnectionRequest
 // A statement for runQuery(). It runs on a query tab's own connection, after what the tab is
 // running, or on one of the plugin's connections; either way through the session's safety guard:
 // on a production session a write asks first (in the tab's dialog, or one over the window) and
-// an unbounded write is refused, as for the user's own statements.
+// an unbounded write is refused, as for the user's own statements. Internal by default: in the
+// Log panel, not in the query history.
 struct QueryRequest
 {
     QString tabId;
@@ -124,6 +126,10 @@ struct QueryRequest
     qsizetype maxRows = 1000; // rows kept from the first result; the rest are skipped
     // Called once on the GUI thread, never from inside runQuery().
     std::function<void(const QueryResult &)> done;
+    // Recorded in the query history (with the plugin's name as its source) once it ends, as a
+    // statement the user ran in a query tab of that session: for what the user asked the plugin
+    // to run (a cancel, a kill), not its polling.
+    bool history = false;
 };
 
 // A tab in a query tab's result area, next to Result and Messages. `qml` is a component in the
@@ -172,6 +178,8 @@ struct ObjectAction
     QStringList kinds;
     // Called on the GUI thread with the row's session and catalog path (empty for "session").
     std::function<void(const QString &sessionId, const owl::ObjectPath &path)> run;
+    // The session drivers it's offered for ("postgres", "mysql", "sqlite"); empty: all.
+    QStringList drivers;
 };
 
 // What OwlSql offers a plugin; one per plugin, valid from initialize() until shutdown().
@@ -232,10 +240,17 @@ public:
 
     // False for an id outside the plugin's prefix, one that exists, or a kind without `create`.
     virtual bool addTabKind(const TabKind &kind) = 0;
-    // Opens a tab of one of the plugin's kinds and shows it; false for an unknown kind.
-    virtual bool openTab(const QString &kind, const QString &state) = 0;
+    // Opens a tab of one of the plugin's kinds and shows it; false for an unknown kind. With a
+    // `key`, a tab of that kind already open with the same key is shown instead (state unused):
+    // one tab per session, say. Keys are kept with the tabs' state across restarts.
+    virtual bool openTab(const QString &kind, const QString &state, const QString &key) = 0;
     // False for an id outside the plugin's prefix, one that exists, or one without `run`.
     virtual bool addObjectAction(const ObjectAction &action) = 0;
+
+    // A new query tab on the session holding `sql`, not run, in `database` (empty: the
+    // session's), shown at once; false for an unknown session.
+    virtual bool openQueryTab(const QString &sessionId, const QString &database, const QString &sql)
+        = 0;
 };
 
 class IFeaturePlugin

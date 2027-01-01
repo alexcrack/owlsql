@@ -26,6 +26,7 @@ class QueryJob;
 namespace owl::app {
 
 class CommandRegistry;
+class HistoryStore;
 class SessionManager;
 class SessionStore;
 class Settings;
@@ -36,7 +37,8 @@ class PluginHost;
 // statements on a query tab's connection and result tabs in it.
 // QML: Plugins.commands (the plugin commands, bound to window actions in Main.qml),
 // Plugins.plugins, onMessageRequested; Plugins.currentTab (set by Main.qml), resultTabs(tabId)
-// and the guard (onGuardRequested, answerGuard()) for QueryTab.
+// and the guard (onGuardRequested, answerGuard()) for QueryTab. Statements a plugin asks to be
+// recorded go to the query history with its name as their source.
 class PluginManager : public QObject
 {
     Q_OBJECT
@@ -50,7 +52,7 @@ class PluginManager : public QObject
     // The window's current tab item; a QueryTab answers pluginContext().
     Q_PROPERTY(
         QObject *currentTab READ currentTab WRITE setCurrentTab NOTIFY currentTabChanged FINAL)
-    // The sidebar's plugin entries: [{id, title, kinds}].
+    // The sidebar's plugin entries: [{id, title, kinds, drivers}].
     Q_PROPERTY(QVariantList objectActions READ objectActions NOTIFY pluginsChanged FINAL)
 
 public:
@@ -60,6 +62,9 @@ public:
     ~PluginManager() override;
 
     static PluginManager *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+
+    // Where plugins' statements with QueryRequest::history go; null: nowhere (tests).
+    void setHistory(HistoryStore *history) { m_history = history; }
 
     // Loads the plugins in each directory, in file name order; a plugin built for another API,
     // with a duplicate id, or failing to initialize is skipped and named in the problems.
@@ -80,9 +85,11 @@ public:
     // The user's answer to guardRequested.
     Q_INVOKABLE void answerGuard(int requestId, bool run);
 
-    // Workspace tabs (specs/plugins.md §3.4). A tab of `kind` made from `state`: {ok, uid, title,
-    // icon, qml, model}, or {ok: false, plugin} (the plugin the kind needs isn't loaded).
-    Q_INVOKABLE QVariantMap createWorkspaceTab(const QString &kind, const QString &state);
+    // Workspace tabs (specs/plugins.md §3.4). A tab of `kind` made from `state`, with the key it
+    // was opened with: {ok, uid, title, icon, qml, model}, or {ok: false, plugin} (the plugin the
+    // kind needs isn't loaded).
+    Q_INVOKABLE QVariantMap createWorkspaceTab(const QString &kind, const QString &state,
+                                               const QString &key = {});
     // The same for a tab a plugin opened (workspaceTabOpened); {ok: false} once released.
     Q_INVOKABLE QVariantMap workspaceTab(const QString &uid) const;
     // The tab's state to save.
@@ -105,9 +112,14 @@ signals:
     // (tabId "") the window, for a plugin's own connection on `sessionId`.
     void guardRequested(int requestId, const QString &tabId, const QString &sessionId,
                         const QVariantMap &review);
-    // A plugin opened a workspace tab: Main.qml adds it (its content: workspaceTab(uid)).
+    // A plugin opened a workspace tab: Main.qml adds it (its content: workspaceTab(uid)) and
+    // saves `key` with its state.
     void workspaceTabOpened(const QString &uid, const QString &kind, const QString &state,
-                            const QString &title, const QString &icon);
+                            const QString &key, const QString &title, const QString &icon);
+    // A plugin asked for a tab it has open, by its key: Main.qml shows it.
+    void workspaceTabShown(const QString &uid);
+    // A plugin asked for a query tab holding `sql` (openQueryTab()).
+    void queryTabRequested(const QString &sessionId, const QString &database, const QString &sql);
 
 private:
     friend class PluginHost;
@@ -144,6 +156,7 @@ private:
     struct WorkspaceEntry
     {
         QString kind;
+        QString key; // openTab()'s: one tab per key
         QString title;
         QString icon;
         QUrl qml;
@@ -155,6 +168,7 @@ private:
         QString pluginId;
         QString title;
         QStringList kinds;
+        QStringList drivers;
         std::function<void(const QString &, const ObjectPath &)> run;
     };
     struct Tab
@@ -169,7 +183,9 @@ private:
     void run(const QString &commandId);
 
     plugin::QueryTabInfo queryTabInfo() const;
-    quint64 runQuery(const plugin::QueryRequest &request);
+    quint64 runQuery(const QString &pluginId, const plugin::QueryRequest &request);
+    // A statement with QueryRequest::history, ended: into the query history.
+    void recordHistory(const Query &query);
     void startQuery(quint64 id);
     void cancelQuery(quint64 id);
     // Ends the query: `done` is called from the event loop.
@@ -188,10 +204,12 @@ private:
     void readCatalog(quint64 connection, std::function<Result<T>(ICatalog &)> task,
                      std::function<void(const Result<T> &)> done);
     bool addTabKind(const QString &pluginId, const plugin::TabKind &kind);
-    bool openTab(const QString &pluginId, const QString &kind, const QString &state);
+    bool openTab(const QString &pluginId, const QString &kind, const QString &state,
+                 const QString &key);
+    bool openQueryTab(const QString &sessionId, const QString &database, const QString &sql);
     bool addObjectAction(const QString &pluginId, const plugin::ObjectAction &action);
     // Makes a tab of `kind`: its uid, or "" when the kind is unknown or makes no tab.
-    QString makeWorkspaceTab(const QString &kind, const QString &state);
+    QString makeWorkspaceTab(const QString &kind, const QString &state, const QString &key);
     static QVariantMap workspaceTabMap(const QString &uid, const WorkspaceEntry &entry);
     // Calls `call` from the event loop, unless the plugins have been shut down by then.
     void later(std::function<void()> call);
@@ -200,6 +218,7 @@ private:
     Settings *m_settings;
     SessionStore *m_store;
     SessionManager *m_sessions;
+    HistoryStore *m_history = nullptr;
     QList<std::function<void()>> m_sessionWatchers;
     QHash<quint64, Connection> m_connections;
     quint64 m_nextConnection = 0;
