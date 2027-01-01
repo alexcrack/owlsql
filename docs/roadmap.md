@@ -245,7 +245,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] e1. The plugin SDK: headers, `libowlcore`, a CMake package and the Theme / Style QML
     descriptions, released next to the packages — #117.
   - [x] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
-    repository (decision 283).
+    repository (decision 283) — #119.
 - [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
   repositories, Snap; Windows and macOS builds with the closed plugins, built and signed in the
   private repository (Developer ID and notarization, Authenticode); update check + auto-updater
