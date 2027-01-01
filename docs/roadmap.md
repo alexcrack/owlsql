@@ -258,7 +258,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     - [x] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`
       (decision 272) — #108.
     - [x] e. `owlsql --list-plugins` for the packages' smoke tests, and Help → Plugins (decisions
-      284, 285).
+      284, 285) — #120.
     - [ ] f. `owlsql-extras` .deb and .rpm (the closed plugins), built in the private repository.
     - [ ] g. An "OwlSql with extras" AppImage.
     - [ ] h. The private repository's releases: its packages on OwlSql's GitHub release.
