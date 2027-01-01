@@ -240,8 +240,8 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
   - [x] d1. Sessions list, own connections, the catalog with a bulk table read (the dashboard's and
     the ERD's data) — #115.
   - [x] d2. Workspace tabs with saved state, sidebar entries (the dashboard's and the ERD's UI) — #116.
-  - [ ] d3. Plugin API 5: statements in the query history, query tabs, one tab per key, sidebar
-    entries per driver (the dashboard's last slice).
+  - [x] d3. Plugin API 5: statements in the query history, query tabs, one tab per key, sidebar
+    entries per driver (the dashboard's last slice) — #118.
   - [x] e1. The plugin SDK: headers, `libowlcore`, a CMake package and the Theme / Style QML
     descriptions, released next to the packages — #117.
   - [ ] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
