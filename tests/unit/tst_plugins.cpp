@@ -93,7 +93,8 @@ private slots:
         QCOMPARE(opened.size(), 1);
         const QString uid = opened.first().at(0).toString();
         QCOMPARE(opened.first().at(1), u"fake.tab"_s);
-        QCOMPARE(opened.first().at(3), u"Fake tab"_s);
+        QCOMPARE(opened.first().at(3), QString()); // no key
+        QCOMPARE(opened.first().at(4), u"Fake tab"_s);
         const QVariantMap tab = plugins.workspaceTab(uid);
         QVERIFY(tab.value(u"ok"_s).toBool());
         QCOMPARE(tab.value(u"qml"_s).toUrl(), QUrl(u"qrc:/fake/Tab.qml"_s));
@@ -112,12 +113,44 @@ private slots:
         QVERIFY(!missing.value(u"ok"_s).toBool());
         QCOMPARE(missing.value(u"plugin"_s), u"gone"_s);
 
+        // A key: one tab per key. Asked again, the open tab is shown; its key holds after a
+        // restart (a tab made again with it) and frees when it closes.
+        QSignalSpy shown(&plugins, &PluginManager::workspaceTabShown);
+        QVERIFY(settings.setValue(u"fake.key"_s, u"k1"_s));
+        registry.trigger(u"fake.openTab"_s);
+        QCOMPARE(opened.size(), 2);
+        const QString keyed = opened.at(1).at(0).toString();
+        QCOMPARE(opened.at(1).at(3), u"k1"_s);
+        registry.trigger(u"fake.openTab"_s);
+        QCOMPARE(settings.value(u"fake.outcome"_s), QVariant(u"tab"_s));
+        QCOMPARE(opened.size(), 2);
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().at(0).toString(), keyed);
+        plugins.releaseWorkspaceTab(keyed);
+        const QVariantMap again = plugins.createWorkspaceTab(u"fake.tab"_s, u"state-3"_s, u"k1"_s);
+        registry.trigger(u"fake.openTab"_s);
+        QCOMPARE(opened.size(), 2);
+        QCOMPARE(shown.size(), 2);
+        QCOMPARE(shown.at(1).at(0).toString(), again.value(u"uid"_s).toString());
+        plugins.releaseWorkspaceTab(again.value(u"uid"_s).toString());
+        registry.trigger(u"fake.openTab"_s);
+        QCOMPARE(opened.size(), 3);
+
+        // A query tab needs a session (none here).
+        QSignalSpy queryTab(&plugins, &PluginManager::queryTabRequested);
+        registry.trigger(u"fake.openQuery"_s);
+        QCOMPARE(settings.value(u"fake.outcome"_s), QVariant(u"no query tab"_s));
+        QCOMPARE(queryTab.size(), 0);
+
         // Sidebar entries.
         const QVariantList actions = plugins.objectActions();
-        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.size(), 2);
         QCOMPARE(actions.first().toMap().value(u"id"_s), u"fake.where"_s);
         QCOMPARE(actions.first().toMap().value(u"kinds"_s).toStringList(),
                  QStringList({u"session"_s, u"table"_s}));
+        QVERIFY(actions.first().toMap().value(u"drivers"_s).toStringList().isEmpty());
+        QCOMPARE(actions.at(1).toMap().value(u"drivers"_s).toStringList(),
+                 QStringList{u"postgres"_s});
         plugins.runObjectAction(
             u"fake.where"_s, u"s1"_s,
             ObjectPath{{{.kind = u"table"_s, .name = u"t"_s, .oid = {}}}}.toVariant());

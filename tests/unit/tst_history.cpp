@@ -123,6 +123,30 @@ private slots:
         QCOMPARE(s1First->status, u"error"_s);
     }
 
+    // A feature plugin's statement keeps its source; the user's same statement right after is an
+    // entry of its own, not a repeat of the plugin's.
+    void keepsSource()
+    {
+        HistoryStore store;
+        QString error;
+        QVERIFY(store.open(path(u"h-source.db"_s), path(u"backups"_s), &error));
+        HistoryStore::Record killed = ran(u"KILL 42"_s);
+        killed.source = u"Activity"_s;
+        store.record(killed);
+        store.record(killed);
+        store.record(ran(u"KILL 42"_s));
+        store.flush();
+        const QList<HistoryStore::Entry> all = store.search(query());
+        QCOMPARE(all.size(), 2);
+        const auto plugin = std::ranges::find_if(
+            all, [](const HistoryStore::Entry &e) { return e.source == u"Activity"; });
+        QVERIFY(plugin != all.end());
+        QCOMPARE(plugin->runCount, 2);
+        QCOMPARE(std::ranges::count_if(
+                     all, [](const HistoryStore::Entry &e) { return e.source.isEmpty(); }),
+                 1);
+    }
+
     void persistsAndCollapsesAcrossRestarts()
     {
         const QString file = path(u"h3.db"_s);

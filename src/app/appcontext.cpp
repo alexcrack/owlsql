@@ -124,6 +124,7 @@ bool AppContext::initialize(QString *error)
     if (!m_historyStore->open(m_paths.historyDatabaseFile(), m_paths.backupsDir(), &historyError))
         qCWarning(lcApp).noquote() << historyError << "- query history is off";
     m_history = new HistoryModel(m_historyStore, m_sessionManager, m_settings, this);
+    m_plugins->setHistory(m_historyStore);
 
     connect(m_settings, &Settings::valueChanged, this, &AppContext::applyThemeSettings);
     applyThemeSettings();

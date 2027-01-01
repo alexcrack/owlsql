@@ -889,7 +889,7 @@ ApplicationWindow {
         }
 
         // A plugin opened one of its workspace tabs.
-        function onWorkspaceTabOpened(uid: string, kind: string, state: string, title: string, icon:
+        function onWorkspaceTabOpened(uid: string, kind: string, state: string, key: string, title: string, icon:
                                       string) {
             tabsModel.append({
                                  kind: "plugin",
@@ -899,11 +899,28 @@ ApplicationWindow {
                                  path: kind,
                                  bufferId: uid,
                                  viewState: JSON.stringify({
-                                                               state: state
+                                                               state: state,
+                                                               key: key
                                                            })
                              });
             window.currentTab = tabsModel.count - 1;
             window.saveTabs();
+        }
+
+        // A plugin asked again for a tab it has open (the same key): show it.
+        function onWorkspaceTabShown(uid: string) {
+            for (let i = 0; i < tabsModel.count; ++i) {
+                const item = (tabRepeater.itemAt(i) as Loader)?.item ?? null;
+                if ((item as PluginTab)?.content?.uid === uid) {
+                    window.currentTab = i;
+                    return;
+                }
+            }
+        }
+
+        // A plugin's query tab (openQueryTab()): its text, not run.
+        function onQueryTabRequested(sessionId: string, database: string, sql: string) {
+            window.newQueryOn(sessionId, sql, database);
         }
 
         // A statement on a plugin's own connection that the guard asks about (a query tab's own
@@ -1487,6 +1504,7 @@ ApplicationWindow {
                                     kind: tabLoader.path
                                     uid: tabLoader.bufferId
                                     savedState: JSON.parse(tabLoader.viewState || "{}").state ?? ""
+                                    savedKey: JSON.parse(tabLoader.viewState || "{}").key ?? ""
                                 }
                             }
 

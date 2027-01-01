@@ -199,21 +199,25 @@ public:
                                           QJsonValue::fromVariant(tables->path().toVariant())}})
                              .toJson(QJsonDocument::Compact));
                  }});
-        // In the sidebar's menu on a schema, or a database where there are no schemas.
+        // In the sidebar's menu on a schema, or a database where there are no schemas; one tab per
+        // schema (its key), shown again when asked again.
         host->addObjectAction(
             {.id = QStringLiteral("sample.listTables"),
              .title = tr("Sample: List Tables"),
              .kinds = {QStringLiteral("schema"), QStringLiteral("database")},
-             .run = [this](const QString &sessionId, const owl::ObjectPath &path) {
-                 m_host->openTab(
-                     QStringLiteral("sample.tables"),
-                     QString::fromUtf8(
-                         QJsonDocument(QJsonObject{{QStringLiteral("sessionId"), sessionId},
-                                                   {QStringLiteral("path"),
-                                                    QJsonValue::fromVariant(path.toVariant())},
-                                                   {QStringLiteral("load"), true}})
-                             .toJson(QJsonDocument::Compact)));
-             }});
+             .run =
+                 [this](const QString &sessionId, const owl::ObjectPath &path) {
+                     m_host->openTab(
+                         QStringLiteral("sample.tables"),
+                         QString::fromUtf8(
+                             QJsonDocument(QJsonObject{{QStringLiteral("sessionId"), sessionId},
+                                                       {QStringLiteral("path"),
+                                                        QJsonValue::fromVariant(path.toVariant())},
+                                                       {QStringLiteral("load"), true}})
+                                 .toJson(QJsonDocument::Compact)),
+                         sessionId + u'/' + path.toString());
+                 },
+             .drivers = {}});
         return true;
     }
 

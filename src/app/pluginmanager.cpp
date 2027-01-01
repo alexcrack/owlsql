@@ -3,6 +3,7 @@
 
 #include "appcontext.h"
 #include "commandregistry.h"
+#include "historystore.h"
 #include "owl/core/connectionworker.h"
 #include "owl/core/queryjob.h"
 #include "owl/core/version.h"
@@ -14,7 +15,9 @@
 #include "settings.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJSEngine>
 #include <QJsonObject>
@@ -68,7 +71,10 @@ QString bundledIcon(const QString &name)
 
 struct PluginManager::Query
 {
+    QString pluginId;
     QueryRequest request;
+    QDateTime startedAt;
+    QElapsedTimer timer;
     QueryResult result;
     QPointer<QueryJob> job;
     bool awaitingGuard = false;
@@ -144,7 +150,10 @@ public:
     }
 
     QueryTabInfo currentQueryTab() const override { return m_manager->queryTabInfo(); }
-    quint64 runQuery(const QueryRequest &request) override { return m_manager->runQuery(request); }
+    quint64 runQuery(const QueryRequest &request) override
+    {
+        return m_manager->runQuery(m_id, request);
+    }
     void cancelQuery(quint64 id) override { m_manager->cancelQuery(id); }
     bool addResultTab(const QString &tabId, const ResultTab &tab) override
     {
@@ -174,9 +183,14 @@ public:
             std::move(done));
     }
     bool addTabKind(const TabKind &kind) override { return m_manager->addTabKind(m_id, kind); }
-    bool openTab(const QString &kind, const QString &state) override
+    bool openTab(const QString &kind, const QString &state, const QString &key) override
     {
-        return m_manager->openTab(m_id, kind, state);
+        return m_manager->openTab(m_id, kind, state, key);
+    }
+    bool openQueryTab(const QString &sessionId, const QString &database,
+                      const QString &sql) override
+    {
+        return m_manager->openQueryTab(sessionId, database, sql);
     }
     bool addObjectAction(const ObjectAction &action) override
     {
@@ -375,10 +389,11 @@ QueryTabInfo PluginManager::queryTabInfo() const
             .selection = map.value(u"selection"_s).toString()};
 }
 
-quint64 PluginManager::runQuery(const QueryRequest &request)
+quint64 PluginManager::runQuery(const QString &pluginId, const QueryRequest &request)
 {
     const quint64 id = ++m_nextQuery;
     auto query = std::make_shared<Query>();
+    query->pluginId = pluginId;
     query->request = request;
     m_queries.insert(id, query);
     const QVariantList statements{QVariantMap{{u"sql"_s, request.sql}, {u"start"_s, 0}}};
@@ -451,6 +466,8 @@ void PluginManager::startQuery(quint64 id)
         finishQuery(id, hostError(DbError::Category::Connection, tr("Not connected")));
         return;
     }
+    query->startedAt = QDateTime::currentDateTime();
+    query->timer.start();
     const qsizetype maxRows = qMax<qsizetype>(0, query->request.maxRows);
     options.fetchChunk = maxRows + 1; // one more: whether there are more
     options.previewLimitBytes = NoPreviewLimit;
@@ -518,6 +535,8 @@ void PluginManager::finishQuery(quint64 id, const std::optional<DbError> &error)
     if (query->job)
         query->job->deleteLater(); // a paused one closes its cursor
     query->result.error = error;
+    if (query->request.history && query->timer.isValid())
+        recordHistory(*query);
     QMetaObject::invokeMethod(
         this,
         [this, query] {
@@ -525,6 +544,56 @@ void PluginManager::finishQuery(quint64 id, const std::optional<DbError> &error)
                 query->request.done(query->result);
         },
         Qt::QueuedConnection);
+}
+
+// As the user's own statements (HistoryModel::logStatement()): not on production sessions when
+// history.skipProd is on; the plugin's name as the source. Only statements that ran: one the guard
+// refused or the user declined never reached the server.
+void PluginManager::recordHistory(const Query &query)
+{
+    QString sessionId;
+    QString database;
+    if (query.request.connection != 0) {
+        const Connection c = m_connections.value(query.request.connection);
+        sessionId = c.sessionId;
+        database = c.database;
+    } else if (QueryRunner *runner = QueryRunner::forTab(query.request.tabId)) {
+        sessionId = runner->sessionId();
+    }
+    if (!m_history || !m_sessions || sessionId.isEmpty())
+        return;
+    const QVariantMap info = m_sessions->info(sessionId);
+    if (m_settings && m_settings->value(u"history.skipProd"_s).toBool()
+        && info.value(u"level"_s).toString() == u"prod")
+        return;
+    if (database.isEmpty()) {
+        if (const Session *s = m_sessions->session(sessionId))
+            database = s->info().params.database;
+    }
+    QString source = query.pluginId;
+    for (const Loaded &loaded : m_loaded) {
+        if (loaded.id == query.pluginId)
+            source = loaded.name;
+    }
+    const QueryResult &r = query.result;
+    HistoryStore::Record record;
+    record.at = query.startedAt;
+    record.sessionId = sessionId;
+    record.sessionName = info.value(u"name"_s).toString();
+    record.driverId = info.value(u"driverId"_s).toString();
+    record.database = database;
+    record.sql = query.request.sql.trimmed();
+    record.durationMs = query.timer.elapsed();
+    record.rows = r.affectedRows >= 0 ? r.affectedRows : r.rows.size();
+    record.source = source;
+    if (r.error) {
+        record.status
+            = r.error->category == DbError::Category::Cancelled ? u"cancelled"_s : u"error"_s;
+        record.error = r.error->message;
+    } else {
+        record.status = u"ok"_s;
+    }
+    m_history->record(record);
 }
 
 bool PluginManager::addTabKind(const QString &pluginId, const TabKind &kind)
@@ -539,7 +608,8 @@ bool PluginManager::addTabKind(const QString &pluginId, const TabKind &kind)
     return true;
 }
 
-QString PluginManager::makeWorkspaceTab(const QString &kind, const QString &state)
+QString PluginManager::makeWorkspaceTab(const QString &kind, const QString &state,
+                                        const QString &key)
 {
     const auto it = m_tabKinds.constFind(kind);
     if (m_shutDown || it == m_tabKinds.constEnd())
@@ -554,6 +624,7 @@ QString PluginManager::makeWorkspaceTab(const QString &kind, const QString &stat
     const QString uid = u"plugin-tab:%1"_s.arg(++m_nextWorkspaceTab);
     m_workspaceTabs.insert(uid,
                            {.kind = kind,
+                            .key = key,
                             .title = tab.title,
                             .icon = bundledIcon(tab.icon),
                             .qml = tab.qml,
@@ -568,21 +639,40 @@ QVariantMap PluginManager::workspaceTabMap(const QString &uid, const WorkspaceEn
             {u"qml"_s, entry.qml},     {u"model"_s, QVariant::fromValue(entry.model.data())}};
 }
 
-bool PluginManager::openTab(const QString &pluginId, const QString &kind, const QString &state)
+bool PluginManager::openTab(const QString &pluginId, const QString &kind, const QString &state,
+                            const QString &key)
 {
-    if (m_tabKinds.value(kind).pluginId != pluginId)
+    if (m_shutDown || m_tabKinds.value(kind).pluginId != pluginId)
         return false;
-    const QString uid = makeWorkspaceTab(kind, state);
+    if (!key.isEmpty()) {
+        for (auto it = m_workspaceTabs.cbegin(); it != m_workspaceTabs.cend(); ++it) {
+            if (it->kind == kind && it->key == key) {
+                emit workspaceTabShown(it.key());
+                return true;
+            }
+        }
+    }
+    const QString uid = makeWorkspaceTab(kind, state, key);
     if (uid.isEmpty())
         return false;
     const WorkspaceEntry &tab = m_workspaceTabs[uid];
-    emit workspaceTabOpened(uid, kind, state, tab.title, tab.icon);
+    emit workspaceTabOpened(uid, kind, state, key, tab.title, tab.icon);
     return true;
 }
 
-QVariantMap PluginManager::createWorkspaceTab(const QString &kind, const QString &state)
+bool PluginManager::openQueryTab(const QString &sessionId, const QString &database,
+                                 const QString &sql)
 {
-    const QString uid = makeWorkspaceTab(kind, state);
+    if (m_shutDown || !m_store || !m_store->session(sessionId))
+        return false;
+    emit queryTabRequested(sessionId, database, sql);
+    return true;
+}
+
+QVariantMap PluginManager::createWorkspaceTab(const QString &kind, const QString &state,
+                                              const QString &key)
+{
+    const QString uid = makeWorkspaceTab(kind, state, key);
     if (uid.isEmpty())
         return {{u"ok"_s, false}, {u"plugin"_s, kind.section(u'.', 0, 0)}};
     return workspaceTabMap(uid, m_workspaceTabs[uid]);
@@ -624,6 +714,7 @@ bool PluginManager::addObjectAction(const QString &pluginId, const ObjectAction 
                       .pluginId = pluginId,
                       .title = action.title,
                       .kinds = action.kinds,
+                      .drivers = action.drivers,
                       .run = action.run});
     emit pluginsChanged();
     return true;
@@ -633,7 +724,10 @@ QVariantList PluginManager::objectActions() const
 {
     QVariantList out;
     for (const ActionEntry &a : m_actions)
-        out << QVariantMap{{u"id"_s, a.id}, {u"title"_s, a.title}, {u"kinds"_s, a.kinds}};
+        out << QVariantMap{{u"id"_s, a.id},
+                           {u"title"_s, a.title},
+                           {u"kinds"_s, a.kinds},
+                           {u"drivers"_s, a.drivers}};
     return out;
 }
 

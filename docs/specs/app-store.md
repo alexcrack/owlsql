@@ -152,12 +152,14 @@ the Log as `Internal`.
 
 ---
 
-## 4. `history.db` schema (v1)
+## 4. `history.db` schema (v2)
 
 > **Implemented (M1.13b, decisions 199–200):** `migrations/history/0001_history.sql`, opened by
 > `HistoryStore` with the same `AppDatabase` rules as `owlsql.db` (§8: backups, newer-schema
 > refusal). `rows` is named `row_count`; `run_count` counts collapsed repeats. `schema` is not
 > filled yet. The per-session opt-out is not implemented — only `history.skipProd`.
+> v2 (`0002_source.sql`, decision 282) adds `source`: the feature plugin that ran the statement
+> for the user (plugins.md §3.5), NULL for the user's own.
 
 ```sql
 CREATE TABLE entry (
@@ -172,7 +174,8 @@ CREATE TABLE entry (
   row_count     INTEGER,                      -- rows read, or affected
   status        TEXT NOT NULL,                -- ok | error | cancelled
   error         TEXT,
-  run_count     INTEGER NOT NULL DEFAULT 1    -- identical statements run in a row
+  run_count     INTEGER NOT NULL DEFAULT 1,   -- identical statements run in a row
+  source        TEXT                          -- v2: a feature plugin's name; NULL: the user
 );
 CREATE INDEX entry_time ON entry(executed_at);
 CREATE INDEX entry_session ON entry(session_id, executed_at);
@@ -188,7 +191,10 @@ CREATE VIRTUAL TABLE entry_fts USING fts5(sql, content='entry', content_rowid='i
   words by prefix (FTS5); text without letters or digits falls back to a substring match.
 - Retention: default 90 days (`history.retentionDays`), pruned at startup and daily; prod sessions
   can opt out of history entirely (`history.skipProd` or per-session option).
-- Identical consecutive statements in the same session are collapsed (count + last time).
+- Identical consecutive statements in the same session, from the same source, are collapsed
+  (count + last time).
+- A feature plugin's statement is recorded only when it asks (`QueryRequest::history`), with its
+  name as the source, shown next to the statement in the History panel.
 
 ---
 

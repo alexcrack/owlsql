@@ -141,6 +141,7 @@ private:
     {
         qint64 id = 0;
         QString sql;
+        QString source;
     };
 
     void notify()
@@ -156,10 +157,13 @@ private:
             return *it;
         Last found;
         QSqlQuery q(db);
-        q.prepare(u"SELECT id, sql FROM entry WHERE session_id IS ? ORDER BY id DESC LIMIT 1"_s);
+        q.prepare(u"SELECT id, sql, source FROM entry WHERE session_id IS ? "
+                  u"ORDER BY id DESC LIMIT 1"_s);
         q.addBindValue(nullable(sessionId));
         if (q.exec() && q.next())
-            found = {.id = q.value(0).toLongLong(), .sql = q.value(1).toString()};
+            found = {.id = q.value(0).toLongLong(),
+                     .sql = q.value(1).toString(),
+                     .source = q.value(2).toString()};
         m_last.insert(sessionId, found);
         return found;
     }
@@ -168,7 +172,7 @@ private:
     {
         const Last previous = last(db, r.sessionId);
         QSqlQuery q(db);
-        if (previous.id != 0 && previous.sql == r.sql) {
+        if (previous.id != 0 && previous.sql == r.sql && previous.source == r.source) {
             q.prepare(u"UPDATE entry SET executed_at = ?, duration_ms = ?, row_count = ?, "
                       u"status = ?, error = ?, run_count = run_count + 1, session_name = ? "
                       u"WHERE id = ?"_s);
@@ -184,8 +188,8 @@ private:
             return;
         }
         q.prepare(u"INSERT INTO entry (executed_at, session_id, session_name, driver_id, database, "
-                  u"sql, duration_ms, row_count, status, error) "
-                  u"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"_s);
+                  u"sql, duration_ms, row_count, status, error, source) "
+                  u"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"_s);
         q.addBindValue(timestamp(r.at));
         q.addBindValue(nullable(r.sessionId));
         q.addBindValue(required(r.sessionName));
@@ -196,11 +200,13 @@ private:
         q.addBindValue(nullable(r.rows));
         q.addBindValue(required(r.status));
         q.addBindValue(nullable(r.error));
+        q.addBindValue(nullable(r.source));
         if (!q.exec()) {
             qCWarning(lcHistory) << "Cannot save history:" << q.lastError().text();
             return;
         }
-        m_last.insert(r.sessionId, {.id = q.lastInsertId().toLongLong(), .sql = r.sql});
+        m_last.insert(r.sessionId,
+                      {.id = q.lastInsertId().toLongLong(), .sql = r.sql, .source = r.source});
     }
 
     QString m_path;
@@ -311,7 +317,8 @@ QList<HistoryStore::Entry> HistoryStore::search(const Query &query) const
     if (query.errorsOnly)
         where << u"e.status = 'error'"_s;
     QString sql = u"SELECT e.id, e.executed_at, e.session_id, e.session_name, e.driver_id, "
-                  u"e.database, e.sql, e.status, e.error, e.duration_ms, e.row_count, e.run_count "
+                  u"e.database, e.sql, e.status, e.error, e.duration_ms, e.row_count, e.run_count, "
+                  u"e.source "
                   u"FROM entry e"_s;
     if (!where.isEmpty())
         sql += u" WHERE "_s + where.join(u" AND "_s);
@@ -340,6 +347,7 @@ QList<HistoryStore::Entry> HistoryStore::search(const Query &query) const
         e.durationMs = q.value(9).isNull() ? -1 : q.value(9).toLongLong();
         e.rows = q.value(10).isNull() ? -1 : q.value(10).toLongLong();
         e.runCount = q.value(11).toInt();
+        e.source = q.value(12).toString();
         entries.append(e);
     }
     return entries;

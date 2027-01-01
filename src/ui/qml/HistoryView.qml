@@ -129,6 +129,7 @@ Item {
                     required property int durationMs
                     required property int rows
                     required property int runCount
+                    required property string source
 
                     width: ListView.view.width
                     height: Theme.size.row
@@ -182,6 +183,20 @@ Item {
                             color: Theme.color.textSecondary
                             elide: Text.ElideRight
                             Layout.preferredWidth: 110
+                        }
+
+                        // A statement a feature plugin ran for the user: its name.
+                        Label {
+                            visible: row.source !== ""
+                            text: row.source
+                            font: Theme.font.uiSmall
+                            color: Theme.color.accentText
+                            ToolTip.visible: sourceHover.hovered
+                            ToolTip.text: qsTr("Run by the %1 plugin").arg(row.source)
+
+                            HoverHandler {
+                                id: sourceHover
+                            }
                         }
 
                         Label {
