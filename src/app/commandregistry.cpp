@@ -89,6 +89,7 @@ QList<CommandRegistry::Command> CommandRegistry::builtinCommands()
         command("snippet.insert", tr("Insert Snippet…"), snippets),
         command("snippet.save", tr("Save as Snippet…"), snippets),
         command("snippet.manage", tr("Manage Snippets…"), snippets),
+        command("help.plugins", tr("Plugins…"), help),
         command("help.about", tr("About OwlSql"), help),
     };
 }

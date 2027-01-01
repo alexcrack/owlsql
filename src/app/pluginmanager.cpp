@@ -273,6 +273,7 @@ PluginManager *PluginManager::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 
 void PluginManager::load(const QStringList &directories)
 {
+    m_directories << directories;
     for (const QString &directory : directories) {
         const QDir dir(directory);
         const QStringList files = dir.entryList(QDir::Files, QDir::Name);
@@ -300,6 +301,18 @@ void PluginManager::loadFile(const QString &path)
     const QJsonObject info = meta.value(QLatin1String("MetaData")).toObject();
     const int api = info.value(QLatin1String("pluginApi")).toInt(-1);
     const QString id = info.value(QLatin1String("id")).toString();
+    const QString name = info.value(QLatin1String("name")).toString(id.isEmpty() ? file : id);
+    const QString version = info.value(QLatin1String("version")).toString();
+    const QString description = info.value(QLatin1String("description")).toString();
+    const auto record = [&](const QString &problem) {
+        m_installed << QVariantMap{
+            {QStringLiteral("id"), id},           {QStringLiteral("name"), name},
+            {QStringLiteral("version"), version}, {QStringLiteral("description"), description},
+            {QStringLiteral("file"), path},       {QStringLiteral("loaded"), problem.isEmpty()},
+            {QStringLiteral("problem"), problem}};
+        if (!problem.isEmpty())
+            m_problems << QStringLiteral("%1: %2").arg(file, problem);
+    };
     static const QRegularExpression validId(QStringLiteral("^[a-z][a-z0-9-]*$"));
     QString problem;
     if (api != plugin::pluginApiVersion)
@@ -311,22 +324,21 @@ void PluginManager::loadFile(const QString &path)
     else if (std::ranges::any_of(m_loaded, [&](const Loaded &l) { return l.id == id; }))
         problem = tr("plugin id \"%1\" is already loaded").arg(id);
     if (!problem.isEmpty()) {
-        m_problems << QStringLiteral("%1: %2").arg(file, problem);
+        record(problem);
         delete loader;
         return;
     }
 
     auto *instance = qobject_cast<IFeaturePlugin *>(loader->instance());
     if (!instance) {
-        m_problems << QStringLiteral("%1: %2").arg(file, loader->errorString());
+        record(loader->errorString());
         delete loader;
         return;
     }
     auto host = std::make_unique<PluginHost>(this, id);
     QString error;
     if (!instance->initialize(host.get(), &error)) {
-        m_problems << QStringLiteral("%1: %2").arg(
-            file, error.isEmpty() ? tr("it didn't initialize") : error);
+        record(error.isEmpty() ? tr("it didn't initialize") : error);
         host.reset(); // its pending commands hold the plugin's code
         loader->unload();
         delete loader;
@@ -334,9 +346,11 @@ void PluginManager::loadFile(const QString &path)
     }
     host->commitCommands();
     qCInfo(lcPlugins).noquote() << "Loaded" << id << "from" << path;
+    record({});
     m_loaded.push_back({.id = id,
-                        .name = info.value(QLatin1String("name")).toString(id),
-                        .version = info.value(QLatin1String("version")).toString(),
+                        .name = name,
+                        .version = version,
+                        .description = description,
                         .file = path,
                         .loader = loader,
                         .plugin = instance,
@@ -919,6 +933,22 @@ void PluginManager::clearResultTabs(const QString &tabId)
         if (tab.model)
             tab.model->deleteLater(); // the tab's view lets go of it first
     }
+}
+
+QStringList PluginManager::listing() const
+{
+    QStringList lines;
+    for (const Loaded &loaded : m_loaded)
+        lines << QStringLiteral("Plugin: %1 %2 (%3) %4")
+                     .arg(loaded.id, loaded.version, loaded.name, loaded.file);
+    for (const QString &problem : m_problems)
+        lines << QStringLiteral("Problem: ") + problem;
+    return lines;
+}
+
+QVariantList PluginManager::installed() const
+{
+    return m_installed;
 }
 
 QVariantList PluginManager::plugins() const

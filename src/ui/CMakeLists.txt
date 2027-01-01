@@ -54,6 +54,7 @@ qt_add_qml_module(owlsql_ui
         qml/TypeMembers.qml
         qml/ParamsDialog.qml
         qml/PluginTab.qml
+        qml/PluginsDialog.qml
         qml/QueryTab.qml
         qml/RunGuardDialog.qml
         qml/SqlEditor.qml

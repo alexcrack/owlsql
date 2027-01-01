@@ -49,6 +49,11 @@ class PluginManager : public QObject
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged FINAL)
     Q_PROPERTY(QStringList commands READ commands NOTIFY pluginsChanged FINAL)
     Q_PROPERTY(QStringList problems READ problems NOTIFY pluginsChanged FINAL)
+    // Every feature plugin found, loaded or not, in load order, for Help → Plugins: [{id, name,
+    // version, description, file, loaded, problem}]; a refused one has what its metadata says.
+    Q_PROPERTY(QVariantList installed READ installed NOTIFY pluginsChanged FINAL)
+    // The directories plugins were loaded from.
+    Q_PROPERTY(QStringList directories READ directories NOTIFY pluginsChanged FINAL)
     // The window's current tab item; a QueryTab answers pluginContext().
     Q_PROPERTY(
         QObject *currentTab READ currentTab WRITE setCurrentTab NOTIFY currentTabChanged FINAL)
@@ -75,6 +80,11 @@ public:
     QVariantList plugins() const;
     QStringList commands() const { return m_commandIds; }
     QStringList problems() const { return m_problems; }
+    QVariantList installed() const;
+    QStringList directories() const { return m_directories; }
+    // What --list-plugins prints, one line each: "Plugin: <id> <version> (<name>) <file>" per
+    // loaded plugin, then "Problem: <text>" per problem.
+    QStringList listing() const;
     QObject *currentTab() const { return m_currentTab; }
     void setCurrentTab(QObject *tab);
 
@@ -129,6 +139,7 @@ private:
         QString id;
         QString name;
         QString version;
+        QString description;
         QString file;
         QPluginLoader *loader = nullptr;
         plugin::IFeaturePlugin *plugin = nullptr;
@@ -226,6 +237,8 @@ private:
     QHash<QString, std::function<void()>> m_handlers;
     QStringList m_commandIds;
     QStringList m_problems;
+    QVariantList m_installed;
+    QStringList m_directories;
     QPointer<QObject> m_currentTab;
     QHash<quint64, std::shared_ptr<Query>> m_queries;
     quint64 m_nextQuery = 0;

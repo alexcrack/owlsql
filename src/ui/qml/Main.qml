@@ -110,6 +110,9 @@ ApplicationWindow {
             if (tabCount > 0)
                 currentTab = (currentTab - 1 + tabCount) % tabCount;
             break;
+        case "help.plugins":
+            pluginsDialog.open();
+            break;
         case "help.about":
             aboutDialog.open();
             break;
@@ -1113,6 +1116,11 @@ ApplicationWindow {
         command: "workspace.previousTab"
     }
     CommandAction {
+        id: pluginsAction
+
+        command: "help.plugins"
+    }
+    CommandAction {
         id: aboutAction
 
         command: "help.about"
@@ -1397,6 +1405,9 @@ ApplicationWindow {
                 action: openKeybindingsFileAction
             }
             MenuSeparator {}
+            MenuItem {
+                action: pluginsAction
+            }
             MenuItem {
                 action: aboutAction
             }
@@ -1725,6 +1736,13 @@ ApplicationWindow {
     AboutDialog {
         id: aboutDialog
 
+        anchors.centerIn: parent
+    }
+
+    PluginsDialog {
+        id: pluginsDialog
+
+        objectName: "pluginsDialog"
         anchors.centerIn: parent
     }
 

@@ -58,9 +58,10 @@ the shared OwlCore): abstract classes (pure virtual) and plain structs, implemen
 - **`IFeaturePlugin`**: `initialize(IPluginHost *, QString *error)` (false unloads the plugin;
   the error goes to the log) and `shutdown()`, called once before the app quits.
 - **Metadata** (`Q_PLUGIN_METADATA(IID OWL_FEATURE_PLUGIN_IID FILE "x.json")`): `id` (lowercase
-  letters, digits and dashes), `name`, `version`, `pluginApi`. The loader reads it before loading
-  the library: another IID isn't a feature plugin and is skipped quietly; another `pluginApi`, a
-  bad id or an id that's already loaded is refused, with the reason in the log.
+  letters, digits and dashes), `name`, `version`, `pluginApi`, and optionally `description` (a
+  sentence on what the plugin does, for Help → Plugins; decision 285). The loader reads it before
+  loading the library: another IID isn't a feature plugin and is skipped quietly; another
+  `pluginApi`, a bad id or an id that's already loaded is refused, with the reason in the log.
 - **`IPluginHost`**, one per plugin, valid from `initialize()` to `shutdown()`:
   - `pluginId()`, `appVersion()`;
   - `addCommand({id, title, category, defaultShortcut, run})`: ids start with the plugin's id and
@@ -78,6 +79,13 @@ window action for each plugin command (its shortcut) and shows the messages. The
 directory: `OWL_PLUGIN_DIR` (a list, separated like PATH) if set; otherwise `plugins/` next to the
 binary (Windows, macOS), `<build>/plugins` in the build tree, and `<prefix>/lib/owlsql/plugins`
 on Linux. A setting of a plugin that isn't loaded stays in settings.json, reported as unknown.
+
+**Help → Plugins…** (command `help.plugins`, decision 285) lists every feature plugin found at
+startup, in load order: its name, version, description ("No description." without one) and
+file, **Loaded** or **Not loaded** with the reason (another plugin API, a failed
+`initialize()`…), and under the list the directories they were loaded from
+(`PluginManager::installed`, `directories`). `owlsql --list-plugins` prints the same from the
+command line (specs/releases.md §5).
 
 ### 3.2 Version 2: query tabs (built)
 

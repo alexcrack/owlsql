@@ -1,1 +1,1 @@
-{ "id": "sample", "name": "Sample plugin", "version": "1.0", "pluginApi": 5 }
+{ "id": "sample", "name": "Sample plugin", "version": "1.0", "description": "Greets, describes the statement under the cursor and lists a schema's tables in a tab: the plugin interface in one file.", "pluginApi": 5 }
