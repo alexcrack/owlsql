@@ -246,7 +246,7 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
     descriptions, released next to the packages — #117.
   - [x] e2. The first closed plugin (the activity dashboard), built against the SDK in the private
     repository (decision 283) — #119.
-- [ ] Packaging (decision 267): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
+- [ ] Packaging (decisions 267, 284): `owlsql` and `owlsql-extras` .deb / .rpm from OwlSql's own
   repositories, Snap; Windows and macOS builds with the closed plugins, built and signed in the
   private repository (Developer ID and notarization, Authenticode); update check + auto-updater
   (Sparkle, WinSparkle) with updates for license keys; opt-in crash reports.
@@ -257,6 +257,17 @@ Goal: daily-usable for browsing and querying PostgreSQL, MySQL / MariaDB and SQL
       from an Ubuntu 22.04 job, smoke-tested on clean systems (decision 271) — #107.
     - [x] c. Release workflows: Prepare release, Release, git-cliff notes, `CHANGELOG.md`
       (decision 272) — #108.
+    - [x] e. `owlsql --list-plugins` for the packages' smoke tests, and Help → Plugins (decisions
+      284, 285) — #120.
+    - [ ] f. `owlsql-extras` .deb and .rpm (the closed plugins), built in the private repository.
+    - [ ] g. An "OwlSql with extras" AppImage.
+    - [ ] h. The private repository's releases: its packages on OwlSql's GitHub release.
+    - [ ] i. OwlSql's apt and dnf repositories, signed.
+    - [ ] j. The Snap.
+    - [ ] k. An update check (a newer GitHub release).
+    - [ ] l. Opt-in crash reports.
+    - Postponed (decision 284): Windows and macOS builds, Sparkle / WinSparkle, the update feed
+      for license keys.
 - [ ] Docs site, polish, accessibility pass.
 - [ ] **Exit:** OwlSql 1.0.
 

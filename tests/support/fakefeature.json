@@ -1,1 +1,1 @@
-{ "id": "fake", "name": "Fake feature", "version": "2.0", "pluginApi": 5 }
+{ "id": "fake", "name": "Fake feature", "version": "2.0", "description": "Commands, settings, tabs and sidebar entries for the tests.", "pluginApi": 5 }

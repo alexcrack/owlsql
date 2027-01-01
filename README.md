@@ -196,6 +196,7 @@ tools/format.sh      # format all C++ (clang-format) and QML (qmlformat) sources
 
 ./build/debug/src/owlsql --gallery                            # component gallery
 ./build/debug/src/owlsql --data-dir /tmp/owl --new-instance   # throwaway settings and data
+./build/debug/src/owlsql --data-dir /tmp/owl --list-plugins  # the drivers and plugins that load
 cmake --build --preset debug --target update_translations     # refresh i18n/*.ts (lupdate)
 ```
 

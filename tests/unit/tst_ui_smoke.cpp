@@ -1545,6 +1545,47 @@ private slots:
         saveShot(window, QStringLiteral("about-dark"));
     }
 
+    // Help → Plugins: each plugin found, loaded or not, with its version, description or problem
+    // (what --list-plugins prints).
+    void pluginsDialog()
+    {
+        for (const auto mode : {ThemeManager::Mode::Light, ThemeManager::Mode::Dark}) {
+            ThemeManager::instance()->setMode(mode);
+            QQmlApplicationEngine engine;
+            owl::theme::IconProvider::install(engine);
+            engine.loadFromModule("OwlSql.Ui", "Main");
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QVERIFY(window);
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            owl::app::CommandRegistry::instance()->trigger(QStringLiteral("help.plugins"));
+            QTRY_VERIFY(findItem(window->contentItem(), u"pluginList"_s));
+            QQuickItem *list = findItem(window->contentItem(), u"pluginList"_s);
+            QTRY_VERIFY(list->isVisible());
+            // The sample, the good fake and the two refused fakes.
+            QTRY_COMPARE(list->property("count").toInt(), m_context->plugins()->installed().size());
+            QCOMPARE(list->property("count").toInt(), 4);
+            // Each row shows its status; a refused one its problem (the list scrolled to it).
+            const auto shown = [list](const QString &name) {
+                QList<QQuickItem *> items;
+                findItems(list, name, items);
+                QStringList texts;
+                for (const QQuickItem *item : std::as_const(items)) {
+                    if (item->isVisible())
+                        texts << item->property("text").toString();
+                }
+                return texts;
+            };
+            QVERIFY(shown(u"pluginStatus"_s).contains(u"Loaded"_s));
+            QTest::qWait(150);
+            saveShot(window,
+                     mode == ThemeManager::Mode::Light ? u"plugins-light"_s : u"plugins-dark"_s);
+            QMetaObject::invokeMethod(list, "positionViewAtEnd");
+            QTRY_VERIFY(shown(u"pluginStatus"_s).contains(u"Not loaded"_s));
+            QVERIFY(shown(u"pluginProblem"_s).join(u'\n').contains(u"no license"_s));
+        }
+    }
+
     // A feature plugin's command runs from the window and shows its message
     // (specs/plugins.md §3.1).
     void pluginCommand()

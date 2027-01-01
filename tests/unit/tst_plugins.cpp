@@ -38,6 +38,32 @@ private slots:
         QCOMPARE(plugins.problems().size(), 2);
         QVERIFY2(problems.contains(u"plugin API 999"_s), qPrintable(problems));
         QVERIFY2(problems.contains(u"no license"_s), qPrintable(problems));
+        // Help → Plugins: every plugin found, with what its metadata says and why it didn't load.
+        const QVariantList installed = plugins.installed();
+        QCOMPARE(installed.size(), 3);
+        QVariantMap good;
+        QVariantMap old;
+        for (const QVariant &entry : installed) {
+            const QVariantMap map = entry.toMap();
+            if (map.value(u"id"_s) == u"fake"_s)
+                good = map;
+            else if (map.value(u"id"_s) == u"fake-old"_s)
+                old = map;
+        }
+        QVERIFY(good.value(u"loaded"_s).toBool());
+        QCOMPARE(good.value(u"version"_s), u"2.0"_s);
+        QVERIFY(good.value(u"description"_s).toString().startsWith(u"Commands, settings"_s));
+        QVERIFY(good.value(u"problem"_s).toString().isEmpty());
+        QVERIFY(!old.value(u"loaded"_s).toBool());
+        QCOMPARE(old.value(u"name"_s), u"Fake (old API)"_s);
+        QVERIFY(old.value(u"problem"_s).toString().contains(u"plugin API 999"_s));
+        QCOMPARE(plugins.directories(), QStringList{QStringLiteral(OWL_TEST_PLUGIN_DIR)});
+        // --list-plugins: the loaded ones, then the problems.
+        const QStringList listing = plugins.listing();
+        QCOMPARE(listing.size(), 3);
+        QVERIFY2(listing.at(0).startsWith(u"Plugin: fake 2.0 (Fake feature) "_s),
+                 qPrintable(listing.at(0)));
+        QVERIFY(listing.at(1).startsWith(u"Problem: "_s));
         // A plugin that fails leaves no commands behind.
         QVERIFY(!registry.contains(u"fake-fail.never"_s));
 

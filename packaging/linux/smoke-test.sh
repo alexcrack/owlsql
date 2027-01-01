@@ -6,8 +6,9 @@
 #
 # Runs in a container of <image> (ubuntu:22.04, debian:12, fedora:41, …): installs the .deb or
 # .rpm with the system's package manager, which must find every dependency, or runs the AppImage;
-# starts it under Xvfb with a throwaway data directory and checks that it loaded the three database
-# drivers and created owlsql.db. Needs Docker.
+# checks with --list-plugins that the three database drivers load and no feature plugin fails;
+# starts it under Xvfb with a throwaway data directory and checks that it created owlsql.db.
+# Needs Docker.
 set -euo pipefail
 
 image=$1
@@ -41,9 +42,12 @@ docker run --rm -v "$package:/pkg/$name:ro" "$image" bash -euo pipefail -c '
     esac
     echo "== $name on $(. /etc/os-release; echo "$PRETTY_NAME"): $exe"
     xvfb-run -a "$exe" --version
+    xvfb-run -a "$exe" --data-dir /tmp/owl-list --list-plugins | tee /tmp/plugins.txt \
+        || { echo "A plugin did not load"; exit 1; }
+    grep -qx "Drivers: mysql, postgres, sqlite" /tmp/plugins.txt \
+        || { echo "The drivers did not load"; exit 1; }
     xvfb-run -a timeout 15 "$exe" --data-dir /tmp/owl --new-instance > /tmp/owl.log 2>&1 || true
     cat /tmp/owl.log
-    grep -q "Drivers: mysql, postgres, sqlite" /tmp/owl.log || { echo "The drivers did not load"; exit 1; }
     test -f /tmp/owl/data/owlsql.db || { echo "No owlsql.db"; exit 1; }
     if [ -e /usr/share/applications/org.owlsql.OwlSql.desktop ]; then
         test -f /usr/share/icons/hicolor/256x256/apps/org.owlsql.OwlSql.png

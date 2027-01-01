@@ -2,7 +2,9 @@
 #include "appcontext.h"
 #include "commandregistry.h"
 #include "iconprovider.h"
+#include "owl/core/driverregistry.h"
 #include "owl/core/version.h"
+#include "pluginmanager.h"
 #include "singleinstance.h"
 #include "thememanager.h"
 
@@ -13,6 +15,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QTextStream>
 #include <QTranslator>
 #include <QtQml/qqmlextensionplugin.h>
 
@@ -68,7 +71,12 @@ int main(int argc, char *argv[])
     const QCommandLineOption newInstanceOption(
         QStringLiteral("new-instance"),
         QStringLiteral("Start a separate instance even if OwlSql is already running."));
-    parser.addOptions({galleryOption, dataDirOption, newInstanceOption});
+    // For packages' smoke tests (specs/releases.md §4): exits 1 when a plugin didn't load.
+    const QCommandLineOption listPluginsOption(
+        QStringLiteral("list-plugins"),
+        QStringLiteral("Print the database drivers and feature plugins that load, and why any "
+                       "plugin doesn't, then quit."));
+    parser.addOptions({galleryOption, dataDirOption, newInstanceOption, listPluginsOption});
     parser.process(app);
 
     const owl::app::AppPaths paths = parser.isSet(dataDirOption)
@@ -78,7 +86,9 @@ int main(int argc, char *argv[])
     // Hand over to an already running OwlSql (same user and data directory).
     owl::app::SingleInstance instance(owl::app::SingleInstance::serverNameFor(paths.dataDir),
                                       nullptr);
-    if (!parser.isSet(newInstanceOption) && !instance.start(parser.positionalArguments()))
+    const bool listPlugins = parser.isSet(listPluginsOption);
+    if (!listPlugins && !parser.isSet(newInstanceOption)
+        && !instance.start(parser.positionalArguments()))
         return EXIT_SUCCESS;
 
     // Shared services before any QML: theme (fonts, tokens), commands, settings, UI state.
@@ -89,6 +99,13 @@ int main(int argc, char *argv[])
     if (!context.initialize(&error)) {
         qCritical().noquote() << "OwlSql cannot start:" << error;
         return EXIT_FAILURE;
+    }
+    if (listPlugins) {
+        QTextStream out(stdout);
+        out << "Drivers: " << context.drivers()->ids().join(u", ") << '\n';
+        for (const QString &line : context.plugins()->listing())
+            out << line << '\n';
+        return context.plugins()->problems().isEmpty() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     // Our QML imports OwlSql.Style directly (compile-time selection). Setting it as the runtime

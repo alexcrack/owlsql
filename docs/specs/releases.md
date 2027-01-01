@@ -1,8 +1,10 @@
 # Spec: Versions, releases and packages
 
-Status: in progress (§6): versioning, the Linux packages and the release workflows built (slices
-a–c); the Snap postponed. Decisions 267 (license and distribution), 270 (this spec), 271 (the
-packages) and 272 (the release workflows).
+Status: in progress (§6): versioning, the Linux packages, the release workflows (slices a–c) and
+`--list-plugins` (e) built; the closed plugins' packages, repositories, the Snap, the update
+check and crash reports planned (f–l); Windows and macOS postponed. Decisions 267 (license and
+distribution), 270 (this spec), 271 (the packages), 272 (the release workflows) and 284 (the
+packaging plan).
 Covers: where OwlSql's version comes from, the branches and tags of a release, the packages, the
 workflows that build and publish them.
 
@@ -126,8 +128,8 @@ CMake takes the first of these that applies:
   version is `0.9.0+1530` (`0.9.0~dev.12+1530` between tags). The .deb's dependencies come from
   dpkg-shlibdeps over every file, the bundled Qt's included; it recommends a Secret Service (GNOME
   Keyring, KWallet, KeePassXC). The .rpm requires what rpmbuild finds, but never the bundled Qt and
-  ICU, and provides none of them. `owlsql-extras` (the closed plugins, decision 267) comes with the
-  feature plugins.
+  ICU, and provides none of them. `owlsql-extras` (the closed plugins, decision 267) is planned
+  as its own .deb and .rpm (slice f).
 - **AppImage** (CPack's External generator, `packaging/linux/cpack-appimage.cmake`): the same tree
   as an AppDir's `usr/`, with an `AppRun` script that starts `usr/bin/owlsql`, packed by
   appimagetool 1.9.1 and the type 2 runtime 20251108, both pinned by SHA-256. It also carries
@@ -165,8 +167,12 @@ CMake takes the first of these that applies:
   the last RC, versions after a stable release, notes ranges and cherry-picks left out.
 - The packages (§4): `packaging/linux/check-deploy.py` on the install tree, and
   `packaging/linux/smoke-test.sh`, which installs each package with the system's package manager
-  in a clean container and starts it under Xvfb: it must load the three drivers and create
-  `owlsql.db`.
+  in a clean container: `owlsql --list-plugins` must list the three drivers and exit 0 (no
+  feature plugin failed), then OwlSql started under Xvfb must create `owlsql.db`.
+- `owlsql --list-plugins` (with `--data-dir`, it touches only that directory; it doesn't hand
+  over to a running OwlSql) prints `Drivers: mysql, postgres, sqlite`, a line per loaded feature
+  plugin (`Plugin: activity 0.1.0 (Activity Dashboard) <file>`) and one per problem
+  (`Problem: …`), and exits 1 when there is a problem (`tst_plugins` checks the lines).
 
 ## 6. Slices
 
@@ -177,4 +183,23 @@ CMake takes the first of these that applies:
   Ubuntu 22.04 CI job, each smoke-tested on clean systems (decision 271). Built.
 - **c.** The release workflows: Prepare release, Release, Release published,
   `tools/next-release.py`, `cliff.toml`, `CHANGELOG.md` (decision 272). Built.
-- **d.** The Snap: postponed after the first beta (decision 274).
+- **d.** The Snap: postponed after the first beta (decision 274); now slice j.
+- **e.** `owlsql --list-plugins` for the packages' smoke tests (§5; decision 284), and its
+  window counterpart Help → Plugins (specs/plugins.md §3.1, decision 285). Built.
+
+The rest of the packaging work, in order (decision 284):
+
+- **f.** `owlsql-extras` .deb and .rpm, built in the private repository: the closed plugins in
+  `/opt/owlsql/lib/owlsql/plugins`, depending on `owlsql` of the exact version (the plugin API
+  must match); smoke-tested with both installed.
+- **g.** An "OwlSql with extras" AppImage: OwlSql's AppDir with the closed plugins, repacked in
+  the private repository.
+- **h.** The private repository's release workflow: on an OwlSql release tag, built against that
+  release's SDK, its packages attached to OwlSql's GitHub release of the tag.
+- **i.** OwlSql's apt and dnf repositories, for `owlsql` and `owlsql-extras`, with signed
+  metadata.
+- **j.** The Snap (slice d).
+- **k.** An update check in the app: a newer release on GitHub, named in the window.
+- **l.** Opt-in crash reports.
+- Postponed: Windows and macOS builds (with the closed plugins, signed in the private
+  repository), Sparkle / WinSparkle and the update feed that checks license keys.
