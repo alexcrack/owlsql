@@ -4,6 +4,10 @@
 #   OWL_PLUGIN_API_VERSION  the plugin API number this SDK's OwlSql loads (the plugin's JSON
 #                         "pluginApi" must equal it)
 #   OWL_CORE_API_VERSION  OwlCore's API number
+#   OWL_VERSION           the OwlSql build this SDK comes from, as About shows it ("0.9.0",
+#                         "0.9.0-dev.12"); OWL_BUILD_NUMBER its build number (1530)
+#   OWL_PACKAGE_VERSION   its .deb and .rpm version ("0.9.0+1530", "0.9.0~dev.12+1530"): what a
+#                         plugin package depends on, exactly (specs/releases.md §6 f)
 #   OWL_SDK_QML_DIR       OwlSql.Theme and OwlSql.Style for qmllint: give it as a QML module's
 #                         IMPORT_PATH
 #   owl_add_feature_plugin(<target> CLASS_NAME <class> [OUTPUT_DIRECTORY <dir>] SOURCES ...)
@@ -17,6 +21,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/OwlSqlPluginTargets.cmake")
 
 set(OWL_PLUGIN_API_VERSION @OWL_SDK_PLUGIN_API@)
 set(OWL_CORE_API_VERSION @OWL_SDK_CORE_API@)
+set(OWL_VERSION "@OWL_VERSION_DISPLAY@")
+set(OWL_BUILD_NUMBER @OWL_BUILD_NUMBER_VALUE@)
+set(OWL_PACKAGE_VERSION "@OWL_VERSION_DEBIAN@")
 set_and_check(OWL_SDK_QML_DIR "${PACKAGE_PREFIX_DIR}/qml")
 
 function(owl_add_feature_plugin target)

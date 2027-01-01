@@ -12,6 +12,7 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR) # on its own
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+    set(OpenGL_GL_PREFERENCE LEGACY) # libGL.so.1, as OwlSql links it (the SDK's README)
     find_package(Qt6 6.12 REQUIRED COMPONENTS Core Qml Quick)
     qt_standard_project_setup(REQUIRES 6.12)
     find_package(OwlSqlPlugin REQUIRED)
