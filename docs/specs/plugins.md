@@ -1,12 +1,12 @@
 # Spec: Feature plugins
 
-Status: in progress (§7): slices a (OwlCore as a shared library), b (the interface's first
-version, the loader, the sample plugin), c (query tabs: statements and result tabs), d1
-(sessions, own connections, the catalog), d2 (workspace tabs, sidebar entries), d3 (history,
-query tabs, tab keys, entries per driver) and e1 (the plugin SDK) built. Decisions 267 (license
-and distribution), 276 (this spec), 277 (the first interface), 278 (query tabs), 279 (sessions
-and connections), 280 (workspace tabs, sidebar entries), 281 (building a closed plugin) and 282
-(plugin API 5).
+Status: built (§7): slices a (OwlCore as a shared library), b (the interface's first version,
+the loader, the sample plugin), c (query tabs: statements and result tabs), d1 (sessions, own
+connections, the catalog), d2 (workspace tabs, sidebar entries), d3 (history, query tabs, tab
+keys, entries per driver), e1 (the plugin SDK) and e2 (the first closed plugin). Decisions 267
+(license and distribution), 276 (this spec), 277 (the first interface), 278 (query tabs), 279
+(sessions and connections), 280 (workspace tabs, sidebar entries), 281 (building a closed
+plugin), 282 (plugin API 5) and 283 (the first closed plugin).
 Covers: how features beyond the drivers (the EXPLAIN visualizer, the activity dashboard, schema
 diff… see `docs/plugin-ideas.md`) are built as plugins, open or closed, and the interface they
 use.
@@ -264,5 +264,7 @@ those releases.
   activity dashboard's slice f. Built.
 - **e1.** The plugin SDK (§5), released next to the packages. Built.
 - **e2.** The private repository (`owlsql-extras`) builds the first closed plugin, the activity
-  dashboard, against the SDK: a development SDK until a release has plugin API 4, then that
-  release's. Its packages come with the packaging work.
+  dashboard, against the SDK that its `OWLSQL_SDK` pins: a Linux packages run of `develop` until
+  a release has plugin API 5, then that release's. Specified there
+  (`docs/specs/activity-dashboard.md`, decision 283). Built. Its packages come with the packaging
+  work.
