@@ -212,8 +212,13 @@ those releases.
   - `lib/libowlcore`, for linking; at run time the plugin uses the copy OwlSql ships;
   - `lib/cmake/OwlSqlPlugin`: `find_package(OwlSqlPlugin)` gives `Owl::Plugin` (which brings
     `Owl::Core` and QtCore), `OWL_PLUGIN_API_VERSION`, `OWL_CORE_API_VERSION`,
-    `OWL_SDK_QML_DIR` and `owl_add_feature_plugin(<target> CLASS_NAME … SOURCES …)`; its version
-    file accepts the same minor release only;
+    `OWL_SDK_QML_DIR`, `owl_add_feature_plugin(<target> CLASS_NAME … SOURCES …)`, and the OwlSql
+    build it comes from: `OWL_VERSION` ("0.9.0-dev.12"), `OWL_BUILD_NUMBER` and
+    `OWL_PACKAGE_VERSION` (its .deb and .rpm version, "0.9.0~dev.12+1530"; a plugin package
+    depends on exactly that one, decision 286); its version file accepts the same minor release
+    only. A plugin sets `OpenGL_GL_PREFERENCE LEGACY` before `find_package(Qt6 …)`, as OwlSql
+    does: otherwise it can link GLVND's `libOpenGL.so.0`, which OwlSql's packages don't bring,
+    and doesn't load (found by the extras' package smoke test; the README says so);
   - `qml/OwlSql/{Theme,Style}`: their `qmldir`, `.qmltypes` and QML, so a plugin's qmllint knows
     the app's modules (`IMPORT_PATH "${OWL_SDK_QML_DIR}"`; §2);
   - `licenses/`: OwlSql's license, the Plugin Exception, `PLUGIN-INTERFACE`, tl-expected's.

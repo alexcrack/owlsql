@@ -17,6 +17,15 @@ endfunction()
 
 run("Installing the SDK" "${CMAKE_COMMAND}" --install "${OWL_BUILD_DIR}" --component sdk
     --prefix "${sdk}")
+# It names the OwlSql build it comes from, for plugin packages' dependency.
+file(READ "${sdk}/lib/cmake/OwlSqlPlugin/OwlSqlPluginConfig.cmake" config)
+foreach(pattern IN ITEMS "set\\(OWL_VERSION \"[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z]+\\.[0-9]+)?\"\\)"
+        "set\\(OWL_BUILD_NUMBER [0-9]+\\)"
+        "set\\(OWL_PACKAGE_VERSION \"[0-9]+\\.[0-9]+\\.[0-9]+(~[a-z]+\\.[0-9]+)?\\+[0-9]+\"\\)")
+    if(NOT config MATCHES "${pattern}")
+        message(FATAL_ERROR "The SDK's config doesn't match ${pattern}")
+    endif()
+endforeach()
 run("Configuring the sample plugin" "${CMAKE_COMMAND}" -S "${OWL_SOURCE_DIR}/examples/sample-plugin"
     -B "${build}" -G "${GENERATOR}" "-DCMAKE_PREFIX_PATH=${QT_PREFIX}"
     "-DOwlSqlPlugin_DIR=${sdk}/lib/cmake/OwlSqlPlugin"
@@ -26,5 +35,10 @@ run("Linting its QML" "${CMAKE_COMMAND}" --build "${build}" --target owlsql_samp
 file(GLOB plugin "${build}/plugins/*owlsql_sample_plugin*")
 if(NOT plugin)
     message(FATAL_ERROR "No sample plugin in ${build}/plugins")
+endif()
+# Nothing OwlSql's packages don't bring: GLVND's libOpenGL and libGLX (the SDK's README).
+execute_process(COMMAND objdump -p ${plugin} OUTPUT_VARIABLE headers RESULT_VARIABLE status)
+if(status EQUAL 0 AND headers MATCHES "NEEDED +lib(OpenGL|GLX)\\.so")
+    message(FATAL_ERROR "The sample plugin links GLVND's OpenGL libraries:\n${headers}")
 endif()
 message(STATUS "The SDK builds the sample plugin: ${plugin}")
